@@ -1,0 +1,32 @@
+[
+  {
+    "id": "kestrel", "name": "Kestrel", "default": true,
+    "cargo_volume": 10, "fuel_capacity": 1200,
+    "mass_t": 80, "speed": 104, "fuel_efficiency": 80, "gather_ms": 10000,
+    "modules": ["ore_filter"]
+  },
+  {
+    "id": "burrower", "name": "Burrower", "default": false,
+    "cargo_volume": 12, "fuel_capacity": 1200,
+    "mass_t": 150, "speed": 80, "fuel_efficiency": 100, "gather_ms": 7000,
+    "modules": ["resonator"]
+  },
+  {
+    "id": "longhaul", "name": "Longhaul", "default": false,
+    "cargo_volume": 30, "fuel_capacity": 4008,
+    "mass_t": 300, "speed": 65, "fuel_efficiency": 180, "gather_ms": 14000,
+    "modules": ["cryo_scoop", "ore_filter"]
+  },
+  {
+    "id":"excavator", "name":"Excavator", "default":false,
+    "cargo_volume":48,"fuel_capacity":1600,"mass_t":360,"speed":65,
+    "fuel_efficiency":180,"gather_ms":4500,
+    "modules":["ore_filter","cryo_scoop","resonator"]
+  },
+  {
+    "id": "atlas", "name": "Atlas", "default": false,
+    "cargo_volume": 60, "fuel_capacity": 2400,
+    "mass_t": 480, "speed": 92, "fuel_efficiency": 320, "gather_ms": 11000,
+    "modules": ["ore_filter","cryo_scoop"]
+  }
+]

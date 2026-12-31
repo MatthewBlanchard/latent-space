@@ -1,0 +1,22 @@
+#pragma once
+#include "latent.h"
+#include <memory>
+#include <stdexcept>
+#include <system_error>
+
+namespace latent {
+using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
+
+class Client {
+    ls_client client{};
+    Json check(json_object *value) {
+        if (*client.error) throw std::runtime_error(client.error);
+        return Json(value, json_object_put);
+    }
+public:
+    explicit Client(const char *target) {
+        if (ls_open(&client, target)) throw std::system_error(errno, std::generic_category());
+    }
+    Client(const Client &) = delete;
+    Client &operator=(const Client &) = delete;
+    ~Client() { ls_close(&client); }

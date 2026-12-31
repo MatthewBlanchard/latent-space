@@ -1,0 +1,5 @@
+[
+  { "id": "ore_filter", "name": "Ore separator", "targets": "ore" },
+  { "id": "cryo_scoop", "name": "Cryogenic scoop", "targets": "ice" },
+  { "id": "resonator", "name": "Crystal resonator", "targets": "prism" }
+]

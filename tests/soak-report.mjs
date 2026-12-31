@@ -1,0 +1,94 @@
+// Usage: node tests/soak-report.mjs target/soak.jsonl
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const lines = readFileSync(process.argv[2] ?? 0, "utf8")
+  .trim()
+  .split("\n")
+  .map((line) => JSON.parse(line));
+const start = lines.shift(),
+  end = lines.pop();
+assert.ok(end?.verifiedAfterRestart, "incomplete run or restart audit failed");
+assert.equal(start.rate, 1, "accelerated runs are for correctness only");
+assert.equal(end.waves, lines.length);
+assert.equal(end.receipts, start.pilots * lines.length);
+assert.equal(start.subscribers, start.orgs);
+assert.equal(start.pilots, 100 * start.orgs);
+assert.ok(end.elapsed >= start.hours * 3600);
+const { miner, patrol, buyer, seller } = start.roles;
+assert.equal(miner + patrol + buyer + seller, start.pilots);
+assert.equal(buyer, seller);
+const expected = {
+  Gather: 4 * miner,
+  Deposit: 2 * miner,
+  Limit: 4 * (buyer + seller),
+  Build: 4 * (buyer + seller),
+  WaitForIndustry: 4 * (buyer + seller),
+  Target: patrol,
+  weapon: patrol,
+  RepairHull: patrol,
+  Jump: 2 * patrol,
+  Refuel: miner + patrol,
+  Dock: 4 * miner + 3 * patrol,
+  Undock: 4 * miner + 3 * patrol,
+  Fly: 6 * miner + 5 * patrol,
+};
+const worst = {};
+let maxAdmission = 0,
+  peakBacklog = 0;
+for (const [i, w] of lines.entries()) {
+  assert.equal(w.wave, i + 1);
+  assert.equal(w.backlog, 0);
+  assert.deepEqual(
+    Object.keys(w.activity).sort(),
+    Object.keys(end.counters).sort(),
+  );
+  assert.deepEqual(
+    Object.keys(w.activity).sort(),
+    Object.keys(expected).sort(),
+  );
+  peakBacklog = Math.max(peakBacklog, w.backlog);
+  maxAdmission = Math.max(maxAdmission, w.receiptMs[1]);
+  for (const [name, v] of Object.entries(w.activity)) {
+    assert.equal(v.count, expected[name], name);
+    const a = (worst[name] ??= { count: 0, p95: 0, p99: 0, max: 0 });
+    a.count += v.count;
+    a.p95 = Math.max(a.p95, v.dueToSdkUpperMs[1]);
+    a.p99 = Math.max(a.p99, v.dueToSdkUpperMs[2]);
+    a.max = Math.max(a.max, v.dueToSdkUpperMs[3]);
+  }
+}
+for (const [k, v] of Object.entries(worst)) {
+  assert.equal(v.count, end.counters[k]);
+  v.perSecond = +(v.count / end.elapsed).toFixed(2);
+}
+const monthly = (bytes) => (bytes * (30 * 86400)) / end.elapsed;
+const durationMet = end.elapsed >= 86400 && start.pilots === 10000;
+const report = {
+  pilots: start.pilots,
+  subscribers: start.subscribers,
+  waves: end.waves,
+  elapsed: end.elapsed,
+  durationAndFleetSizeMet: durationMet,
+  worstWaveReceiptP95Ms: maxAdmission,
+  allWavesUnder50Ms: maxAdmission < 50,
+  worstWaveDueToSdkUpperMs: worst,
+  peakPending: end.peak,
+  peakEndOfWaveBatches: peakBacklog,
+  cpuSeconds: end.cpu,
+  peakMiB: end.peakMiB,
+  processWrites: end.written,
+  dbPlusWalGrowth: end.growth,
+  retainedPagesBytes: end.pages,
+  inbound: end.inbound,
+  outbound: end.outbound,
+  projection30Days: {
+    // Payload only. Include measured network overhead and backups separately.
+    payloadGB: +(monthly(end.outbound) / 1e9).toFixed(2),
+    receiptStorageGB: +(monthly(end.pages.receipts + (end.pages.receipt_plans ?? 0)) / 1e9).toFixed(2),
+    processWritesGB: +(monthly(end.written) / 1e9).toFixed(2),
+    assumptions:
+      "Constant measured rates and combined receipt and plan bytes per order. Event history is capped. Other tables, WAL, maintenance, backup space, framing and TLS are excluded.",
+  },
+};
+console.log(JSON.stringify(report, null, 2));

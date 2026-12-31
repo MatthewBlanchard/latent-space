@@ -1,0 +1,132 @@
+import api from "./api.json" with {type:"json"};
+import { connect, trip, parseJson, stringifyJson } from "./client.mjs";
+import { local } from "./local.mjs";
+
+// Allocate once before submission. The caller can persist the entire intent
+// before any network write and reuse it across process and viewer restarts.
+const requestId = globalThis.newRequestId ?? (() =>
+  crypto.randomUUID().replaceAll("-", ""));
+function prepare(pilot, fields) {
+  return {pilot, request_id:requestId(), ...parseJson(stringifyJson(fields))};
+}
+
+// The sandbox and shared SDK already apply deliveries before notifying us.
+export async function openSession(target) {
+  const sandbox = /^ws:\/\/127\.0\.0\.1:\d+\/(ws|watch)$/.test(target);
+  const waiting = new Set();
+  let disconnected = false;
+  let sequence = 0;
+  const notify = () => {
+    sequence++;
+    for (const check of waiting) check();
+  };
+  const game = sandbox
+    ? await connect(target, notify, () => { disconnected = true; notify(); })
+    : local(target);
+  try {
+    if (sandbox) {
+      const ids = (await game.request("subscribe")).pilots.map((_, id) => id);
+      game.pilotIds = () => ids.slice();
+      game.syncStatus = () => ({
+        mode: "sandbox",
+        state: disconnected ? "closed" : "fresh",
+        org_id: null,
+        cursor: disconnected ? null : String(sequence)
+      });
+      game.canControl = id => target.endsWith("/ws") && !!game.pilot(id);
+      game.queueMany = batches => game.request("queue_many", {batches});
+      game.waitFor = (predicate, timeout) => new Promise((resolve, reject) => {
+        const finish = (fn, value) => {
+          clearTimeout(timer);
+          waiting.delete(check);
+          fn(value);
+        };
+        const check = () => {
+          if (disconnected) return finish(reject, Error("Sandbox disconnected"));
+          const value = predicate();
+          if (value) finish(resolve, value);
+        };
+        const timer = setTimeout(() => finish(reject, Error("Timed out")), timeout);
+        waiting.add(check);
+        check();
+      });
+    } else await game.ready;
+
+    const operations = {
+      sync_status: game.syncStatus,
+      wait_change(cursor, timeout) {
+        if (!cursor || timeout < 1 || timeout > 2147483647)
+          throw Error("Invalid cursor or timeout");
+        return game.waitFor(() => {
+          const status = game.syncStatus();
+          return status.cursor !== cursor && status;
+        }, timeout);
+      },
+      book: game.book,
+      account: game.account,
+      order: game.order,
+      contract: game.contract,
+      org_storage: game.orgStorage,
+      personal_storage: game.personalStorage,
+      depot_owner: game.depotOwner,
+      pilot_ids: game.pilotIds,
+      can_control: game.canControl,
+      pilot: game.pilot,
+      inspect_queue: game.inspectQueue.bind(game),
+      prepare_batch(pilot, actions) {
+        if (!actions.length || actions.length > 256) throw Error("Expected 1–256 actions");
+        return prepare(pilot, {actions});
+      },
+      prepare_edit: (pilot, revision, change) => prepare(pilot, {revision, change}),
+      edit_queue: game.editQueue.bind(game),
+      queue_many: batches => game.queueMany(batches, {retryDisconnect:true}),
+      wait_idle(id, revision, timeout) {
+        if (!game.pilot(id) || timeout < 1 || timeout > 2147483647)
+          throw Error("Invalid pilot or timeout");
+        return game.waitFor(() => {
+          const p = game.pilot(id);
+          return p && p.revision >= revision && (!p.pending || p.paused) && p;
+        }, timeout);
+      },
+      station: game.station,
+      exchange: game.exchange,
+      facility: game.facility,
+      travel: game.travel,
+      refuel_quote: id => game.refuelQuote(game.pilot(id)),
+      mining_trip: () => structuredClone(trip)
+    };
+    if (sandbox) {
+      for (const name of api.shared_only) operations[name] = () => {
+        throw Object.assign(Error(name + " requires a shared world"), {code:"SHARED_ONLY"});
+      };
+    }
+    for (const name of Object.keys(api.methods)) {
+      if (typeof operations[name] !== "function") throw Error("Missing method " + name);
+    }
+    return {
+      close: game.close,
+      async call(method, args = []) {
+        if (typeof method !== "string" || !Object.hasOwn(api.methods, method)) throw Error("Unknown SDK method");
+        const params = api.methods[method];
+        if (!Array.isArray(args) || args.length !== params.length ||
+            params.some((param,i) => {
+              const type = param.split(":")[1], value = args[i];
+              if (type === "number") return !Number.isSafeInteger(value) || value < 0;
+              if (type === "change")
+                return typeof value !== "string" && (!value || typeof value !== "object" || Array.isArray(value));
+              if (Array.isArray(value)) return type !== "array";
+              return value === null || typeof value !== type;
+            })) throw Error("Invalid arguments for " + method);
+        if (method === "sync_status") return game.syncStatus();
+        if (disconnected) throw Error("Sandbox disconnected");
+        // Both waits already honor freshness and their caller's time budget.
+        if (!sandbox && !game.fresh && method !== "wait_change" && method !== "wait_idle")
+          await game.waitFor(() => game.fresh);
+        return (await operations[method](...args)) ?? null;
+      }
+    };
+  } catch (error) {
+    game.close();
+    throw error;
+  }
+}

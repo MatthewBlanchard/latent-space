@@ -1,0 +1,62 @@
+// Package latent provides one synchronous SDK session per Client.
+package latent
+
+import (
+    "encoding/json"
+    "errors"
+    "io"
+    "os"
+    "os/exec"
+    "path/filepath"
+)
+
+type Client struct {
+    cmd *exec.Cmd
+    input io.WriteCloser
+    encoder *json.Encoder
+    decoder *json.Decoder
+}
+
+func Open(target string) (*Client, error) {
+    exe := os.Getenv("LATENT_CLIENT")
+    if exe == "" {
+        dir := os.Getenv("XDG_DATA_HOME")
+        if !filepath.IsAbs(dir) { dir = filepath.Join(os.Getenv("HOME"), ".local/share") }
+        link := filepath.Join(dir, "latent-space/sdk-v1")
+        exe = "LatentSpace"
+        if filepath.IsAbs(link) {
+            if _, err := os.Readlink(link); err == nil {
+                if _, err := exec.LookPath(link); err == nil { exe = link }
+            }
+        }
+    }
+    cmd := exec.Command(exe, "--sdk", target)
+    cmd.Stderr = os.Stderr
+    in, err := cmd.StdinPipe()
+    if err != nil { return nil, err }
+    out, err := cmd.StdoutPipe()
+    if err != nil { in.Close(); return nil, err }
+    if err := cmd.Start(); err != nil { return nil, err }
+    decoder := json.NewDecoder(out)
+    decoder.UseNumber()
+    return &Client{cmd, in, json.NewEncoder(in), decoder}, nil
+}
+
+func (c *Client) Close() error {
+    c.input.Close()
+    return c.cmd.Wait()
+}
+
+func (c *Client) Call(method string, args ...any) (any, error) {
+    if args == nil { args = []any{} }
+    if err := c.encoder.Encode(map[string]any{"method":method, "args":args}); err != nil {
+        return nil, err
+    }
+    var reply struct {
+        Result any
+        Error string
+    }
+    if err := c.decoder.Decode(&reply); err != nil { return nil, err }
+    if reply.Error != "" { return nil, errors.New(reply.Error) }
+    return reply.Result, nil
+}

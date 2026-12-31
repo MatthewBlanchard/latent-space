@@ -1,0 +1,75 @@
+// Node 24. Run with a release server built with --features fleet-bench.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { encode, decode } from "../examples/wire.mjs";
+import { inspectPacket } from "../examples/fleet.mjs";
+import { fields } from "../examples/fields.mjs";
+import { server } from "./world.mjs";
+
+const values = [
+  "", "0123456789abcdef", "0123456789abcdefg", "abc🚀", "abcé",
+  null, false, true, 0, 246, 247, 65536, 2**49, Number.MAX_SAFE_INTEGER,
+  1n<<53n, (1n<<64n)-1n, -(1n<<63n), -1, 1.25, "é", "🚀", "\ufeff",
+  { pilot: 7, ["__proto__"]: 8, "dynamic/1": [], empty: {} },
+  Object.fromEntries(fields.map((k, i) => [k, i])),
+];
+const plan = ["Undock", { Fly:"Field" }, "Gather"];
+const frame = { batches: [0,1].map(pilot => ({ pilot, actions: plan })) };
+assert.deepEqual(decode(encode(frame)),frame);
+plan[0] = "Dock";
+assert.deepEqual(decode(encode(frame)),frame);
+const wire = encode(values);
+assert.deepEqual(decode(wire), values);
+const python = execFileSync("python3", ["-B", "-c", `
+import sys
+sys.path.insert(0, "examples")
+from wire import encode, decode
+from fields import FIELDS
+items = decode(sys.stdin.buffer.read())
+assert list(items[-1]) == FIELDS
+sys.stdout.buffer.write(encode(items))
+`], { input: wire });
+assert.deepEqual(python, Buffer.from(wire));
+for (let n = 0; n < wire.length; n++) assert.throws(() => decode(wire.subarray(0, n)));
+for (const bad of [
+  [5,6,2,65,255], [5,6,2,65],
+  [5,7,2,1,0,1,0], [5,6,1,255], [5,0,0], [5,3,128,0],
+  [5,3,...Array(9).fill(255),2], [5,7,1,255,127,0],
+  [5,...Array(65).fill([8,1]).flat(),0],
+]) assert.throws(() => decode(Uint8Array.from(bad)));
+assert.throws(() => encode(Number.MAX_SAFE_INTEGER+1));
+assert.throws(() => encode(1n<<64n));
+assert.throws(() => encode(-(1n<<63n)-1n));
+const batch = Uint8Array.from([6, 2, 5, 9, 2, 5, 10]);
+assert.deepEqual(inspectPacket(batch).map(([v]) => v), [0,1]);
+assert.throws(() => inspectPacket(batch.slice(0,-1)));
+const root = mkdtempSync("target/binary-");
+const host = server(root+"/world.sqlite");
+let ws;
+try {
+  ws = new WebSocket(await host.ready);
+  ws.binaryType = "arraybuffer";
+  await once(ws, "open");
+  async function call(bytes) {
+    const message = once(ws,"message");
+    ws.send(bytes);
+    const [{data}] = await message;
+    assert.ok(data instanceof ArrayBuffer);
+    return decode(data);
+  }
+  const legacy = '{"id":"a","op":"queue","batch":{"pilot":0,"request_id":"one","actions":["Undock"]}}';
+  assert.equal((await call(legacy)).code, "binary_required");
+  assert.equal((await call(new TextEncoder().encode(legacy))).code, "invalid_packet");
+  assert.equal((await call(encode({id:"a",op:"subscribe"}))).data.cursor, 0);
+  assert.equal((await call(wire.slice(0,-1))).code, "invalid_packet");
+  const state = await call(encode({id:"b",op:"state"}));
+  assert.equal(state.data.pilots[0].pending,0);
+  assert.equal(state.data.cursor,0);
+} finally {
+  ws?.close();
+  await host.stop();
+  rmSync(root,{recursive:true,force:true});
+}
+console.log("PASS binary vectors, Python interoperability, malformed packets and JSON rejection");

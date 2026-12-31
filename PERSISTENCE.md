@@ -1,0 +1,1168 @@
+# Storage and recovery
+
+The server uses one SQLite writer in WAL mode with synchronous FULL. Automatic checkpoints start at 4,096 WAL pages (about 16 MiB at the default page size). This reduces checkpoint frequency while increasing transient disk use. Every acknowledged write still waits for its durable commit. Set `AGENTIC_DB` to choose the save. Keep the database on local durable storage. Only one server should own a world.
+
+Queue batches, retry receipts and event history use [binary gameplay records](GUIDE.md#binary-gameplay-v1) in SQLite BLOBs. The server embeds committed bytes directly in replies and replay. A retry rebuilds the exact acceptance bytes from immutable actions and the original receipt fields. Edits retain the entire reply including the original pilot state. Pilot checkpoints, world definitions and industry state still use JSON on disk.
+
+## What survives a restart
+
+- The definitions table pins the world catalog. The clock stores the last committed simulation time, scheduling sequence and event cursor.
+- Each pilot row holds its state, queue cursor, exclusive end position, deadline and tie breaker. Each accepted list creates one immutable row in `queue_batches`. Successful actions advance the cursor. A repeating gather holds its cursor across cycles and persists its last resource alongside the yield. Failure keeps it on the unsuccessful action. A transaction removes only batches fully behind the cursor. Acceptance receipts outlive those batches.
+- Startup rebuilds the FIFO from remaining batch ranges, skipping the completed prefix of the first batch. It checks range continuity, references, tail position and deadline consistency before serving the world. Idle and paused pilots have no deadline.
+- Nonempty storage bins have one row per station and owner. Inventory actions commit the acting pilot, the changed storage bin or receiving pilot, the queue cursor and the result together. Empty bins are deleted.
+- Each material has its own field and depot balance. A sale commits the pilot, balances, clock and event together.
+- An accepted batch gets a durable receipt keyed by pilot and request ID in the same transaction. Retrying returns that receipt even after its public event expires. Clients must keep the same request ID and actions through uncertain outcomes.
+- The latest 100,000 events support reconnects. A stale client should subscribe without a cursor for a fresh snapshot. A connected reader that falls behind the window may be disconnected and must resubscribe. This log is not a full historical replay archive.
+
+Up to 512 due actions commit together. Within a group, actions still resolve in simulation order and emit separate results. The server holds the store lock until commit. After a failed transaction it reloads committed rows before serving more requests. If recovery itself fails, stop and inspect the database. Downtime and elapsed time since the last commit do not advance the simulation.
+
+## Backup
+
+During development the game uses one current schema. Take an online backup to a new path from the project directory.
+
+```sh
+AGENTIC_DB=agentic.sqlite cargo run -- backup world-backup.sqlite
+```
+
+The command reads a consistent SQLite snapshot, runs an integrity check and loads the recovered world before publishing the backup. Existing destinations are rejected. Copy verified backups off the host for disk loss protection. To recover, stop the affected instance, preserve its files and start from a separate working copy of the verified backup.
+
+```sh
+test ! -e recovered-new.sqlite && cp world-backup.sqlite recovered-new.sqlite && AGENTIC_DB=recovered-new.sqlite cargo run -- serve
+```
+
+Use a fresh filename with no existing sidecars. A backup only contains commits through its reported cursor. Check that cursor and pilot balances before routing clients to the recovered server. No replication, automatic backup schedule or point-in-time restore is configured.
+
+## Reproduce the storage test
+
+```sh
+TMPDIR="$PWD" cargo run --release --example persistence
+TMPDIR="$PWD" cargo run --release --example persistence -- all grouped
+```
+
+The harness creates a 10,000-pilot test world, submits one undock per selected pilot, resolves the burst at one simulated second, and verifies the snapshot after reopening. The default selects 100 pilots. The second run selects all 10,000. Use the same filesystem for comparisons. WAL file length measures allocated file size at the end, not cumulative writes. This excludes network requests, full client fanout and long-duration simulation.
+
+## Remaining limits
+
+Ready submissions from distinct connections share a transaction, up to 1,024 pilot batches at once. Individual requests still accept at most 128 pilots. A request stays together across transaction boundaries. Each subscriber reads up to 32 events at a time and stops adding to the page after 64 KiB. Independently arriving requests can still each incur a disk sync. The server serializes reads and writes behind one lock. Each result includes shared material balances. Explicit snapshots and recovery still read the full remaining queue, which also occupies memory during play. Large queues and broad event fanout need separate load tests. Request receipts grow with submissions. Deleting them without a replacement would allow old retries to execute twice.
+
+## Real-time pilot benchmark
+
+On Linux with Node 24, run these sequentially on an otherwise idle host with room for 10,001 open sockets per process.
+
+```sh
+cargo build --release --locked
+node tests/load.mjs 1
+node tests/load.mjs 100
+```
+
+The [100-Org acceptance test](GUIDE.md#shared-fleet-state) requires 100 independent subscriptions and permission checks. The current harness tests command load with one shared observer only.
+
+The first uses 10,000 separate command sockets. The second sends 100 batches per socket over 100 sockets. Both use one additional observer. Each pilot submits six actions that produce seven results, including two gathering cycles. The harness expands stock and demand to allow all pilots to sell. It checks every outcome, cursor, final balance and queue. The SQLite save is temporary under target on the project filesystem.
+
+The trip interval starts before submission and ends when the observer receives the final receipt. Admission is part of that interval. Connection setup, idle time and final verification are measured separately or excluded. Server CPU is the sum of user and system seconds across all server threads sampled via Linux /proc. Divide by elapsed seconds for average logical cores used. The client, database seeding and agent inference are excluded. This measures one synchronized burst. It does not exercise sustained traffic or 10,000 individual event subscriptions.
+
+### Initial measurements
+
+On an i5-12600K Linux workstation using the project filesystem (Btrfs), a release build with FULL sync produced the following single-run measurements. These are observations, not capacity guarantees.
+
+| Pilot workload | Elapsed seconds | Server CPU seconds | Peak RSS | p95 admission |
+| --- | ---: | ---: | ---: | ---: |
+| 10,000 individual command sockets | 33.186 | 4.46 | 187 MiB | 204 ms |
+| 100 sockets with 100 pilots each | 33.061 | 3.85 | 88 MiB | 566 ms |
+
+Both completed 70,000 actions and returned all 80,000 events to one observer. Both exceeded the 50 ms queue acknowledgment goal during the burst. The earlier 10,000-event window failed to deliver the full burst to the observer. The current 100,000-event window covered this run, but a persistently slow reader can still fall behind.
+
+On the same filesystem the storage-only test with 100 active pilots out of 10,000 went from 585 ms for submissions and 664 ms for completions on the old format to 134 ms and 3 ms respectively with per-pilot storage and grouped completions. With all 10,000 active, sequential individual commits took 17.25 s to accept, compared with 0.16 s when pre-grouped in batches of up to 128. That comparison excludes WebSocket overhead.
+
+### Checking acknowledgment latency
+
+Run repeated trials against the same filesystem, with the server in release mode. Set `AGENTIC_BIN` to compare a saved server binary. Set `P95_MS` to make the harness exit unsuccessfully when p95 exceeds the budget. A burst and a paced run are separate workloads.
+
+```sh
+node tests/load.mjs 100 --admission-only
+node tests/load.mjs 100 --admission-only --no-observer
+P95_MS=50 node tests/load.mjs 100
+P95_MS=50 SPREAD_MS=1000 node tests/load.mjs 100
+```
+
+Admission-only trials verify 10,000 persisted receipts, then stop before the trip completes. The comparison without a subscription still opens a viewer and reads the initial state. Timing begins when each command is sent. A spread delays submission in the test client only. The server accepts commands as soon as possible in both workloads.
+
+With 100 sockets issuing 100 orders each, the median of three admission-only p95 measurements went from 443 to 155 ms with one observer, and from 471 to 149 ms without subscriptions. Observer removal alone did not solve the burst backlog. Both paths now share the writer queue and reuse prepared statements. These samples measure the combined change.
+
+In the follow-up full trip with 100 sockets, synchronized submissions took 32.57 seconds end to end, including 1.84 server CPU seconds. Peak server RSS was 79 MiB and p95 admission was 186 ms. Spreading arrivals over one second took 33.25 seconds including 2.80 CPU seconds, with 66 MiB peak RSS and 16 ms p95. Both delivered 100,000 ore and streamed all 80,000 events. Only the paced run passed the latency target. These are individual runs with one observer and no long-duration load.
+
+## Queue depth
+
+Run `cargo run --release --locked --example queue_depth` on the project filesystem. Each depth receives the same 128 timed completions alternating undock and dock, with a separate durable commit per action. The test verifies the remaining suffix and state after reopening. Setup and the final snapshot are outside the timed interval.
+
+| Initial depth | Result JSON bytes before | Result JSON bytes after | Median p95 before | Median p95 after |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 125,611 | 68,236 | 1.89 ms | 1.29 ms |
+| 1,024 | 1,043,120 | 68,508 | 2.29 ms | 1.42 ms |
+| 8,192 | 8,383,185 | 68,645 | 3.80 ms | 1.71 ms |
+
+Three alternating release runs per build on the same workstation. Across all three depths the median process CPU per invocation including setup and reopening fell from 377 to 137 ms. At depth 8,192 the WAL file allocation after the loop went from 4,185,952 to 1,730,432 bytes. Allocation is not cumulative disk traffic. Result JSON size excludes WebSocket framing. This test does not measure peak memory, socket traffic or long-running backlog. The cursor makes completion work independent of the remaining payload size, subject to SQLite index costs, batch cleanup and the cost of changed pilot state.
+
+After the queue change, one synchronized 100-socket run completed 70,000 actions for 10,000 pilots in 32.53 seconds, using 1.43 server CPU seconds and 81 MiB peak RSS. The observer received all 80,000 events. Queue acknowledgment p95 was 148 ms, still above the 50 ms target.
+
+## Shared fleet benchmark
+
+Run on Linux with Node 24 in the project root.
+
+```sh
+cargo build --locked --release --features fleet-bench
+node tests/fleet.mjs
+SPREAD_MS=1000 node tests/fleet.mjs
+```
+
+The runner creates a temporary database, seeds 10,000 pilots and generates one credential per Org. Only the feature build with the fixture environment set replaces the normal WebSocket endpoint. One extra control socket injects test changes and receives no gameplay events. The 100 SDK sockets each submit 100 queues and subscribe to one public feed and one private feed. There is no global observer. SQLite durability and the scheduler are unchanged. The test checks the sequence of seven committed results per pilot, final balances, ore delivered and outstanding queue rows.
+
+The prototype in `examples/fleet.mjs` caches a single price per station, order and contract fixtures, and the latest result per pilot. Public and private positions advance independently. A reconnect replays up to 16 public changes or replaces the public cache. The test deliberately crosses that boundary while checking that all 99 continuously connected clients see every change. Live readers have a separate 1,024-change buffer. Credential mapping and feeds are in-memory test infrastructure. Production accounts, permissions, full order books, matching, contract execution and restart recovery for these feeds remain open.
+
+Time starts just before submission and ends on receipt of the last action result. CPU is server user plus system time from Linux procfs. Writes are process write_bytes. Growth includes the database and WAL. Outbound numbers count JSON payloads to SDK sockets, excluding protocol overhead and control traffic. Delivery measures the controller send through SDK receipt on loopback. It includes Node scheduling and excludes remote network costs. Price trials wait for all 100 clients before sending the next change. They measure latency at that cadence, not maximum throughput.
+
+### Compact retry receipts
+
+Adjacent accepted batches with equal actions in one transaction share an immutable `receipt_plans` row keyed by the first event cursor. The writer retains one previous encoding until commit. Each pilot keeps its request ID, revision, first action ID, cursor and acceptance time. Pending queues use the same plan reference. Queue replacement stores its new actions inline until completion. Pruning events and draining queues never expires a receipt. Backups check foreign keys as well as SQLite integrity.
+
+Run `RECEIPT_PLANS=shared node tests/fleet.mjs --admission-only` and repeat with `RECEIPT_PLANS=distinct`. Use the release fleet build below and set `AGENTIC_BIN` to compare saved binaries. Both workloads use 32-character request IDs, varying only the final cancellation target to control plan repetition. Each burst stops after 100 subscribed Orgs accept 10,000 batches with zero executed actions and 10,000 pending rows. These are medians of five interleaved trials per case on the local i5-12600K and Btrfs with FULL WAL. Payload counts SDK receive bytes through admission. Outbound requests, allocator activity and retention beyond the burst were unmeasured here.
+
+| Plans and format | Wall ms | CPU s | Peak MiB | Writes B | DB + WAL growth B | Payload B | p50 / p95 / p99 / max ms | Receipt + plan B | Pending B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| Shared, full | 82 | 0.09 | 42.83 | 8261632 | 7238872 | 234007 | 41.18 / 45.07 / 46.71 / 47.72 | 1953792 | 876544 |
+| Shared, compact | 82 | 0.09 | 42.98 | 5931008 | 5009952 | 234032 | 36.74 / 44.95 / 45.22 / 45.56 | 602112 | 163840 |
+| Distinct, full | 88 | 0.08 | 43.31 | 8409088 | 7288312 | 283297 | 40.61 / 50.82 / 51.36 / 51.68 | 1957888 | 876544 |
+| Distinct, compact | 83 | 0.09 | 43.80 | 6848512 | 5800992 | 283120 | 35.12 / 47.06 / 48.33 / 48.47 | 1335296 | 163840 |
+
+Receipt pages fell 69% with shared plans and 32% with distinct plans. Distinct orders require a plan insert each. CPU differences were within a single 10 ms accounting tick. The full distinct baseline missed the 50 ms median p95 target. The compact medians leave little headroom.
+
+### Repeated mixed fleet benchmark
+
+Use Linux, Node 24, and a release build with the fleet fixture. The driver starts the server in a separate process and runs all SDK sessions externally. It creates a temporary database and removes it after the restart audit. No game save is required. Use an isolated host, record its hardware, filesystem and storage limits, and keep the JSON lines report.
+
+```sh
+cargo build --locked --release --features fleet-bench --bin agentic-space
+node tests/soak.mjs 500 >target/smoke.jsonl
+node tests/soak.mjs 10000 >target/burst.jsonl
+SPREAD_MS=1000 node tests/soak.mjs 10000 >target/paced.jsonl
+node tests/soak-report.mjs target/paced.jsonl
+```
+
+The default is two waves. Set `WAVES` for a fixed count or `HOURS` for a minimum elapsed duration. For the day-long run on a candidate host, use the following commands. Check the candidate disk and transfer budget first. The test runs a local driver on the same machine, so separate process CPU accounting does not remove contention from the generator. A provider's network meter will not see loopback traffic.
+
+```sh
+HOURS=24 SPREAD_MS=1000 node tests/soak.mjs 10000 >target/day.jsonl
+node tests/soak-report.mjs target/day.jsonl
+```
+
+The driver keeps the same world, connections, pilot IDs, clocks and queues throughout the timed run. It submits one batch per Org per wave, with 100 pilots per batch. Each wave uses a new request ID per pilot. The next wave starts once all pilots return and settlement checks pass. Faster pilots may be idle between waves. This synchronized pattern exposes stragglers. It does not measure continuously full queues. There are no resets or direct gameplay state writes after the opening fixture.
+
+- Each miner makes two round trips and deposits 20 ore into Org storage, refuels at the depot and returns to port.
+- At each station five pilots sell ore to five buyers from another Org. All ten submit four refinery jobs each. They wait for the actual factory slots and retain the plates in station accounts. The two-slot limit and blueprint duration come from normal game rules.
+- Each patrol takes a real lane from a core system to a wild belt, engages pirates, jumps back, uses repair plates at the shipyard and refuels. The generated chart has 17 distinct eligible wild belts. Patrols return to their original stations before the next wave.
+- The opening fixture sizes credits, station accounts, field ore, fuel depots and repair plates for a finite run. Raw ore moved to trading accounts is accounted for separately from field stock. Player orders provide demand. This exercises ongoing work without depending on a self-sustaining NPC economy.
+
+The client checks action IDs, result order, fuel purchases, damage, shots, account goods, outstanding orders, wallets and Org stock. Each wave must drain all queue rows. After the timed interval a server restart and fresh subscriptions must recover balances, queues and receipt counts. SQLite page usage is measured after restart. A separate accelerated correctness run with `AGENTIC_BENCH_RATE=100 WAVES=12 node tests/soak.mjs 500` reached the 100,000-event retention limit and recovered 6,000 receipts. The report tool rejects accelerated or truncated logs.
+
+The JSON lines include one record per wave, with admission and scheduled-result to SDK p50, p95, p99 and maximum milliseconds by activity. Clock bounds follow the mixed fleet benchmark below. Queue peaks reflect observed pending work on the SDK connections. End-of-wave backlog comes from SQLite. The report shows the worst per-wave percentiles. CPU and Linux write counters cover the server. Payload excludes initial sync, client acknowledgments at the transport layer, framing and TLS. The 30-day estimate scales the measured payload and retained receipt pages at a constant request rate. It excludes other tables, WAL space, checkpoints outside the interval, backups and provider overhead. Process writes measure disk traffic and cannot be added to retained storage.
+
+Local i5-12600K on Btrfs, release fleet server with FULL WAL. Each run used 100 subscribed Orgs, 8,983 miners, 500 sellers, 500 buyers and 17 patrols. Each wave delivered 200,932 results. After two waves each world restarted with 20,000 receipts, 359,320 ore in Org storage and 16,000 newly manufactured plates. All runs had zero queued batches at each wave boundary. Synchronized submissions missed 50 ms p95 twice. Pacing spread 100 requests over a second and passed in both samples, with the second close to the threshold.
+
+| Schedule / wave | Wall s | CPU s | Peak MiB | Writes B | DB + WAL growth B | Client → server B | Server → client B | Admission p50 / p95 / p99 / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Burst 1 | 80.62 | 6.50 | 94.23 | 684097536 | 82185800 | 2416392 | 76383181 | 81.51 / 89.60 / 91.04 / 93.21 |
+| Burst 2 | 80.66 | 9.69 | 102.73 | 1073192960 | 5510784 | 2416392 | 81533534 | 69.73 / 85.73 / 87.97 / 88.96 |
+| Paced 1 | 81.49 | 21.65 | 118.33 | 1215979520 | 81671112 | 2416392 | 112036305 | 6.82 / 17.25 / 25.83 / 41.51 |
+| Paced 2 | 81.51 | 16.85 | 121.28 | 1597173760 | 4670088 | 2416392 | 113280100 | 9.06 / 48.50 / 60.94 / 70.74 |
+| Compact paced 1 | 81.52 | 15.56 | 117.54 | 1198399488 | 76231456 | 2416392 | 111832651 | 6.14 / 24.76 / 45.47 / 52.98 |
+| Compact paced 2 | 81.49 | 16.68 | 123.05 | 1572904960 | 1811152 | 2416392 | 118957014 | 5.59 / 11.36 / 17.67 / 20.13 |
+
+Initial sync used 360,329 bytes per run with a warm chart. The burst run took 161.32 s and 16.19 server CPU seconds including the wave boundary. The paced run took 163.06 s and 38.51 server CPU seconds. Peak SDK-observed pending work in the paced run was 181,699 actions across 10,000 pilots. Peak queue and retained page instrumentation was added after the burst run. Each row below gives throughput over both waves and the higher of the two per-wave timing bounds for each percentile.
+
+| Activity | Results per wave | Burst / s | Burst p95 / p99 / max bound ms | Paced / s | Paced p95 / p99 / max bound ms | Compact paced / s | Compact paced p95 / p99 / max bound ms |
+| --- | ---: | ---: | --- | ---: | --- | ---: | --- |
+| Build | 4000 | 49.59 | 60.07 / 88.46 / 132.34 | 49.06 | 20.63 / 41.4 / 90.08 | 49.06 | 15.09 / 30.19 / 103.11 |
+| Deposit | 17966 | 222.74 | 42.01 / 54.42 / 54.86 | 220.36 | 41.75 / 59.73 / 60 | 220.33 | 13.95 / 26.27 / 32.12 |
+| Dock | 35983 | 446.12 | 114.18 / 117.05 / 120.72 | 441.35 | 32.84 / 50.89 / 67.69 | 441.29 | 21.55 / 53.7 / 156.24 |
+| Fly | 53983 | 669.28 | 116.7 / 123.61 / 127.25 | 662.14 | 32.44 / 45.54 / 54.65 | 662.04 | 23.36 / 38.45 / 52.92 |
+| Gather | 35932 | 445.49 | 93.69 / 99.95 / 102.16 | 440.73 | 30.33 / 48.41 / 61.86 | 440.66 | 40.35 / 70.12 / 94.94 |
+| Jump | 34 | 0.42 | 38.44 / 39.36 / 39.36 | 0.42 | 27.3 / 35.82 / 35.82 | 0.42 | 14.38 / 15.96 / 15.96 |
+| Limit | 4000 | 49.59 | 48.76 / 71.76 / 85.75 | 49.06 | 20.85 / 43.33 / 82.31 | 49.06 | 14.83 / 28.75 / 92.28 |
+| Refuel | 9000 | 111.58 | 107.44 / 115.06 / 115.55 | 110.39 | 25.46 / 32.69 / 42.17 | 110.37 | 35.6 / 51.82 / 53.58 |
+| RepairHull | 17 | 0.21 | 9.11 / 9.11 / 9.11 | 0.21 | 12.33 / 12.33 / 12.33 | 0.21 | 6.3 / 6.3 / 6.3 |
+| Target | 17 | 0.21 | 7.69 / 7.69 / 7.69 | 0.21 | 48.9 / 48.9 / 48.9 | 0.21 | 5.71 / 5.71 / 5.71 |
+| Undock | 35983 | 446.12 | 58.92 / 62.98 / 68.04 | 441.35 | 23.05 / 37.1 / 63.51 | 441.29 | 20.76 / 33.62 / 43.66 |
+| WaitForIndustry | 4000 | 49.59 | 23.43 / 46.6 / 54.02 | 49.06 | 22.31 / 51.39 / 92.66 | 49.06 | 14.48 / 50.95 / 174.7 |
+| weapon | 17 | 0.21 | 7.7 / 7.7 / 7.7 | 0.21 | 48.91 / 48.91 / 48.91 | 0.21 | 5.73 / 5.73 / 5.73 |
+
+In the original paced save, 100,000 retained events occupied 51,236,864 bytes of pages, while 20,000 receipts occupied 6,397,952 bytes. At the same throughput and page density, 30 days would produce about 3,582 GB of outbound gameplay payload, 102 GB of receipt pages and 44,720 GB of process writes (decimal GB). Treat these as short-run sensitivity estimates. The event window stops growing in row count, but receipts must outlive it to prevent duplicate orders. Measure actual receipt density and storage growth over the day before selecting a plan. High write volume also warrants a disk endurance and throughput check before a long run.
+
+With compact receipts, the same paced workload took 163.08 s and 32.25 server CPU seconds. It peaked at 181,709 pending actions across 10,000 pilots and recovered the same balances, counts and empty queues. The 20,000 receipts used 602,112 bytes plus 188,416 bytes of plans, down 88% combined. At this density, 30 days projects to 12.56 GB of receipts and plans, 3,668 GB outbound and 44,052 GB of process writes. This fixture uses short wave keys and repeated orders. SDK-generated 32-character keys and diverse actions raise the storage requirement. Payload increased 2.4% and peak memory rose 1.77 MiB. Scheduling and update grouping vary between runs. A single pair cannot establish a CPU or latency improvement.
+
+These samples do not verify sustained latency, 24-hour growth, exact action-start and post-commit latency, or the monthly VPS budget. Record the candidate plan, region, included disk, transfer allowances, backup requirements, overage rates and observed provider usage alongside the day report.
+
+### Mixed fleet benchmark
+
+Run the 500-pilot smoke test before the full burst and paced waves. Each command creates and removes its own temporary world. Use Linux, Node 24 and a release server. `AGENTIC_BIN` overrides the executable.
+
+```sh
+cargo build --release --locked --features fleet-bench --bin agentic-space
+node tests/mixed.mjs 500
+node tests/mixed.mjs 10000
+SPREAD_MS=1000 node tests/mixed.mjs 10000
+node tests/mixed.mjs 500 --restart
+node tests/mixed.mjs 10000 --restart
+```
+
+The fixture uses the bundled galaxy seed, real-time clock, SQLite WAL with FULL sync and one SDK subscription per Org. A separate client discovers wild belts during setup and disconnects before measurement. Each Org sends one 100-pilot batch. The paced runs spread departures across one second. A single external Node process runs the controllers on the same host as the server.
+
+* 79 miners fly out, gather twice, return and deposit 790 ore in Org storage.
+* Ten sellers unload five ore each. Ten buyers from another Org trade on that station, refine ten batches and load 20 plates. The fixture transfers opening ore from the field and seeds pilot credits. Recipe durations and station slot counts are unchanged.
+* One patrol flies into a separate wild belt, fires at pirates, takes damage and salvages one plate.
+
+The driver checks the sequence and outcomes of pilot actions, weapon hits, final ship state, storage, trade history, account credits, receipts and empty queues. Normal runs require every expected private result over the wire. Time begins after initial sync and ends at the last result. CPU covers the server process. Peak RSS includes startup. Writes use Linux process counters and growth measures the database plus WAL. Network counts are binary payload bytes, excluding WebSocket framing and transport overhead. The already cached chart makes initial sync smaller than a cold launch.
+
+Local i5-12600K, Btrfs, one run per pattern on 333e8e9. All ended with zero pending batches. The smoke test delivered 3,185 results and each full wave delivered 63,700.
+
+| Pilots / Orgs / schedule | Wall s | CPU s | Peak MiB | Writes B | Growth B | Sync B | Client → server B | Server → client B | Admission p50 / p95 / p99 / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 500 / 5 / burst | 32.26 | 0.11 | 17.91 | 10469376 | 6130592 | 12835 | 47181 | 142814 | 7.37 / 9.01 / 9.01 / 9.01 |
+| 10000 / 100 / burst | 32.39 | 1.87 | 71.42 | 207171584 | 62065096 | 257580 | 953006 | 16747549 | 64.73 / 72.53 / 75.84 / 76.86 |
+| 10000 / 100 / paced | 33.25 | 4.89 | 97.52 | 405012480 | 61354472 | 257580 | 953006 | 29281045 | 4.76 / 8.43 / 9.74 / 11.77 |
+
+The 10,000-pilot burst missed the 50 ms p95 receipt target. A repeat with additional final balance checks also missed at 75.93 ms p95. Pacing reduced admission latency but increased CPU, writes and payload bytes. Results include the cost of matching trades and broadcasting book changes. No individual subsystem was isolated in this comparison.
+
+The last columns bound elapsed time from the scheduled result to the SDK frame callback. Intersect the clock origin intervals from request send, server acceptance timestamp and response arrival, allowing for millisecond truncation. The full burst interval was 25.94 ms wide and the paced interval was 2.54 ms wide. These bounds include scheduler delay, durability and delivery. They do not independently measure action start or the exact post-commit delay. The JSON report includes p50, p95, p99 and maximum for each activity.
+
+| Activity | Results per full wave | Burst / paced results per s | Burst p95 / p99 bound ms | Paced p95 / p99 bound ms |
+| --- | ---: | --- | --- | --- |
+| Build | 1000 | 30.88 / 30.08 | 64.7 / 84.87 | 7.37 / 9.2 |
+| Deposit | 7900 | 243.92 / 237.63 | 53.31 / 54.6 | 10.89 / 19.98 |
+| Dock | 8900 | 274.79 / 267.71 | 21.77 / 22.69 | 15.91 / 20.15 |
+| Fly | 15900 | 490.92 / 478.26 | 75.71 / 80 | 17.1 / 26.67 |
+| Gather | 15800 | 487.83 / 475.25 | 84.86 / 87.35 | 18.97 / 23.57 |
+| Limit | 2000 | 61.75 / 60.16 | 51.07 / 69.08 | 8.66 / 16.23 |
+| Load | 1000 | 30.88 / 30.08 | 15.04 / 24.03 | 10.16 / 30.71 |
+| Salvage | 100 | 3.09 / 3.01 | 55.15 / 55.94 | 10.09 / 19.22 |
+| Target | 100 | 3.09 / 3.01 | 11.08 / 12 | 9.04 / 17.3 |
+| Undock | 8900 | 274.79 / 267.71 | 80.75 / 86.4 | 10.12 / 12.98 |
+| Unload | 1000 | 30.88 / 30.08 | 13.3 / 14.03 | 7.29 / 9.13 |
+| WaitForIndustry | 1000 | 30.88 / 30.08 | 44.39 / 56.72 | 13.8 / 33.14 |
+| weapon | 100 | 3.09 / 3.01 | 11.09 / 12.02 | 9.05 / 17.3 |
+
+In the separate `--restart` test, the driver hides one 100-pilot acceptance response from its SDK, waits for the first buyer's limit order result and sends SIGKILL to the server. It reopens the same SQLite world on the same port. The disconnected SDK retries the pending request and the driver compares the response with the withheld one. All Orgs resubmit their original orders and must get identical receipts. After reconnect a snapshot can replace intermediate notifications, so this test also verifies the entire durable event sequence and every pilot's action IDs in order.
+
+Both crash tests passed. Time from initiating the kill through all sessions becoming fresh and recovering the lost acknowledgment was 119 ms for five Orgs and 291 ms for 100. Replaying all 10,000 requests left exactly 10,000 durable receipts, 63,700 verified action and weapon results, 79,000 ore in Org storage, 1,000 trades, 2,000 manufactured plates, 100 salvage plates and zero queued batches. Recovery times exclude the final full replay and audit.
+
+These are short waves with finite opening inventories. Pilots finish at different times. See the [repeated mixed fleet run](#repeated-mixed-fleet-benchmark) for unattended resubmission and peak SDK queue measurements. Long-term retention, controller CPU, TLS overhead and the 24-hour VPS cost target remain unverified. Do not extrapolate WAL growth or monthly costs from a fresh database's first wave.
+
+### Live fleet battle and reconnect surge
+
+Use the mixed fleet release build and the same local setup above. The first two Orgs each field 100 Kestrels at one wild jump point. Each pilot targets a single opponent on the other side. The other 98 Orgs run the mixed plans, including pirate patrols. Both runs submit synchronously. For a smaller smoke test replace 10000 with 500.
+
+```sh
+node tests/mixed.mjs 10000 --battle
+node tests/mixed.mjs 10000 --surge
+```
+
+In the second run two extra passive SDK sessions follow the combatants. Local TCP relays stop reading after initial sync. Just before the second volley all 100 controllers disconnect together. Their SDKs automatically reconnect using the previous feed cursors. The test requires replayed combat events before the connections become ready. It checks shot targets and damage, private victim updates, clone locations, survivors, balances, ship state and queues. Both observers must converge to the controllers’ final views.
+
+One release sample per condition on the same i5-12600K and Btrfs filesystem. Both delivered 63,326 results with 700 player shots, 100 destroyed ships and zero queued batches left. During the nine seconds from first to last player shot, 22,148 results reached unrelated Orgs in each run. Admission exceeded 50 ms p95 in both runs, before the disconnect.
+
+| Run | Wall s | CPU s | Peak MiB | Writes B | Growth B | Controller upload B | Controller download B | Admission p50 / p95 / p99 / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Battle | 32.37 | 1.79 | 70.76 | 204177408 | 63109264 | 940348 | 16151299 | 45.10 / 58.50 / 61.17 / 61.48 |
+| Surge | 32.38 | 1.92 | 71.78 | 204029952 | 63092736 | 950948 | 16098499 | 44.02 / 64.10 / 64.59 / 66.47 |
+
+Controller traffic excludes 257,653 initial sync bytes each run. The two observers together added 152 upload and 275,220 download bytes including sync. Disconnect to ready took 157.76 / 163.27 / 163.33 / 163.34 ms at p50 / p95 / p99 / maximum. All 200 second-volley shots replayed. The relays held reads throughout the measured 10.02 s, with 109,075 and 107,622 bytes queued across Node and kernel receive buffers at release. No viewer frame arrived during the hold. The two sessions reached final battle state in 9.62 and 18.99 ms after resuming. This measures delayed SDK consumption. It does not establish saturation of server send buffers, indefinite slow-reader behavior or graphical rendering costs.
+
+Scheduled-result to SDK callback bounds use the method above. Clock uncertainty was 17.49 ms in the battle and 8.12 ms during the surge. Replayed shots include the offline interval. Several activity bounds exceeded 100 ms, including gathering during the surge. These samples do not isolate a cause or prove the separate latency targets.
+
+| Activity | Count | Battle / surge results per s | Battle p95 / p99 / max bound ms | Surge p95 / p99 / max bound ms |
+| --- | ---: | --- | --- | --- |
+| Build | 980 | 30.27 / 30.26 | 71.5 / 100 / 100 | 66.68 / 71.87 / 71.88 |
+| Deposit | 7742 | 239.16 / 239.08 | 58.38 / 59.39 / 61.18 | 66.02 / 67.68 / 67.79 |
+| Dock | 8722 | 269.43 / 269.34 | 52.22 / 53.11 / 53.83 | 45.95 / 49 / 49.45 |
+| Fly | 15582 | 481.34 / 481.18 | 54.99 / 59.06 / 60.02 | 70.73 / 71.93 / 73.87 |
+| Gather | 15484 | 478.32 / 478.16 | 68.88 / 73.71 / 74.12 | 123.49 / 127.94 / 130.28 |
+| Limit | 1960 | 60.55 / 60.53 | 103.99 / 120.57 / 125.38 | 89.6 / 115.59 / 115.9 |
+| Load | 980 | 30.27 / 30.26 | 13.13 / 16.84 / 17.95 | 12.03 / 12.94 / 13.26 |
+| Salvage | 98 | 3.03 / 3.03 | 71.42 / 71.62 / 71.62 | 58.82 / 58.97 / 58.97 |
+| Target | 298 | 9.21 / 9.2 | 13.15 / 13.19 / 13.2 | 91.81 / 91.84 / 91.84 |
+| Undock | 8722 | 269.43 / 269.34 | 102.55 / 105.53 / 105.57 | 49.01 / 50.94 / 50.98 |
+| Unload | 980 | 30.27 / 30.26 | 26.15 / 31.34 / 31.37 | 87.12 / 96.15 / 96.17 |
+| WaitForIndustry | 980 | 30.27 / 30.26 | 48.21 / 56.21 / 56.83 | 35.04 / 39.25 / 49.05 |
+| battleShot | 700 | 21.62 / 21.62 | 19.76 / 19.79 / 19.8 | 140.83 / 140.89 / 140.9 |
+| weapon | 98 | 3.03 / 3.03 | 9.59 / 10.37 / 10.37 | 9.13 / 9.86 / 9.86 |
+
+### Fleet submission and decoding
+
+Compare release builds from 838f88a and the updated tree with the current `tests/fleet.mjs` harness and each build's own `examples/` SDK. Use the same Linux i5-12600K, Btrfs, default SQLite cache, WAL with FULL sync and 1,024-batch transaction cap. Set `AGENTIC_BIN` to each saved fleet release. Run five pairs, reversing order on even trials.
+
+```sh
+node tests/fleet.mjs --admission-only
+node tests/fleet.mjs --admission-only --occupied
+```
+
+100 subscribed Orgs submit 100 pilots each at once. A separate fixture socket publishes updates. The second case gives every pilot distinct credits and appends to an existing seven-action trip before any action executes. It checks 20,000 durable receipts and queue batches plus the corresponding private notifications. Times include decoding in a single Node controller. Admission ends at the last response, before waiting for outstanding notifications. Medians below exclude initial sync and warmup. Peak memory is the server process high-water mark.
+
+| Queue / build | Receipt p50 / p95 / p99 ms | Wall ms | Server CPU s | Peak MiB | Process writes B | DB + WAL growth B | SDK payload B |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty, before | 40.26 / 65.90 / 68.21 | 88.5 | 0.11 | 40.81 | 6742016 | 5842192 | 192620 |
+| Empty, updated | 33.65 / 54.14 / 54.54 | 83.1 | 0.09 | 40.42 | 6598656 | 5792752 | 192412 |
+| Occupied, before | 45.47 / 74.19 / 76.67 | 93.7 | 0.11 | 47.43 | 8740864 | 7959840 | 242718 |
+| Occupied, updated | 42.95 / 69.87 / 70.62 | 93.0 | 0.13 | 47.50 | 8835072 | 7902160 | 242718 |
+
+Only two of five updated empty bursts cleared the 50 ms p95 target. The worst reached 201.01 ms. No occupied burst cleared it. The occupied case spent 0.02 more server CPU seconds at the median. Distinct records still pay for comparison and encoding. In a separate five-pair check with the same updated server, changing only the SDK decoder reduced median p95 from 56.17 to 47.65 ms empty and 67.41 to 56.78 ms occupied. Results vary enough to preclude a tail latency guarantee.
+
+An admission can reuse the previous different pilot's JSON within the same transaction when the complete record matches. Feed bytes also require matching pending count and head action. Each update still owns its payload copy. Time and catalog are fixed within the group. No additional encoding cache survives commit. The server skips receipt lookup only at queue high-water mark zero. The SDK decodes one-byte integers and short ASCII strings directly. Longer and non-ASCII strings retain strict UTF-8 decoding.
+
+Full trips ran once per build in burst order before then updated, then with `SPREAD_MS=1000` in reverse order. Each completed 10,000 undocks, 20,000 flights, 20,000 gathering cycles, 10,000 docks and 10,000 sales, delivering 100,000 ore with zero backlog. The SDK verified privacy, replay and snapshot recovery.
+
+| Pattern / build | Wall s | Server CPU s | Peak MiB | Process writes B | DB + WAL growth B | SDK payload B | Receipt p50 / p95 / p99 ms | Price delivery p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Burst, before | 32.44 | 1.15 | 66.20 | 111521792 | 46990880 | 5331225 | 50.68 / 56.87 / 58.15 | 2.10 / 3.10 |
+| Burst, updated | 32.42 | 0.97 | 64.88 | 110030848 | 47048152 | 5161415 | 24.46 / 42.98 / 44.14 | 1.92 / 2.55 |
+| Paced, before | 33.25 | 3.35 | 91.62 | 174211072 | 47313840 | 18494872 | 3.49 / 6.20 / 8.74 | 2.25 / 3.45 |
+| Paced, updated | 33.25 | 3.32 | 91.60 | 175284224 | 47149472 | 18583055 | 3.24 / 6.00 / 7.13 | 2.26 / 2.95 |
+
+Throughput across these runs was 300.8–308.4 actions/s each for undocking, docking and sales, and 601.5–616.9 each for flights and gathering. Payload excludes the initial 8,553,513-byte sync, publisher traffic and transport overhead. These samples do not isolate allocation counts, retained cache bytes, controller CPU, garbage collection or zero-subscriber costs. They do not establish 24-hour mixed workload capacity or VPS cost.
+
+### SDK freshness and cache checks
+
+The current binary fleet benchmark uses the commands above. It checks that the reconnecting Org exposes no current cursor, gets a fresh cursor after replay or snapshot replacement, and retains private data only for the authorized Org. Run `node tests/sdk-feeds.mjs` after packaging the desktop and building the debug fleet fixture to check the same privacy boundary through external JSON Lines tools. `node tests/multiplex.mjs` checks an outstanding change wait across a dropped upstream connection.
+
+These release samples used the local i5-12600K and Btrfs, 100 Orgs with 100 pilots each, 100 subscribed SDK connections and a separate fixture publisher. Times cover submission through receipt of the final action. SDK payload bytes count inbound binary gameplay data during this interval, excluding transport overhead, the initial sync of 8,553,513 bytes and the publisher. Each run completed 10,000 undocks, 20,000 flights, 20,000 gathering results, 10,000 docks and 10,000 sales. Each delivered 100,000 ore with zero pending queue rows.
+
+| Pattern | Wall s | Server CPU s | Peak MiB | Process writes B | DB + WAL growth B | SDK payload B | Receipt p50 / p95 / p99 ms | Price delivery p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Burst | 32.43 | 1.10 | 64.42 | 110096384 | 46502472 | 5159746 | 51.27 / 79.34 / 80.58 | 1.87 / 2.32 |
+| Spread over 1 s | 33.25 | 3.05 | 92.00 | 170426368 | 47404024 | 18396070 | 3.39 / 7.31 / 9.64 | 3.72 / 7.65 |
+| Burst repeat | 32.47 | 1.25 | 65.36 | 109731840 | 46576464 | 5161161 | 40.83 / 59.40 / 61.57 | 2.01 / 3.03 |
+
+Both bursts missed the 50 ms receipt p95 target. The repeat burst delivered 100 price changes to all 100 SDKs in 0.216 s using 0.06 server CPU seconds and 320,000 payload bytes. The paced price window overlapped pilot activity. These are short functional measurements. They do not measure controller allocations, peak backlog, sustained mixed activity, VPS capacity or monthly transfer and storage costs.
+
+### Local results on the i5-12600K
+
+Every successful run completed 10,000 undocks, 10,000 outbound flights, 20,000 gathers, 10,000 return flights, 10,000 docks and 10,000 sales. The 100,000 ore sold left each pilot with 20 credits, empty cargo and zero pending actions. One million local book reads added no requests. Each of the 100 price changes reached all 100 SDKs once. Only the authorized Org received its private order and contract. Both reconnect paths converged.
+
+| Submission pattern | Elapsed s | CPU s | Peak MiB | Process writes bytes | DB + WAL growth bytes | SDK JSON bytes | Admission p95 ms | Price delivery p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Burst | 32.88 | 4.37 | 157.1 | 187744256 | 48595720 | 29453540 | 431.0 | 3.22 / 6.30 |
+| Spread over 1 s | 33.26 | 4.76 | 117.2 | 210849792 | 48848976 | 29454840 | 12.5 | 3.13 / 5.97 |
+| Burst repeat, counting before SDK deduplication | 32.60 | 2.42 | 156.3 | 191086592 | 48900648 | 29453540 | 156.6 | 1.57 / 3.51 |
+
+In the repeated burst, the 100 price changes alone took 0.22 seconds and 0.05 server CPU seconds for 10,000 deliveries and 698,400 JSON bytes. The paced price window overlapped pilot results, so its CPU cannot be attributed solely to prices. Both burst samples missed the 50 ms admission target. The spread run passed it. High run-to-run variation warrants repeated trials before making optimization claims. The workload does not measure sustained capacity, client resource use, commit-to-client pilot latency or peak internal backlog.
+
+### Fleet optimization measurements
+
+Run `node tests/fleet.mjs --admission-only` to isolate the synchronized queue burst. It checks that SQLite holds all 10,000 receipts and immutable batches after acknowledgment. Use `AGENTIC_BIN` to run a saved binary. The full runs below still execute and verify all seven actions per pilot. All runs use the same local i5-12600K and Btrfs filesystem.
+
+Five alternating pairs of release builds compared commit `264ed1a` with the optimized server. The median of the per-run p95 acknowledgment times fell from 159.22 to 48.70 ms. Optimized samples ranged from 46.76 to 49.97 ms. Median server CPU during admission fell from 0.70 to 0.06 seconds, median peak RSS from 64.2 to 24.8 MiB and median process writes from 18,124,800 to 8,880,128 bytes. The full burst still missed the 50 ms goal at 54.34 ms, so the target remains open.
+
+The writer reuses prepared statements throughout each transaction and encodes identical adjacent action plans once. The same acceptance bytes go to the event log and socket. Result serialization borrows pilot data. Committed private updates wake each affected Org once per transaction and flush together. Both scheduler and submission catch-up publish results after commit. A rollback publishes nothing. The larger WAL checkpoint interval shifts some writes beyond the admission window and increases temporary disk use. Thin LTO and one codegen unit increase release build time.
+
+| Full trip | Elapsed s | Server CPU s | Peak MiB | Writes bytes | DB + WAL growth bytes | SDK JSON bytes | Admission p95 ms | Price p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline burst | 32.60 | 2.41 | 158.9 | 186376192 | 49100824 | 29453540 | 141.89 | 1.34 / 2.81 |
+| Optimized burst | 32.39 | 0.83 | 67.8 | 135565312 | 62465952 | 29453540 | 54.34 | 2.43 / 6.44 |
+| Optimized spread over 1 s | 33.25 | 2.29 | 64.4 | 198578176 | 61252024 | 29454440 | 7.42 | 4.24 / 6.91 |
+
+All three full runs verified 70,000 ordered action results, 100,000 ore sold, zero pending work, one million local reads, private isolation and reconnects. The optimized burst used 66% less server CPU time and 57% less peak memory than the paired baseline. Price delivery was slower in this sample. The 100 public changes alone used 0.06 server CPU seconds and 698,400 payload bytes versus 0.05 seconds and the same bytes before. This short test does not establish sustained latency. Prices and contracts remain fixtures.
+
+### Station inventory workload
+
+Build both servers with `cargo build --locked` and `cargo build --locked --release --features fleet-bench`. Run `node tests/storage.mjs --fleet` to check mixed item lists, an Org handoff, direct transfer, restart snapshots, retry safety and visibility across Orgs. Run `node tests/fleet.mjs --storage` and `SPREAD_MS=1000 node tests/fleet.mjs --storage` for the shared inventory workload. Omit `--storage` to measure the original trip.
+
+The extended trip adds 10,000 Org deposits and 10,000 Org withdrawals at Depot, each scheduled for 250 ms. Each pilot deposits all its ore and withdraws ten units before selling. Both runs checked every receipt and final cargo, 100,000 ore delivered, 20 credits per pilot, no remaining storage rows and no queued work. The base activity counts remain unchanged. Direct transfers and mixed item lists have correctness tests but no separate throughput measurements.
+
+| Workload | Elapsed s | CPU s | Peak MiB | Writes bytes | DB + WAL growth bytes | SDK JSON bytes | Admission p95 ms | Price p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original burst on storage build | 32.40 | 0.82 | 69.2 | 138285056 | 62871888 | 30076460 | 55.52 | 3.32 / 6.74 |
+| Storage burst | 32.89 | 1.03 | 89.2 | 202469376 | 85453784 | 43265520 | 55.86 | 4.32 / 9.28 |
+| Storage spread over 1 s | 33.75 | 2.46 | 81.7 | 265940992 | 83879456 | 43266320 | 16.46 | 4.80 / 7.65 |
+
+The extra results include moved quantities and the replacement bin balance. This increases durable history and network traffic. The burst still misses the 50 ms acknowledgment target. These short runs exercise one ore type per bin. Large inventories and sustained churn need separate measurements.
+
+### Fixed hull propulsion
+
+The standard fleet runs now verify that each of the 100 sessions reads its Kestrel quote without additional requests and all 10,000 pilots finish with two fuel units after flying empty and loaded. The shared travel table added 141 JSON bytes to each initial SDK snapshot for three hulls. Both runs completed the original seven-action workload (20,000 flights and 20,000 gathers, plus 10,000 each of undock, dock and sell) with zero backlog and 100,000 ore delivered.
+
+| Workload | Elapsed s | CPU s | Peak MiB | Writes bytes | DB + WAL growth bytes | SDK JSON bytes | Admission p95 ms | Price p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Burst | 32.39 | 0.71 | 70.8 | 140001280 | 63084856 | 30076702 | 46.81 | 2.77 / 6.88 |
+| Spread over 1 s | 33.25 | 2.37 | 65.8 | 199753728 | 61772192 | 30077702 | 7.23 | 5.57 / 8.49 |
+
+Both individual runs passed the 50 ms admission target. Prior burst measurements varied across runs. These results do not establish sustained latency or mixed-hull throughput.
+
+### Queued refueling
+
+Run `node tests/fleet.mjs --refuel` and `SPREAD_MS=1000 node tests/fleet.mjs --refuel` with the release fleet benchmark build. The standard seven-action trip remains unchanged. This variant adds one 250 ms top-off per pilot after selling. Both runs verified the original activity counts, 10,000 local quotes, 10,000 refuel receipts, 100,000 ore delivered, full tanks, 18 credits per pilot and zero pending actions. Refueling changes the wallet and tank in the same durable pilot row as queue advancement. The restart test retries the same request after settlement.
+
+| Workload | Elapsed s | CPU s | Peak MiB | Writes bytes | DB + WAL growth bytes | SDK JSON bytes | Admission p95 ms | Price p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Burst | 32.61 | 0.82 | 76.3 | 151404544 | 64711112 | 34283554 | 47.10 | 3.16 / 7.06 |
+| Spread over 1 s | 33.50 | 2.50 | 72.5 | 226131968 | 71455328 | 34284654 | 8.29 | 3.12 / 5.69 |
+
+Both admission samples passed the 50 ms target. The extra action produces an additional durable result and private update for each pilot. These runs exclude finite station fuel inventories and sustained multi-trip traffic.
+
+### Live edits and repeating gathering
+
+Action IDs are the pilot's absolute FIFO positions. Edits keep the original batch rows immutable, record cancelled ranges and prune rows behind the cursor. The pilot stores outstanding gaps, pause intent, failure and revision. A sorted deadline set supports removing an active action without scanning the fleet. Editing a pending entry can still walk that pilot's queue. Historical cancellation ranges and request receipts grow with edits. Retry an uncertain edit with the same request ID, revision and change.
+
+Run `node tests/fleet.mjs --controls` and `SPREAD_MS=1000 node tests/fleet.mjs --controls` against the release fleet fixture. Each of 100 Orgs inspects one pilot, requests a pause and revokes it during flight. The harness verifies all 200 edit notifications. Each of 10,000 pilots queues a single gather that produces two five-ore cycles with the same action ID. Both runs completed 10,000 undocks, 20,000 flights, 20,000 extraction cycles, 10,000 docks and 10,000 sales. Each delivered 100,000 ore with zero backlog.
+
+| Workload | Elapsed s | CPU s | Peak MiB | Writes bytes | DB + WAL growth bytes | SDK JSON bytes | Admission p95 ms | Edit p95 / p99 ms | Price p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Burst | 32.36 | 0.89 | 70.8 | 151384064 | 61876824 | 33983650 | 51.33 | 42.07 / 42.53 | 2.73 / 4.89 |
+| Spread over 1 s | 33.29 | 2.44 | 68.5 | 225288192 | 69792328 | 33984950 | 3.99 | 42.74 / 43.00 | 1.95 / 2.57 |
+
+Ready edits share transactions of up to 128 commands. Before grouping, edit p95 was 179.77 ms and 113.54 ms respectively in single runs of the same scenario. Burst admission still exceeded 50 ms. These runs exclude long queues with many cancellations and sustained mixed-resource extraction.
+
+### Depot repair yard
+
+Version 5 stores the completed job count and next deadline in one row. The pinned recipe and stock determine remaining funding and cumulative consumption. Sales, credits, material balances, work deadlines and replay history commit atomically. Idle yards have no deadline. A due repair precedes sales at the same simulation time. On restart the simulation clock resumes from its persisted position. Time while the process was offline does not count.
+
+Compared commit `161742c` and the yard on this machine with `cargo build --release --locked --features fleet-bench`, then `node tests/fleet.mjs` and `SPREAD_MS=1000 node tests/fleet.mjs`. Each run used 100 subscribed Org sockets plus a fixture control socket, 10,000 pilots, 100 synthetic price changes, 10,000 undocks, 20,000 flights, 20,000 gather cycles, 10,000 docks and 10,000 sales. All ended with 100,000 delivered and zero pilot backlog. The fixture scales storage and funded jobs to admit all cargo and checks final station stock on every Org.
+
+| Build and arrivals | Wall s | Server CPU s | Peak MiB | Write bytes | DB + WAL growth bytes | SDK JSON bytes | Admission p95 / p99 ms | Price delivery p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous burst | 32.35 | 0.73 | 70.6 | 149540864 | 63637552 | 33796774 | 56.73 / 57.32 | 2.26 / 6.21 |
+| Yard burst | 32.38 | 0.78 | 69.9 | 151941120 | 63502792 | 34464644 | 45.76 / 45.95 | 3.21 / 5.39 |
+| Previous spread over 1 s | 33.25 | 2.38 | 67.8 | 214056960 | 62706272 | 33797774 | 7.77 / 8.44 | 4.93 / 7.07 |
+| Yard spread over 1 s | 33.26 | 2.42 | 67.8 | 229720064 | 72626784 | 36853444 | 6.91 / 7.21 | 1.71 / 4.86 |
+
+Single runs. Previous burst admission exceeded the 50 ms target. Timing variation precludes claiming an admission improvement. Each sale carries station state in durable replay. Each changed commit broadcasts one public update across the 100 clients. Paced sales produced more updates, adding 9% SDK bytes and 7% server write bytes in this run. JSON excludes framing and transport overhead. The trip ends before the first repair. The economy example and socket test exercise completion separately. Sustained repair throughput, completion latency across Orgs and multiple yards remain unmeasured.
+
+### Data-driven facilities
+
+The server stores completed counts, ordered deadlines and Port inventory in one industry row. Depot inputs remain in materials. Immutable recipes and completed counts reconstruct intermediate stocks. Running jobs reserve one batch of each input. Load checks deadlines, available inputs, buffer bounds and funding. The server resumes at saved simulation time.
+
+A commit records a full station view for the first sale and any facility completion, then recursive field changes for subsequent sales. The public feed retains a full snapshot and replays changes once per changed commit. SDKs combine the pinned definitions from startup with changing job state. A null deadline clears the old value. Stable keys follow from the pinned catalog.
+
+Release runs use the same fleet commands and activity counts as the Depot repair yard test above. All 100 subscribed Org sockets saw 100,000 delivered ore across 10,000 pilots, with no pilot backlog. Baseline numbers are the prior yard runs. The fleet harness verifies recipe and status reads alongside final stock.
+
+| Build and arrivals | Wall s | Server CPU s | Peak MiB | Write bytes | DB + WAL growth bytes | SDK JSON bytes | Admission p95 / p99 ms | Price delivery p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Yard burst | 32.38 | 0.78 | 69.9 | 151941120 | 63502792 | 34464644 | 45.76 / 45.95 | 3.21 / 5.39 |
+| Facilities burst | 32.44 | 0.75 | 71.7 | 150036480 | 64072304 | 34270419 | 40.85 / 41.13 | 2.73 / 6.28 |
+| Yard spread over 1 s | 33.26 | 2.42 | 67.8 | 229720064 | 72626784 | 36853444 | 6.91 / 7.21 | 1.71 / 4.86 |
+| Facilities spread over 1 s | 33.25 | 2.12 | 68.6 | 216879104 | 62849344 | 35955519 | 6.99 / 7.77 | 3.41 / 6.86 |
+
+The initial full-view implementation sent 43,939,497 SDK bytes paced. Field changes reduced that to 35,955,519. Earlier burst runs recorded 58.04 and 59.08 ms p95 admission, missing the 50 ms target. The final result is one sample. Startup definitions, client CPU and transport overhead are outside trip measurements.
+
+Run `cargo build --release --locked --example industry` then `TMPDIR="$PWD/target" target/release/examples/industry`. This separate accelerated SQLite run starts with 39,996 ice and a pending job. A pilot supplies four more. Processing completes 10,000 cycles and maintenance completes 10,000 cycles, with zero remaining stock or deadlines after reopening. On the project filesystem the simulation advance took 357 ms. The full process including setup and reopen took 390 ms wall, 327 ms CPU, 11.6 MiB peak RSS and 59,617,280 bytes of block writes, measured via Linux child resource usage. DB plus WAL reached 33,178,424 bytes. This groups due events into transactions of up to 512 with no subscribers. It excludes real-time individual commit latency, completion fanout and scaling to large catalogs.
+
+### Managed markets and shared maintenance
+
+The industry record includes station credit balances. Until its first trade a manager uses its pinned starting balance. Market fills, material stock, facility deadlines, pilot balances and receipts commit together. A new manufactured good uses the existing materials, cargo and warehouse records. At restore, cumulative production must equal use plus all station, cargo and warehouse inventory for each manufactured item. The check runs outside the live action path. The earlier economy and industry examples use the pre-market test fixture for reproducibility.
+
+The same release fleet test as above still performs 10,000 undocks, 20,000 flights, 20,000 extraction cycles, 10,000 docks and 10,000 sales through 100 subscribed Org sockets plus the fixture control socket. The test scales the Depot target and budget to cover 100,000 ore at the initial bid. Every Org verified the empty manager wallet, Port kit quote and final ore stock. Both runs ended with no pilot backlog. These are single samples against the previous recorded baseline.
+
+| Workload | Wall s | CPU s | Peak MiB | Write bytes | DB + WAL growth bytes | SDK JSON bytes | Admission p95 / p99 ms | Price delivery p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Managed burst | 32.54 | 0.90 | 77.0 | 170209280 | 76151552 | 35156354 | 47.25 / 47.78 | 3.62 / 5.49 |
+| Managed spread over 1 s | 33.25 | 2.03 | 74.4 | 235012096 | 74101704 | 36863454 | 8.92 / 23.94 | 3.11 / 5.43 |
+
+Against the prior burst the server used 0.15 more CPU seconds, 5.3 MiB more peak RSS and 12.1 MB more database plus WAL growth. Each action's material maps now include the kit item. Sales also persist a fill and the changed manager state for replay. The SDK receives only changed station fields after startup. The benchmark measures synthetic price delivery latency and admission. It does not measure sustained cross-station hauling, network framing, client CPU or production completion fanout. Run `node tests/market.mjs` after a debug build to exercise real kit trading and restart recovery. Use `cargo run --locked --example maintenance` for the supply and hauling comparison.
+
+### Per-system action queues
+
+This experiment leaves the server unchanged. Run on Linux from the project root.
+
+```sh
+cargo build --release --locked --example systems
+python3 tests/systems.py --repeats 3
+python3 tests/systems.py --clock live --layouts even --traffic burst --workers 1 4
+cargo test --locked --example systems
+```
+
+Each system owns a real Store, queue deadlines, clock, local pilot IDs, station balances and SQLite WAL with synchronous FULL. Static round-robin placement gives each worker exclusive ownership of its systems. A worker merges their next deadlines in time order. It does not scan idle pilots. The single-system reference has all 100 Orgs together. The eight-system comparison assigns either 12–13 Orgs to each system or 65 Orgs to one hub and five to each remaining system. Each Org stays in one system. The one-worker row **within each layout** controls for the database and market split.
+
+All runs submit 100 groups of 100 pilots. One group commits per admission. Burst arrivals share timestamp zero. Paced arrivals start every 10 ms over 990 ms. Fast mode skips scheduled sleeps while preserving every simulation timestamp. Live mode waits for each deadline. The timed interval starts before spawning workers and ends after the last pilot sale. It includes scheduling, request construction, execution, serialization and durable commits. Seeding and verification are outside the interval. Peak RSS includes startup. CPU uses process user plus system ticks at 100 Hz. Write bytes come from Linux process I/O. Growth counts DB and allocated WAL lengths before closing connections.
+
+Each run completed 10,000 undocks, 20,000 flights, 20,000 gather cycles, 10,000 docks and 10,000 sales. All 10,000 queues drained and 100,000 ore sold for 200,000 credits. One later facility deadline remained per system by design. Verification reopens every save, checks pilot and station outcomes, retries 100 accepted requests per system and compares persisted history and state against the serial reference within the same layout. The independent restart test reuses local IDs in two systems with offset deadlines. No subscribers, connections or network bytes. Cross-system jumps, global IDs, shared Org inventory across systems, worker migration and many idle systems remain untested.
+
+Fast replay on a Core i5-12600K, medians of three runs with worker order reversed on the middle pass. Admission measures service time per group and advance measures one system's due batch, excluding waiting for a worker. Batch sizes differ across layouts and traffic patterns. Percentiles are medians of per-run percentiles.
+
+| Layout | Traffic | Workers | Wall s | CPU s | Peak MiB | Write bytes | Growth bytes | Admission p95 / p99 ms | Advance p95 / p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| single | burst | 1 | 0.836 | 0.55 | 18.7 | 180830208 | 72350704 | 2.52 / 3.00 | 260.87 / 260.87 |
+| single | paced | 1 | 1.532 | 0.81 | 18.8 | 240033792 | 74511856 | 2.63 / 2.94 | 3.76 / 8.35 |
+| even | burst | 1 | 0.819 | 0.54 | 35.4 | 114397184 | 91303576 | 2.12 / 2.43 | 33.49 / 34.34 |
+| even | burst | 2 | 0.429 | 0.54 | 35.7 | 114233344 | 91303576 | 3.01 / 8.37 | 33.09 / 37.25 |
+| even | burst | 4 | 0.254 | 0.63 | 39.5 | 111284224 | 91303576 | 3.03 / 3.71 | 33.45 / 38.23 |
+| even | burst | 8 | 0.264 | 1.42 | 40.2 | 110907392 | 91303576 | 10.66 / 11.84 | 49.74 / 57.41 |
+| even | paced | 1 | 1.538 | 0.79 | 35.4 | 168349696 | 104883096 | 4.10 / 4.73 | 3.45 / 4.21 |
+| even | paced | 2 | 0.754 | 0.71 | 36.3 | 168038400 | 104883096 | 2.95 / 3.56 | 3.42 / 3.58 |
+| even | paced | 4 | 0.483 | 0.85 | 37.3 | 159617024 | 104883096 | 3.57 / 4.18 | 3.76 / 4.57 |
+| even | paced | 8 | 0.510 | 2.13 | 40.6 | 153292800 | 104883096 | 10.45 / 11.53 | 9.13 / 12.45 |
+| hot | burst | 1 | 0.868 | 0.59 | 34.6 | 149315584 | 81451608 | 3.35 / 3.73 | 46.07 / 172.17 |
+| hot | burst | 2 | 0.709 | 0.60 | 34.8 | 150462464 | 81451608 | 3.91 / 6.16 | 41.96 / 171.04 |
+| hot | burst | 4 | 0.582 | 0.57 | 35.0 | 148840448 | 81451608 | 3.72 / 4.32 | 46.23 / 171.62 |
+| hot | burst | 8 | 0.628 | 1.26 | 36.9 | 149233664 | 81451608 | 11.09 / 12.29 | 48.41 / 168.57 |
+| hot | paced | 1 | 1.545 | 0.79 | 34.3 | 214802432 | 90970000 | 2.72 / 3.81 | 3.77 / 5.18 |
+| hot | paced | 2 | 1.224 | 0.74 | 34.8 | 213426176 | 90970000 | 2.89 / 3.85 | 3.75 / 6.04 |
+| hot | paced | 4 | 1.059 | 0.85 | 35.4 | 208216064 | 90970000 | 5.84 / 6.94 | 3.73 / 5.14 |
+| hot | paced | 8 | 1.079 | 1.35 | 37.4 | 204791808 | 90970000 | 8.90 / 9.46 | 6.90 / 10.47 |
+
+Real-time synchronized burst, one run per configuration. Each worker waited for its scheduled deadlines. Lateness is measured when a system's entire due batch returns from durable processing, including any wait behind other systems on the same worker. There are 56 system batches per run. This is distinct from individual action latency or client delivery latency.
+
+| Layout | Traffic | Workers | Wall s | CPU s | Peak MiB | Write bytes | Growth bytes | Admission p95 / p99 ms | Advance p95 / p99 ms | Lateness p95 / p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| even | burst | 1 | 32.534 | 0.77 | 35.4 | 110546944 | 91303576 | 4.24 / 4.75 | 39.36 / 54.09 | 221.43 / 284.27 |
+| even | burst | 4 | 32.343 | 1.23 | 38.7 | 106536960 | 91303576 | 11.26 / 11.88 | 78.91 / 90.71 | 126.31 / 152.35 |
+
+Four workers reduced fast replay wall time by 3.22× for an even burst and 1.49× for a busy hub relative to one worker on the same eight saves. Eight workers increased CPU time and failed to improve median wall time in any layout tested. The hot system still serializes 65% of pilots. Moving independent systems off that worker cannot split the hub itself.
+
+The live four-worker run reduced p95 batch lateness by 43% but increased CPU time by 60%. Individual batch service time rose under concurrent writes. The test does not isolate whether CPU scheduling, allocation or storage contention dominates. Neither live run kept p95 batch lateness under 50 ms. The next useful comparison is a shared commit writer with independent simulation workers, including actual Org fanout and a recoverable cross-system transfer.
+
+### Pilot deadline indexes
+
+Normal builds retain the original BTreeSet. The scheduler-bench feature enables a test-only selector and the deadlines example. Run from the project root on Linux.
+
+```sh
+cargo run --locked --release --features scheduler-bench --example deadlines
+python3 -B tests/schedulers.py
+for backend in tree heap wheel; do
+  AGENTIC_SCHEDULER="$backend" cargo test --locked --all-features
+done
+```
+
+The tree removes keys directly. The binary heap and timing wheel mark canceled sequence numbers, prune stale heads and compact when over half the entries are stale. The wheel uses 256 slots of 250 ms, each a min-heap with full timestamps and sequence numbers. A small tree indexes the earliest occupied interval per slot across revolutions. No timer is rounded to the bucket boundary. The first prototype scanned all slot heads on interval changes, taking 229.5 ns for the small varied queues. The occupied index cuts that to 114.2 ns.
+
+Core i5-12600K, release, medians of six rotated passes of 500,000 completions. Each includes a peek, pop and insertion. Burst deadlines start together and repeat every second. Varied deadlines use deterministic delays of 1–90,000 ms. Edit runs also cancel and replace one live deadline per five completions. Verification compares every popped key and drains every surviving key against the tree outside the timer. Small queues are advanced round-robin without simulating inter-system routing.
+
+| Queues × pilots | Pattern | Tree ns | Heap ns | Wheel ns |
+| --- | --- | ---: | ---: | ---: |
+| 1 × 10,000 | Burst | 30.9 | 49.1 | 57.2 |
+| 1 × 10,000 | Varied | 90.8 | 59.7 | 52.1 |
+| 1 × 10,000 | Varied with edits | 117.5 | 95.5 | 76.4 |
+| 1,000 × 10 | Burst | 16.8 | 21.8 | 43.3 |
+| 1,000 × 10 | Varied | 28.4 | 33.5 | 114.2 |
+| 1,000 × 10 | Varied with edits | 37.7 | 54.8 | 186.1 |
+
+The durable comparison uses the single-system, single-worker accelerated workload above with 100 Orgs of 100 pilots, FULL WAL and zero sockets, subscribers or network bytes. Each backend ran three times per pattern in rotated order. The 18 runs all matched the corresponding tree history and committed state, passed reopen and retry checks, and drained all pilot queues. Each completed 10,000 undocks, 20,000 flights, 20,000 extraction cycles, 10,000 docks and 10,000 sales. This trip has no queue edits. Measurements exclude idle waits and verification. Advance latency is per due batch, with just seven batches per burst run.
+
+| Pattern | Index | Wall s | CPU s | Peak KiB | Writes B | Growth B | Admit p95 / p99 ms | Advance p95 / p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Burst | Tree | 0.811 | 0.54 | 19192 | 181239808 | 72350704 | 2.55 / 3.11 | 256.45 / 256.45 |
+| Burst | Heap | 0.838 | 0.56 | 18888 | 182386688 | 72350704 | 2.26 / 2.65 | 259.20 / 259.20 |
+| Burst | Wheel | 0.845 | 0.57 | 20432 | 182747136 | 72350704 | 2.59 / 2.88 | 247.73 / 247.73 |
+| Paced | Tree | 1.404 | 0.72 | 19284 | 239312896 | 74511856 | 3.58 / 4.19 | 3.68 / 5.00 |
+| Paced | Heap | 1.513 | 0.81 | 19060 | 239525888 | 74511856 | 1.87 / 3.07 | 3.87 / 8.88 |
+| Paced | Wheel | 1.487 | 0.77 | 20912 | 237461504 | 74511856 | 2.87 / 3.67 | 3.76 / 8.41 |
+
+Keep the tree. The wheel helped a single large varied queue in isolation. Neither alternative established an end-to-end advantage in the measured trips. Three samples with disk I/O cannot attribute small differences to the index alone. Revisit if large systems with widely dispersed deadlines become a measured bottleneck.
+
+### One pilot deadline tree per system or per worker?
+
+```sh
+python3 -B tests/placement.py
+cargo run --locked --release --example placement
+```
+
+The first command compares the eight-system fast replay above on four workers with identical ownership and FULL WAL commits. Each worker either merges two local BTreeSets through a heap of system heads or keeps one BTreeSet ordered by deadline, system, local sequence and pilot. The shared tree is a benchmark-only adapter for fresh stores. All admissions finish before undocking and all sales finish before facility work. This adapter does not handle interleaved facility wakes, snapshots during execution or rollback recovery.
+
+Core i5-12600K, four release runs per row, alternating which variant goes first. Values are medians. Wall time skips simulated waits. CPU seconds sum across threads. Admission and advance show p95/p99 service milliseconds per Org and per system batch respectively. These exclude waiting and network delivery. Each run has zero connections, subscribers and network bytes.
+
+| Layout | Traffic | Tree per | Wall ms | CPU s | Peak MiB | Writes MiB | Growth MiB | Admit ms | Advance ms |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| even | burst | system | 267.6 | 0.675 | 40.0 | 105.3 | 87.1 | 3.31/3.95 | 34.03/38.02 |
+| even | burst | worker | 272.7 | 0.695 | 39.0 | 105.6 | 87.1 | 4.23/5.01 | 33.98/37.33 |
+| even | paced | system | 479.1 | 0.845 | 37.8 | 148.4 | 100.0 | 3.04/3.63 | 3.74/4.68 |
+| even | paced | worker | 481.8 | 0.815 | 38.5 | 149.2 | 100.0 | 3.65/4.24 | 3.68/4.79 |
+| hot | burst | system | 582.1 | 0.550 | 35.1 | 142.7 | 77.7 | 3.19/3.93 | 46.90/168.84 |
+| hot | burst | worker | 579.8 | 0.560 | 35.2 | 141.7 | 77.7 | 3.51/4.13 | 44.35/162.16 |
+| hot | paced | system | 1113.6 | 0.815 | 35.4 | 201.1 | 86.8 | 3.11/3.92 | 3.83/5.70 |
+| hot | paced | worker | 1119.4 | 0.805 | 35.6 | 199.1 | 86.8 | 3.23/3.76 | 3.71/5.77 |
+
+All 32 runs drained the pilot queues, passed reopen and retry checks and matched the first system-tree run for each scenario across all six compared tables. Each run completed 10,000 undocks, 20,000 flights, 20,000 gather cycles, 10,000 docks and 10,000 sales. Median wall differences were under 2% with no consistent winner. The 65% hub more than doubled elapsed time for both variants. This comparison keeps the worker count fixed and cannot establish the gain from parallelism.
+
+The second command isolates one worker with 2,500 active pilots. Each measurement replaces 250,000 due actions, with a fresh timer per completion. System trees update the outer heap once per system timestamp. The shared tree pops directly. Ten alternating passes per variant, median wall nanoseconds per completion. An untimed pass compares every emitted key and all remaining timers. No edits, persistence, gameplay or threads competing for workers.
+
+| Active systems per worker | Delay | Per system ns | Per worker ns |
+|---:|---|---:|---:|
+| 2 | synchronized 1 s | 19.8 | 23.1 |
+| 2 | varied 1–90,000 ms | 75.2 | 68.8 |
+| 250 | synchronized 1 s | 11.1 | 22.4 |
+| 250 | varied 1–90,000 ms | 41.4 | 65.7 |
+
+Keep per-system timers in the multi-system experiment. The smaller trees helped at ten pilots per system even including the merge. That result covers only timer maintenance. A durable 1,000-system run with live subscriptions and inter-system travel remains unmeasured.
+
+### Dedicated worker for a busy system
+
+```sh
+cargo build --locked --release --example systems
+python3 -B tests/systems.py --hub --repeats 4
+python3 -B tests/systems.py --hub --clock live --traffic burst
+```
+
+The hot layout has 6,500 pilots in system 0 and 500 in each of seven other systems. Round-robin assigns workers 7,000 / 1,000 / 1,000 / 1,000 pilots. Dedicating worker zero to the hub changes this to 6,500 / 1,500 / 1,000 / 1,000. System 4 moves off the hub worker. Its seven synchronized batches show how much delay a smaller system inherits from sharing a worker. Each policy retains four workers, eight independent FULL WAL stores, per-system timers and identical pilot inputs. No worker migration occurs during play.
+
+The accelerated comparison alternates order over four passes on the i5-12600K. The live comparison runs once per policy with real deadline waits, round-robin first. Service times exclude queueing. Lateness includes waiting for the worker and the entire durable batch. The 56 batches per live run give only seven observations each for the hub and system 4, so their p95 and p99 both equal their maximum. No sockets, subscribers or network bytes.
+
+| Replay | Policy | Wall s | CPU s | Peak MiB | Writes MiB | Growth MiB | Admit p95/p99 ms | Advance p95/p99 ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| fast burst | round | 0.577 | 0.570 | 35.0 | 142.0 | 77.7 | 3.68/4.21 | 42.28/170.47 |
+| fast burst | dedicated | 0.565 | 0.585 | 36.9 | 141.2 | 77.7 | 3.84/4.72 | 47.57/177.93 |
+| fast paced | round | 1.008 | 0.750 | 35.4 | 197.8 | 86.8 | 3.66/5.27 | 3.74/7.22 |
+| fast paced | dedicated | 1.068 | 0.855 | 37.6 | 198.1 | 86.8 | 3.81/5.67 | 3.86/6.93 |
+| live burst | round | 32.444 | 0.850 | 37.3 | 139.3 | 77.7 | 6.99/8.57 | 65.19/182.53 |
+| live burst | dedicated | 32.425 | 0.880 | 37.4 | 138.1 | 77.7 | 4.13/4.39 | 69.36/174.54 |
+
+| Live policy | All p95/p99 ms | Hub median/max ms | System 4 median/max ms |
+|---|---:|---:|---:|
+| round | 74.02/194.12 | 61.59/182.68 | 65.14/194.12 |
+| dedicated | 69.50/174.68 | 68.66/174.68 | 17.30/31.43 |
+
+Both policies drained all pilot queues, passed reopen and retry checks and produced identical event histories and state across all eight databases for each workload. Each replay completed 10,000 undocks, 20,000 flights, 20,000 gather cycles, 10,000 docks and 10,000 sales.
+
+Dedicating a worker shortened accelerated burst time by 2% but increased paced time by 6% and paced CPU by 14%. The busiest worker still runs all 6,500 hub pilots serially. Use this placement to protect nearby workloads when delays warrant it. The experiment establishes no general throughput gain.
+
+### Station updates after market fills
+
+Save the release systems executable from 2caadf7 as /tmp/systems-before, then run in the updated checkout.
+
+```sh
+cargo build --release --locked --example systems
+python3 -B tests/systems.py --baseline /tmp/systems-before --layouts hot even --workers 4 --repeats 6
+```
+
+After the first fill in a transaction, refresh only the station where the trade settled. Dispatch is local. A facility completion resets the baseline. Move the facilities and market objects into the station view to avoid serializing them into a second JSON tree. The first snapshot, subsequent deltas and commit boundaries remain unchanged.
+
+Fast replay on the i5-12600K, six alternating pairs per scenario. Each of 48 runs completed 10,000 undocks, 20,000 flights, 20,000 gather cycles, 10,000 docks and 10,000 sales. Every pilot queue drained. Each scenario matched its baseline across all six database tables checked by the harness and passed retry and reopen checks. Zero connections, subscribers and network bytes. Timing excludes waits and verification. Medians below use per-Org admission and per-system batch service times.
+
+| Layout | Traffic | Build | Wall s | CPU s | Peak MiB | Writes MiB | Growth MiB | Admit p95/p99 ms | Advance p95/p99 ms |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| hot | burst | before | 0.616 | 0.615 | 35.0 | 141.7 | 77.7 | 4.39/4.99 | 46.46/170.46 |
+| hot | burst | after | 0.526 | 0.490 | 35.0 | 142.8 | 77.7 | 3.47/4.08 | 45.31/117.22 |
+| hot | paced | before | 1.096 | 0.800 | 35.3 | 196.7 | 86.8 | 3.67/5.39 | 3.85/5.47 |
+| hot | paced | after | 1.020 | 0.740 | 35.4 | 197.7 | 86.8 | 4.84/5.65 | 3.31/5.34 |
+| even | burst | before | 0.304 | 0.710 | 38.9 | 105.3 | 87.1 | 5.88/7.06 | 36.73/44.12 |
+| even | burst | after | 0.330 | 0.740 | 39.7 | 105.8 | 87.1 | 6.59/9.18 | 27.07/30.36 |
+| even | paced | before | 0.491 | 0.915 | 37.2 | 149.5 | 100.0 | 3.37/3.65 | 3.64/4.66 |
+| even | paced | after | 0.481 | 0.815 | 37.3 | 150.6 | 100.0 | 3.21/3.89 | 3.41/4.19 |
+
+The even burst initially took 9% longer despite a 31% reduction in p99 batch service time. Six more alternating pairs gave 264 vs 251 ms wall, 0.66 vs 0.62 CPU seconds and 37.37 vs 28.30 ms p99 batch time. The wall and CPU direction was unstable. Admission p95 also rose in the repeat (3.32 to 3.91 ms). Admission precedes all fills in this trace and the admission code is unchanged. The strongest evidence is lower burst batch latency. No claim about live SDK latency follows from these measurements.
+
+### Direct fill deltas
+
+Use the station update comparison above with the systems executable from a9025be and four alternating pairs per scenario. As before, each 10,000-pilot replay runs eight systems on four workers, with FULL WAL commits and no sockets, subscribers or network bytes. This isolates durable execution from SDK delivery. Each trip includes 10,000 undocks, 20,000 flights, 20,000 gather cycles, 10,000 docks and 10,000 sales.
+
+The first fill still emits a full snapshot. Subsequent fills in the transaction check mutable fields against that snapshot and write only changed leaves into the patch and baseline. All local quotes and facility statuses are evaluated because purchases can affect other bids and dispatch can reserve inputs. Completions reset the baseline. Compare against the complete projection whenever a new type of trade changes production counters or other previously fixed fields.
+
+A separate experiment tracked durable batch ends per pilot to skip empty SQLite deletes. In three paired hub runs the burst median moved from 0.560 to 0.571 s wall and 0.56 to 0.57 s CPU. Paced replay went from 1.059 to 1.031 s wall and 0.77 to 0.70 s CPU. Peak RSS increased in both. We dropped the extra index given the mixed results and added state for cancellations, migrations and restarts.
+
+| Layout | Traffic | Build | Wall s | CPU s | Peak MiB | Writes MiB | Growth MiB | Admit p95/p99 ms | Advance p95/p99 ms |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| hot | burst | before | 0.542 | 0.480 | 35.0 | 141.4 | 77.7 | 3.12/4.44 | 47.80/120.54 |
+| hot | burst | after | 0.514 | 0.445 | 34.9 | 141.0 | 77.7 | 3.39/6.41 | 43.00/94.04 |
+| hot | paced | before | 1.026 | 0.715 | 35.5 | 197.9 | 86.8 | 3.71/4.65 | 3.30/5.03 |
+| hot | paced | after | 0.995 | 0.665 | 35.5 | 199.2 | 86.8 | 3.94/4.89 | 2.79/4.58 |
+| even | burst | before | 0.251 | 0.580 | 39.5 | 104.7 | 87.1 | 3.45/3.86 | 23.44/26.33 |
+| even | burst | after | 0.254 | 0.605 | 39.0 | 105.4 | 87.1 | 4.30/5.70 | 19.21/21.75 |
+| even | paced | before | 0.496 | 0.875 | 37.2 | 149.1 | 100.0 | 4.34/4.89 | 3.65/5.08 |
+| even | paced | after | 0.476 | 0.765 | 37.9 | 148.6 | 100.0 | 3.16/3.66 | 3.14/4.40 |
+
+All 32 runs drained their pilot queues, passed reopen and retry checks and matched the baseline event history and persisted state in the six compared tables. P99 batch service time fell across the four workloads. Even burst CPU increased 4% and admission p99 rose for both burst cases. All admissions precede market fills in this trace, so these increases cannot be attributed to executing the new projection during admission. The small sample does not establish a universal throughput gain.
+
+A separate real-time check with `cargo build --locked --release --features fleet-bench` and `node tests/fleet.mjs` used 100 subscribed Org WebSockets and one control socket. The same activity counts delivered 100,000 ore with zero backlog. All Orgs saw the final station state. Isolation, replay and snapshot checks passed. Including admission and feed, wall time was 32.432 s, server CPU 0.84 s, peak RSS 76.42 MiB, writes 171,151,360 bytes, growth 76,364,688 bytes and JSON traffic 35,156,354 bytes. The 100 synthetic price changes had p95/p99 delivery of 2.37/7.11 ms. This single validation run does not measure a before/after WebSocket speedup.
+
+## Frontier markets and industry
+
+SQLite stores `exchanges` keyed by station and `production_jobs` keyed by simulation deadline. The writer commits changed books, changed job buckets, small aggregate counters, pilot records, queue cursors and event history atomically. Restart rehydrates the FIFO within each deadline and verifies ownership, recipe references, slot counts and manufactured goods accounting.
+
+```sh
+cargo build --locked --release --features fleet-bench --example frontier_load --bin agentic-space
+target/release/examples/frontier_load
+target/release/examples/frontier_load paced
+node tests/frontier.mjs
+node tests/fleet.mjs
+```
+
+The release store workload seeds one galaxy with 100 Port exchanges, 100 Orgs, 5,000 sellers holding five ore each and 5,000 buyers with 51 credits each. Every station has pilots from two Orgs. The 100 submissions each contain 100 pilots. Burst sends at time zero, paced staggers submissions by 2 ms. Actions include 5,000 unloads, 10,000 limit orders, 5,000 claims, 5,000 installation requests, 5,000 waits and 5,000 freight loads. Each run had 5,000 player fills, 5,000 refinery completions and 5,000 resource returns. On reopen, every seller had 50 credits, every buyer carried two plates and all 25,000 ore had returned. Zero pending work or paused pilots.
+
+The timer includes durable commits with FULL WAL, ends before restart validation, and skips sleeps. It advances each timestamp through 101 s, then catches up remaining replenishment jobs to 230 s in one call. Admission and advance p95/p99 are milliseconds per submission and per deadline respectively. Advance percentiles exclude the final catch-up. Zero sockets, subscribers or network bytes. These are single runs on a Core i5-12600K. The intermediate variants measured storage and event costs during implementation. No durability setting changed.
+
+| Implementation | Traffic | Wall s | CPU s | Peak MiB | Written MiB | Growth MiB | Admit ms | Advance ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| One aggregate row | burst | 7.052 | 5.490 | 32.9 | 1386.6 | 192.4 | 3.42/4.24 | 9.62/27.88 |
+| One aggregate row | paced | 31.275 | 20.640 | 33.2 | 8049.4 | 193.5 | 7.46/8.10 | 10.12/13.36 |
+| Station and deadline rows | burst | 4.621 | 3.730 | 30.6 | 562.5 | 177.7 | 2.47/3.65 | 6.27/27.03 |
+| Station and deadline rows | paced | 14.161 | 7.220 | 30.7 | 1157.9 | 177.7 | 2.07/3.31 | 2.89/3.84 |
+| Rows and incremental events | burst | 1.621 | 0.810 | 29.2 | 341.6 | 71.2 | 2.63/3.75 | 5.97/14.42 |
+| Rows and incremental events | paced | 10.279 | 3.630 | 29.4 | 933.3 | 70.3 | 2.89/3.95 | 2.39/2.96 |
+
+The last variant sends order mutations, new executions and changed account balances and avoids allocating entries for untouched deposits. Paced processing still writes nearly a gigabyte. Sparse deadlines cause more durable transactions. Each touched book is still rewritten as one row. A highly concentrated exchange and sustained multi-Org network delivery of these trades remain unmeasured.
+
+The separate live starter regression used 100 subscribed Orgs and one control connection. All 10,000 pilots completed 10,000 undocks, 20,000 flights, 20,000 gather cycles, 10,000 docks and 10,000 sales. It delivered 100,000 ore in 32.438 s wall, 0.79 s server CPU, 78.26 MiB peak, 171,368,448 bytes written, 76,282,216 bytes growth and 35,156,306 JSON bytes. Admission p95/p99 was 45.93/46.09 ms. The synthetic price feed delivered at 2.18/6.67 ms p95/p99 with zero pilot backlog.
+
+The single-socket Frontier regression submits one batch, verifies two gather cycles, a local sale, credit collection, refinery completion, an automatic wait and zero pilot backlog. It restarts and retries with the original request ID. A live run took 37.006 s with 8.07 MiB peak RSS, 827,392 write bytes, 234,840 bytes of growth and 10,057 decoded event bytes across 13 events. This excludes WebSocket framing, snapshot and acknowledgment bytes. CPU registered one 10 ms tick, too coarse for a precise estimate. One batch does not establish tail latency.
+
+### Live exchange and private settlement regression
+
+After the release build above, run each test separately on Linux with Node 24.
+
+```sh
+node tests/exchange.mjs
+node tests/exchange.mjs paced
+node tests/frontier_fleet.mjs
+```
+
+The exchange fixture uses 100 subscribed Org sockets, 100 pilots each and 100 Port books. Each book has 50 sellers and 50 buyers in different Orgs. Seeded sellers unload five ore each. Buyers start with 51 credits, pay 50 for five ore and one for refining. The fixture shortens the refinery recipe to 60 ms. Each run verified 5,000 unloads, 10,000 limit orders, 5,000 fills, 5,000 builds, 5,000 waits and 5,000 loads. All 10,000 plates arrived in holds. No pilots remained queued or paused. Delayed returns of 25,000 ore were still scheduled. The test disconnects one seller Org before buying and verifies restored history and private proceeds after restart.
+
+| Submission pattern | Wall s | Server CPU s | Peak MiB | Write bytes | DB + WAL growth bytes | Received JSON bytes | Admission p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Burst | 3.146 | 1.62 | 81.89 | 277164032 | 68029680 | 102050108 | 107.34 / 107.62 |
+| 10 ms between Orgs in each phase | 3.804 | 1.95 | 80.48 | 367845376 | 68354640 | 97826708 | 42.10 / 49.82 |
+
+One release run per pattern, measured from first submission through final delivery, excluding initial subscription and restart. Admission is the round trip for a 100-pilot batch across 100 submissions. The burst missed the 50 ms p95 goal. Both phases concentrate 50 simultaneous batches in the burst. Each changed public book goes to every Org, totaling 31,400 burst and 29,900 paced book frames. JSON excludes requests and transport overhead. These finite runs do not isolate commit-to-delivery latency, sustained load or a single hot station. The two-Org combat test separately checks recruitment, destruction during a jump, ownership isolation, salvage and durable queue pause.
+
+### Incremental public order books
+
+The same live exchange fixture above ran on the same machine with full durability before and after the feed change. Each row covers 5,000 fills and 5,000 completed builds with zero pilot backlog. The baseline used cf5b140. The new SDK applies compact order mutations and executions from each commit. Every Org still receives every active book. The server retains a full current projection for snapshots and serializes each replay frame once.
+
+| Feed | Pattern | Wall s | Server CPU s | Peak MiB | Write bytes | DB + WAL growth bytes | Received JSON bytes | Admission p95 / p99 ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Full | Burst | 3.116 | 1.52 | 83.72 | 290930688 | 69660128 | 101392408 | 106.11 / 106.84 |
+| Incremental | Burst | 3.058 | 1.36 | 83.75 | 287383552 | 69437288 | 59148308 | 56.56 / 57.71 |
+| Full | Paced | 3.784 | 1.95 | 80.52 | 366780416 | 68791360 | 97826708 | 41.95 / 44.73 |
+| Incremental | Paced | 3.814 | 1.85 | 80.38 | 386854912 | 67125000 | 59026508 | 42.18 / 49.97 |
+
+The burst missed the 50 ms p95 target. Each row is one observation. Timing affects how changes group into commits. Paced writes rose 5.5% in this run, then measured 367767552 bytes on repeat. No storage format or write policy changed. Repeat burst and paced admission p95 were 60.83 and 44.50 ms. These timings include client scheduling and cannot isolate server latency. The final test also verifies a partial plate fill and cancellation on all 100 clients outside the measurement, then checks the reconstructed book against a fresh restart snapshot.
+
+### Binary market transport and 25 ms batching
+
+This historical comparison predates the binary-only protocol. The current release fleet build supports the following commands. Append `paced` to stagger exchange submissions.
+
+```sh
+node tests/exchange.mjs
+AGENTIC_BATCH_BOOKS=1 node tests/exchange.mjs
+node tests/market-wire.mjs
+```
+
+One run per configuration on the same machine. All eight verified 10,000 pilots across 100 subscribed Org sockets, 5,000 player fills, 5,000 completed refinery jobs, 10,000 loaded plates and zero pilot backlog. After measurement, a separate connection resumed across three changes and the SDK compared all 100 reconstructed books to a fresh restart snapshot. Payload includes received JSON and binary WebSocket data, excluding transport framing, initial connections, requests and post-run checks. Admission measures a 100-pilot acknowledgment. Market delivery lag and client CPU are unmeasured.
+
+| Mode | Pattern | Wall s | Server CPU s | Peak MiB | Write bytes | Growth bytes | Payload bytes | Messages | Admission p95 / p99 ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| json | burst | 3.140 | 1.59 | 85.07 | 278937600 | 68320160 | 59123708 | 96301 | 115.84 / 116.73 |
+| json | paced | 3.799 | 1.85 | 81.61 | 369590272 | 68278112 | 59026308 | 95101 | 42.24 / 48.25 |
+| batch | burst | 3.054 | 1.27 | 84.95 | 281485312 | 67835704 | 59181008 | 66301 | 83.75 / 84.34 |
+| batch | paced | 3.792 | 1.84 | 81.31 | 369434624 | 68022888 | 59051307 | 68900 | 26.68 / 53.25 |
+| binary | burst | 3.036 | 1.44 | 84.57 | 277303296 | 68139720 | 33416808 | 96501 | 71.14 / 72.22 |
+| binary | paced | 3.773 | 1.99 | 81.93 | 382177280 | 67698800 | 33390208 | 95001 | 30.97 / 42.56 |
+| combined | burst | 3.022 | 1.36 | 84.77 | 284139520 | 69802624 | 33414708 | 66301 | 72.40 / 74.42 |
+| combined | paced | 3.792 | 1.95 | 81.56 | 374378496 | 67833224 | 33390108 | 68894 | 18.95 / 26.78 |
+
+Here json and binary send updates immediately. Batch uses JSON grouping and combined uses binary grouping. Binary reduced total payload by about 43%, including unchanged private traffic. That build retained JSON for older clients and encoded market records once per update. Compacting the replay log's retained strings brought peak RSS from 105 MiB in an exploratory binary burst to 85 MiB. Paced binary CPU was 0.14 s above JSON. This includes converting public JSON into binary and the measurement cannot attribute the full difference to encoding.
+
+Batching saved messages but had little effect on bytes. The default stays immediate to avoid holding sparse market activity for 25 ms. Every burst missed the 50 ms admission p95 goal. Admission varies between runs and these samples do not establish a reliable latency speedup.
+
+### Independent LZ4 blocks and grouped exchange publication
+
+Compared 422a13f with the same release exchange fixture, default binary settings, 100 subscribed Org sockets and 10,000 pilots. Reproduce with the locked release fleet build above and `node tests/exchange.mjs`, then `node tests/exchange.mjs paced`. Use `node tests/market-wire.mjs` to check the decoder and fallback. Each run verified 5,000 unloads, 10,000 limits, 5,000 fills, 5,000 builds, 5,000 waits, 5,000 loads, 10,000 delivered plates and zero paused or pending pilots. The restart check compared 100 books. A separate reconnect recovered three missed changes.
+
+| Build | Pattern | Wall s | Server CPU s | Peak MiB | Write bytes | Growth bytes | Received bytes | Messages | Admission p95 / p99 ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 422a13f | Burst | 3.039 | 1.52 | 85.07 | 277983232 | 68069392 | 33416908 | 96501 | 71.77 / 72.04 |
+| Grouped + LZ4 | Burst | 3.105 | 1.35 | 82.14 | 285442048 | 69369544 | 8030316 | 35682 | 57.93 / 58.26 |
+| Grouped + LZ4 | Burst repeat | 3.025 | 1.37 | 82.53 | 277446656 | 68655456 | 8023125 | 35964 | 59.59 / 60.40 |
+| 422a13f | Paced | 3.751 | 1.94 | 81.59 | 385576960 | 67205840 | 33390308 | 95001 | 22.34 / 42.62 |
+| Grouped + LZ4 | Paced | 3.753 | 1.99 | 78.63 | 373305344 | 68354808 | 8064868 | 34416 | 29.08 / 51.84 |
+
+Payload covers received WebSocket messages between submission and delivery, excluding handshakes, requests and framing. No client CPU or packet count measurements. Market records are compressed once for all subscribers. Each exchange commit wakes the public feed and each affected private feed once. Private frames already available share an independent compression block. No batching delay was added. TCP_NODELAY is enabled. The burst still exceeds 50 ms at p95. Paced p95 and CPU rose in this comparison. Timing varies, and the individual effect of TCP_NODELAY was not isolated.
+
+An intermediate compression run before grouping exchange publications used 10.06 MB burst and 9.77 MB paced. A grouped trial with 4,096 submissions per transaction recorded 58.29 ms burst p95. The final build retains the 1,024 limit and FULL synchronous WAL durability.
+
+### Chart, observations and public production capacity
+
+Build with the locked release fleet command above. Run `node tests/geography.mjs` to check both clients, local queries, inter-Org visibility, wormhole travel, stale observations and restart. It uses a forced wormhole and faster test flights. The 2,500 systems and 24,937 POIs required one 75,320-byte chart across sequential connections. A simultaneous cold launch of 100 SDK sessions transferred 7,804,796 bytes including initial feeds in 0.132 s using 0.08 s server CPU. The chart lives in the JS process cache. Independent processes each download a copy.
+
+The same Linux release fixture as the preceding table ran with 100 subscribed Org connections and 10,000 pilots. One observation each. Exchange rows used `node tests/exchange.mjs` and its paced variant. Both verified 5,000 unloads, 10,000 orders, 5,000 fills, 5,000 builds, 5,000 waits and 5,000 loads. The starter trip used `node tests/fleet.mjs` with one additional control connection and verified 10,000 undocks, 20,000 flights, 20,000 gather cycles, 10,000 docks and 10,000 sales. All passed with zero pilot backlog.
+
+| Scenario | Wall s | Server CPU s | Peak MiB | Write bytes | Growth bytes | Received bytes | Admission p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Exchange burst | 3.049 | 1.43 | 93.70 | 266682368 | 69479376 | 10212541 | 77.86 / 78.55 |
+| Exchange paced | 3.799 | 2.09 | 88.17 | 374198272 | 68112424 | 10255467 | 27.23 / 51.72 |
+| Starter burst | 32.461 | 1.19 | 96.10 | 184389632 | 79109440 | 6794828 | 61.20 / 62.26 |
+
+The two burst runs missed 50 ms p95. Production deadlines and slot releases fan out to all 100 Orgs and added about 2.2 MB to exchange traffic compared with the preceding build. The starter workload puts all 10,000 pilots in one system. Private local contact reports and resource observations increased traffic from 2.80 MB to 6.79 MB and CPU from 0.86 to 1.19 s. Reports summarize crowded systems with a total count and at most 32 individual contacts. Synthetic price delivery measured 3.79/5.78 ms p95/p99. Sensor delivery latency, client memory and sustained combat remain unmeasured. Payloads exclude cold startup, framing and requests.
+
+### POI tactical movement experiment
+
+Run on Linux with `cargo test --locked --release --lib poi_bench -- --ignored --nocapture`. This test-only driver uses World target orders, independent weapon clocks, damage, destruction and cloning. A POI wakes on its first valid target order. Only active POIs schedule motion updates. Undocked residents coast or accelerate toward an orbit around their chosen target. No battle IDs, team membership or automatic retaliation. The field sleeps when the last lock disappears. Roster setup is outside the timer and arrivals during combat are not modeled.
+
+On a Core i5-12600K, five runs per case with the same 10,000 pilots in 100 Orgs. The small case has 200 combatants with 200 neutral bystanders at one POI and 9,600 pilots elsewhere. The larger cases use 5,000 independent duels, either spread across 50 POIs or sharing one. Orders arrive together or over three simulated seconds. CPU is median thread CPU time. Wall time is the median elapsed time from order submission through draining deadlines. Simulation duration ends at the last shot. Window costs are pooled wall times for nonempty 100 ms simulation windows, not network latencies.
+
+| Active sites × residents | Orders | Movement | Sim s | CPU ms | Wall ms | Window p50/p95/p99/max ms |
+|---|---|---|---:|---:|---:|---|
+| 200 + 200 neutral | burst | 10 Hz | 9.25 | 0.421 | 0.421 | 0.003/0.016/0.032/0.046 |
+| 50 × 200 | burst | 10 Hz | 9.25 | 25.597 | 25.663 | 0.156/0.761/2.977/4.103 |
+| 50 × 200 | paced | 10 Hz | 12.249 | 22.112 | 22.164 | 0.211/0.246/0.266/0.289 |
+| 1 × 10,000 | burst | cooldowns only | 9.25 | 9.972 | 9.999 | 2.004/3.586/3.796/3.863 |
+| 1 × 10,000 | burst | 5 Hz | 9.25 | 17.375 | 17.419 | 0.165/2.208/3.566/3.817 |
+| 1 × 10,000 | burst | 10 Hz | 9.25 | 25.331 | 25.390 | 0.166/0.780/2.736/3.969 |
+| 1 × 10,000 | burst | approach, retry timers | 14.35 | 86.318 | 86.524 | 0.262/1.580/1.657/3.250 |
+| 1 × 10,000 | burst | approach, range checks | 14.35 | 39.101 | 39.190 | 0.260/0.375/0.812/2.255 |
+| 1 × 10,000 | paced | 10 Hz | 12.249 | 25.602 | 25.661 | 0.218/0.273/0.281/0.298 |
+| 1 × 10,000 | paced | approach, range checks | 17.338 | 37.950 | 38.116 | 0.228/0.286/0.307/0.321 |
+
+The 10 Hz close burst updated 900,000 positions, handled 10,000 target orders, resolved 35,000 shots and destroyed 5,000 ships. Close starts check the shot sequence fingerprint, shot count, losses and final shot time against the cooldown-only control. Approach starts outside 10 km and checks the same outcomes between retrying off-range fire timers and holding guns until movement brings the target into range. In the latter case the original timer phase is preserved. The small case issued 200 orders, fired 700 shots and produced 100 losses. The test process peaked at 20,800 KiB RSS across all cases. All deadlines drained.
+
+There are zero sockets, subscribers, network bytes, DB writes and DB growth in this in-memory experiment. It does not measure persistence, recovery, visibility fan-out, collision detection, automatic target acquisition, client rendering or real-time backlog. Positions are sampled and only designated targets get distance checks. A crowded POI will need a separate cost model for nearby contacts. No production timers or durability settings changed.
+
+## Convoy ambush and shared sensors (prototype)
+
+Run on Linux from the repository root. Open `target/convoy.html` to compare four orders at the same instant in one recorded encounter. Replay samples are half a second apart and shot lines summarize that interval. The last sample is at 29.5 s.
+
+```sh
+cargo test --locked --release --lib convoy_bench -- --ignored --nocapture
+node tests/convoy-replay.mjs
+```
+
+Each 200-ship encounter has 20 freighters crossing 12 km, 24 escorts, four scouts, 32 raiders and 120 civilian sensor participants. Only paired Orgs are hostile. Each uses 100 pilots. Motion runs at 10 Hz for 30 s, with synchronized sensor sweeps and target selection at 2 Hz. Pilot targets and weapon cooldowns use the in-memory World. The fixture scripts roles, movement, range gates, hostility and extraction. A crossing counts as a delivery without an inventory transaction.
+
+| Orders across 50 encounters | Delivered / 1,000 | Escorts lost / 1,200 | Raiders destroyed / 1,600 | Damaging shots |
+|---|---:|---:|---:|---:|
+| Hold formation | 572 | 189 | 855 | 7,086 |
+| Pursue nearest | 541 | 230 | 847 | 6,994 |
+| Scouts 5.2 km ahead, pursue nearest | 533 | 213 | 768 | 6,556 |
+| Scouts ahead, prioritize damaged targets and reserve volley damage | 565 | 225 | 942 | 6,965 |
+
+The same 50 deterministic formations were used for each order. The seven-delivery difference between guarding and coordinating is small. More layouts and varying force ratios are needed before drawing balance conclusions.
+
+Sensor control checks every live local pair. Grid examines intersecting 4 km cells and checks exact distance (9 km for scouts, 4 km otherwise). Shared also skips contacts and complete cells already seen by the same Org during this sweep. The fixture uses a 128-bit visibility mask per pilot, sufficient for these 100 Orgs. Every timed trial verifies outcomes, counts and a contact and shot fingerprint against the control.
+
+Release on i5-12600K, one thread, coordinated orders. CPU and elapsed milliseconds from the median elapsed trial of three. Frame elapsed percentiles in ms pool all 900 steps, including movement-only frames.
+
+| POIs × pilots | Sensors | CPU ms | Wall ms | p50 / p95 / p99 / max ms | Distance checks |
+|---|---|---:|---:|---|---:|
+| 50 × 200 | Pairs | 193.60 | 193.95 | 0.067 / 3.154 / 3.607 / 3.783 | 98,203,135 |
+| 50 × 200 | Grid | 160.88 | 161.52 | 0.063 / 2.608 / 2.995 / 3.149 | 16,691,034 |
+| 50 × 200 | Shared | 120.50 | 122.07 | 0.064 / 1.885 / 2.089 / 2.380 | 2,455,369 |
+| 1 × 1,000 | Pairs | 59.58 | 60.12 | 0.005 / 1.116 / 1.191 / 1.258 | 48,911,207 |
+| 1 × 1,000 | Grid | 22.54 | 22.76 | 0.005 / 0.415 / 0.455 / 0.518 | 4,265,662 |
+| 1 × 1,000 | Shared | 15.31 | 15.45 | 0.005 / 0.260 / 0.300 / 0.315 | 1,312,394 |
+| 1 × 10,000 | Pairs | 5619.57 | 5628.95 | 0.067 / 97.391 / 100.175 / 112.773 | 4,909,765,707 |
+| 1 × 10,000 | Grid | 477.35 | 478.90 | 0.066 / 8.947 / 9.473 / 10.577 | 125,511,350 |
+| 1 × 10,000 | Shared | 285.02 | 285.69 | 0.065 / 4.994 / 5.733 / 6.053 | 42,320,822 |
+
+With all 10,000 ships at one POI the 50 ambush origins are spaced 8.5 km apart. Sensor ranges overlap and generate 294,193 contact changes compared with 13,274 at separate POIs. Hostility remains pairwise. Neither a single tightly packed melee nor unrestricted target choice was measured.
+
+Peak test process RSS was 15,664 KiB. Setup and replay export are outside the timed comparisons. Zero sockets, subscribers, network bytes, database writes or database growth. The experiment runs as fast as possible and does not measure paced arrivals, live backlog, recovery, client latency or the cost of distributing movement and contact changes. No production scheduling or durability changes.
+
+## Regional economy
+
+Run on Linux with Node 24. Both release fixtures use SQLite with full synchronous commits. The regional workload advances simulation time between waves. The exchange test uses 100 live SDK connections, each subscribed to one Org and all public orders.
+
+```sh
+cargo build --release --features fleet-bench
+node tests/regional.mjs
+node tests/geography.mjs
+node tests/exchange.mjs
+node tests/exchange.mjs paced
+cargo run --release --example regional
+cargo run --release --example regional -- paced
+```
+
+Local reference run on Btrfs, seed 314159, 10,000 active pilots in 100 Orgs. Exchange baseline is commit 7553cde on the same machine and filesystem. Both releases delivered 5,000 player fills, 5,000 builds and 10,000 loaded plates with no pending queues. Each exchange run includes a reconnect, and verifies restart after the timed interval. MB is decimal. Memory is peak process RSS in MiB. Admission measures batch round trips for the exchange and synchronous grouped submissions for regional. Storage writes come from the server process I/O counters. Growth includes the database and WAL.
+
+| Workload | Wall s | CPU s | MiB | Writes MB | Growth MB | SDK inbound MB | Admission p95 / p99 ms | Fills / builds per s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Exchange baseline burst | 3.05 | 1.35 | 98.9 | 278 | 68.3 | 10.31 | 78 / 80 | 1638 / 1638 |
+| Exchange regional burst | 3.12 | 1.44 | 102.9 | 294 | 76.2 | 12.48 | 76 / 77 | 1605 / 1605 |
+| Exchange baseline paced | 3.76 | 2.13 | 95.4 | 374 | 68.5 | 10.28 | 29 / 58 | 1329 / 1329 |
+| Exchange regional paced | 3.78 | 2.06 | 100.0 | 346 | 73.3 | 12.30 | 59 / 90 | 1324 / 1324 |
+
+Opening orders grew from 6 to 17 per regional station. At 100 subscribers the binary portion alone grew from 5.36 to 6.59 MB in the burst. Sharing initial service quantities through the chart removed about 9,900 redundant messages. The expanded item list and station books still cost about 20% extra inbound payload. Paced p99 rose in this pair. Another regional run measured 48 ms, so the tail remains variable. These numbers omit transport framing, client sends, startup chart distribution and end-to-end action start latency.
+
+The historical regional fixture below had zero sockets and subscribers. See [the single-stack runs](#single-stack-economy) for current results. Ten pilots per system use 1,000 systems. Each group of four scanner miners sold 24 iron across two markets. Four manufacturers turned 20 iron into eight plates. Two haulers deliver four of those plates to Depot. It includes refueling, wear repairs, restart and checks every pilot for positive net cash and zero backlog.
+
+| Regional | Wall s | CPU s | MiB | Writes MB | Growth MB | Admission p95 / p99 ms | Trips / builds / hauls per s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Burst | 3.60 | 1.96 | 40.9 | 915 | 186.7 | 7.8 / 12.3 | 1111 / 1111 / 556 |
+| Paced | 2.77 | 1.71 | 40.8 | 914 | 185.1 | 1.8 / 3.0 | 1442 / 1442 / 721 |
+
+Both runs produced 40,000 iron split into stacks of 36,000 and 4,000. Refining used 20,000 units. Miners retained 16,000. Per-pilot net credits were 27 for mining, two for production and three for hauling. This excludes the purchase cost of seeded scanners, initial working capital and any valuation of remaining inventory. The longest accelerated advance took 1.14 s in burst and 0.97 s paced. This fixture supplies starting orders and measures one trip. It does not establish sustainable prices, long-run inventory balance or capacity for continuous fleet traffic. The separate service test clears all opening orders and runs 100 resupply cycles with finite inputs, matching 3,200 credits of fuel spending to supplier income.
+
+### Settlement gameplay
+
+Use the regional and exchange commands above with the bundled settlement catalog. The previous regional rows and “Exchange regional” rows are the 72e95ba reference on the same local Linux machine and Btrfs filesystem. These are single observations with the same seed, inputs, durability, pilots and subscriptions.
+
+| Workload | Wall s | CPU s | MiB | Writes MB | Growth MB | SDK inbound MB | Admission p95 / p99 ms | Activity per s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Regional burst | 4.06 | 2.96 | 51.3 | 1254 | 232.8 | 0 | 4.2 / 13.6 | 985 trips, 985 builds, 492 hauls |
+| Regional paced | 4.24 | 3.07 | 51.4 | 1253 | 229.9 | 0 | 5.0 / 17.3 | 943 trips, 943 builds, 472 hauls |
+| Exchange burst | 3.29 | 1.75 | 109.5 | 325 | 87.0 | 19.11 | 110 / 112 | 1521 fills, 1521 builds |
+| Exchange paced | 3.77 | 2.38 | 105.4 | 382 | 84.7 | 18.94 | 62 / 90 | 1325 fills, 1325 builds |
+
+The 10,000 regional pilots with zero subscribers mined 40,000 iron split into stacks of 34,394 and 5,606 in both runs. They used 20,000 units in production. Cash gains stayed at 27, two and three per miner, manufacturer and hauler. The longest accelerated advances were 1.24 and 1.32 seconds. The exchange runs with 10,000 pilots and 100 subscribed Org connections completed the same 5,000 player fills, 5,000 builds and 10,000 plates as the reference. All four ended with zero queued pilot actions. Future station reviews can remain scheduled.
+
+Practice dates, wear, funding and production history add persistence and delivery costs. Omitting duplicate effective levels for protected skills reduced regional burst database growth from 294 to 233 MB in development. It barely changed exchange inbound payload (19.32 to 19.11 MB). Binary order updates were still 6.58 MB in the burst. The remaining growth includes pilot and public industry updates. Burst admission p99 rose from 77 to 112 ms. These short runs omit transport overhead, any sustained population of automated lines, broad civilian review bursts, long-term storage, VPS costs and actual action-start latency.
+
+Run `node tests/workshops.mjs` against the release fleet fixture to exercise two connected Orgs sharing a rented line. It checks private accounts, idempotent retries, active jobs across restart, funded trading and service. Run `cargo test --all-features failed_automated_completion` for rollback during the transition between two batches. The [civilian demand fixture](GOVERNMENT.md#local-settlement-experiment) isolates stock pressure.
+
+### Single-stack economy
+
+These release runs used the same local Btrfs filesystem, seed 314159 and 10,000 pilots. The exchange fixture compares dcd8d56 and the simplified catalog with the same player orders and 100 subscribed Org connections. Regional books open with 13 orders instead of 17. Both versions cleared 5,000 player trades and 5,000 builds, loaded 10,000 plates and passed reconnect and restart checks with no pilot backlog.
+
+| Workload | Wall s | CPU s | Peak MiB | Writes MB | Growth MB | SDK inbound MB | Admission p95 / p99 ms | Activity per s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Exchange reference burst | 3.14 | 1.64 | 110.5 | 320 | 85.1 | 19.18 | 71 / 72 | 1593 fills, 1593 builds |
+| Exchange current burst | 3.13 | 1.79 | 109.6 | 305 | 83.5 | 18.47 | 75 / 75 | 1596 fills, 1596 builds |
+| Exchange reference paced | 3.79 | 2.16 | 106.4 | 408 | 85.7 | 19.05 | 23 / 44 | 1318 fills, 1318 builds |
+| Exchange current paced | 3.83 | 2.16 | 105.3 | 356 | 80.6 | 18.50 | 114 / 141 | 1306 fills, 1306 builds |
+| Regional current burst | 3.58 | 2.65 | 45.9 | 1055 | 196.8 | 0 | 3.9 / 4.9 | 1118 trips, 1118 builds, 559 hauls |
+| Regional current paced | 3.97 | 2.49 | 46.8 | 1062 | 197.5 | 0 | 2.9 / 5.0 | 1009 trips, 1009 builds, 504 hauls |
+
+Paced admission varied. A repeat pair measured p99 of 114 ms for the reference and 123 ms for the current build. One additional current run measured 148 ms. Smaller books reduce delivery volume, but the admission tail still needs investigation. These measurements exclude transport framing and action-start latency.
+
+The accelerated regional fixture has zero sockets. Miners sell five iron per trip and retain five. Both runs gathered 40,000 iron, consumed 20,000 in production and ended with 20,000 in circulation. Every pilot finished with an empty queue. Net cash per miner fell from 27 to 17 credits because the separate sale was removed. Manufacturers earned two and haulers earned three each. The changed sale count prevents a direct performance comparison with the earlier regional fixture.
+
+## Dockable structures and local flight costs
+
+Local release runs used the same machine, Btrfs filesystem, seed 314159, durable SQLite settings and 10,000 pilots across 100 Orgs. Run the [regional commands](#regional-economy) above. For the storage handoff run `AGENTIC_BIN=target/release/agentic-space node tests/storage.mjs --fleet --outpost`. It covers a direct flight, private storage, an Org pickup, a ship transfer, retry and restart.
+
+The exchange workload used 100 subscribed SDK connections. Each run completed 5,000 fills, 5,000 builds and 10,000 loaded plates with no pilot backlog. The reference uses b96b390. The new chart sends positions once per layout. The geography test transferred 101,098 bytes once across two clients and a restart.
+
+| Run | Wall s | CPU s | Peak MiB | Written MB | DB + WAL growth MB | Inbound MB | Admission p95 / p99 ms | Fills / builds per s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Reference burst | 3.13 | 1.79 | 109.6 | 305 | 83.5 | 18.47 | 75 / 75 | 1596 / 1596 |
+| Current burst | 3.10 | 1.52 | 108.3 | 314 | 81.7 | 18.59 | 66 / 68 | 1615 / 1615 |
+| Reference paced | 3.83 | 2.16 | 105.3 | 356 | 80.6 | 18.50 | 114 / 141 | 1306 / 1306 |
+| Current paced | 3.75 | 2.26 | 104.8 | 412 | 81.5 | 18.40 | 39 / 63 | 1332 / 1332 |
+
+Burst p95 exceeded 50 ms in both current trials. The other trial measured 104 / 105 ms burst and 35 / 93 ms paced. Paced writes were 396–412 MB, up from 356 MB in the reference, despite similar final database growth and payload. Commit grouping varies with delivery timing. The measurements do not isolate a cause. Transport framing, client sends, action-start latency and sustained VPS costs remain unmeasured.
+
+The regional fixture expands the core to 7,999 of 8,000 systems to find 1,000 independent mining routes to adjacent beltless stations. It uses zero connections and subscribers. Service visits and jumps add real commands, so timing is specific to this route. Both runs verified 4,000 mining trips, 4,000 builds, 2,000 inter-system hauls, 40,000 ore gathered, 20,000 consumed and zero backlog after restart.
+
+| Regional | Wall s | CPU s | Peak MiB | Written MB | Growth MB | Admission p95 / p99 ms | Trips / builds / hauls per s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Burst | 4.44 | 3.36 | 49.0 | 1397 | 197.1 | 3.4 / 7.2 | 902 / 902 / 451 |
+| Paced | 4.92 | 3.50 | 49.4 | 1419 | 196.8 | 4.3 / 27.5 | 813 / 813 / 407 |
+
+`node tests/fleet.mjs --storage --refuel` completed 10,000 starter trips with 100 subscribed connections, 10,000 deposits, 10,000 withdrawals, 10,000 sales and 10,000 separate fuel stops in 36.52 s with zero backlog. That is 274 of each activity per second, 821 flights and 548 gather cycles per second. Server CPU was 2.47 s, peak RSS 129.6 MiB, writes 416.3 MB, growth 127.4 MB, inbound payload 13.56 MB and admission p95 / p99 85 / 85 ms.
+
+### Independent fuel depots
+
+Local release comparison against `06149a3` on the same machine and filesystem. Build with `cargo build --locked --release --features fleet-bench --bin agentic-space --example regional`. Run `node tests/fleet.mjs --storage --refuel` with `SPREAD_MS=0` or `SPREAD_MS=1000`. Each trial uses the bundled seed, 10,000 active pilots, 100 subscribed player connections (one per Org) and a separate fixture controller. Times include queue admission and feed traffic. The paced harness checks that concurrent sensor changes are Org-only and counts synthetic market messages separately.
+
+| Trial | Wall s | Server CPU s | Peak MiB | Written MB | Growth MB | Received MB | Admission p95 / p99 ms | Trips/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior burst | 36.52 | 2.47 | 129.6 | 416.3 | 127.4 | 13.56 | 85 / 85 | 274 |
+| Independent burst | 36.43 | 2.51 | 129.8 | 426.2 | 132.8 | 10.68 | 82 / 83 | 275 |
+| Prior paced | 37.25 | 6.95 | 140.2 | 512.1 | 126.6 | 39.50 | 11 / 12 | 268 |
+| Independent paced | 37.26 | 6.16 | 141.2 | 531.9 | 131.7 | 35.38 | 11 / 15 | 268 |
+
+Each trip completed one deposit, withdrawal, sale and refuel, two mining cycles and three flights. The new burst sustained 549 mining cycles and 824 flights per second, paced 537 and 805. Each trial ended with 100,000 ore sold and zero backlog. All 100 subscribers saw the new depot drain from 30,000 to zero. Burst admission still missed the 50 ms p95 target. The independent stock ledger adds a durable row per active depot and publishes the latest balance per changed system per commit. Writes increased 2–4% and growth about 5 MB. Timing changes commit grouping, so these single trials cannot attribute the whole difference to the ledger.
+
+The same regional fixture as above ran with no connections, subscribers or network traffic. Burst / paced elapsed was 4.46 / 5.02 s, CPU 3.40 / 3.69 s, peak RSS 48.6 / 48.8 MiB, writes 1,417 / 1,421 MB and growth 204.1 / 203.5 MB. Admission p95 and p99 were 4.3 and 21.3 ms burst, 5.6 and 19.9 ms paced. Trips, builds and hauls per second were 897, 897 and 449 burst, 797, 797 and 398 paced. Output, profit and zero backlog matched the prior fixture after restart.
+
+The route and restart tests in [fuel logistics](FRONTIER.md#fuel-logistics) cover player ownership and multi-system sales. The 10,000-pilot fixture measures a shared public pump. Sustained player-run distribution, client uploads, wire framing, action-start latency and 24-hour VPS costs remain unmeasured.
+
+### Longer ranges and decimal fuel prices
+
+Repeated the independent depot commands above on the same local release setup, seed, filesystem and hardware. The reference is the independent depot run before changing ranges. Each fleet trial used 10,000 active pilots with 100 player subscriptions over 100 connections and one fixture controller. Every pilot completed three flights, two gathering cycles and one each of deposit, withdrawal, sale and refuel. Each bought 50 units for one credit. All subscribers observed 2,500,000 units left in New Sol, 100,000 ore sold and zero backlog.
+
+| Fleet | Wall s | Server CPU s | Peak MiB | Written MB | Growth MB | Received MB | Admission p95 / p99 ms | Trips/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Burst | 36.45 | 2.60 | 131.4 | 424.6 | 132.2 | 10.71 | 83 / 84 | 274 |
+| Paced | 37.25 | 6.99 | 141.0 | 523.0 | 132.0 | 34.54 | 17 / 29 | 268 |
+
+Burst and paced rates were 823 and 805 flights/s, 549 and 537 cycles/s. Burst p95 remains above 50 ms. Paced CPU rose from 6.16 to 6.99 seconds, close to the earlier 6.95-second trial. The larger difference occurs during paced traffic, where admission p95 also rose from 11 to 17 ms before refueling began. Received bytes and writes fell slightly. These single runs cannot separate scheduling variation from the cost of the change. Fuel pricing adds integer arithmetic per purchase and decimal conversion at serialization boundaries without adding idle work or database rows.
+
+The regional fixture with zero sockets or subscribers finished with zero backlog and the same ore totals. Burst / paced wall times were 4.67 / 4.84 s, CPU 3.52 / 3.64 s, peak RSS 48.7 / 48.8 MiB, writes 1,387 / 1,399 MB, growth 203.4 / 203.7 MB and admission p95 and p99 of 3.5 and 14.6 / 4.4 and 12.4 ms. Trips, builds and hauls per second were 857, 857 and 428 burst and 827, 827 and 413 paced. Lower local flight costs raised aggregate miner profit from 64,000 to 72,000 credits. Builder and hauler profits held at 8,000 and 4,000. The network and sustained capacity gaps above still apply.
+
+## Dense coalition battle experiment
+
+Run `cargo test --locked --release --lib melee_bench -- --ignored --nocapture` on Linux. Use `cargo test --locked --lib melee` for tracking, rollback, restart and subscriber reconnect checks.
+
+This test-only ruleset puts two overlapping 5,000-ship coalitions at one POI. Each of 100 Orgs brings 56 fighters, 24 heavy ships, 10 tracking disruptors and 10 repair ships. Weapons use angular velocity, target signature, optimal range and falloff. A disruptor reduces tracking for one decision window. Logistics ships reserve repairs within their Org. Damage resolves simultaneously after repairs. Motion runs at 10 Hz and decisions at 2 Hz. A ship can retain its lock and samples up to 24 live opposing ships per decision, filtered by shared sensor coverage. This bounds work but can miss the best available target.
+
+The per-Org doctrine controls wounded target priority, support hunting and the HP threshold for withdrawal. One side hunts support and withdraws at 35 HP, the other prefers nearby targets and fights to destruction. Withdrawal turns immediately outward and remains vulnerable until crossing 6 km. These orders are fixture inputs. The prototype has independent cooldowns and damage rules, with no live pilot settlement or SDK commands.
+
+Each trial accelerates 30 seconds into 60 steps. Burst starts every weapon ready. Staggered starts spread initial cooldowns over 2.5 seconds. Every step replaces a full restart snapshot in SQLite WAL with synchronous FULL before publication. Offline has no subscribers. Full and compact each use 100 loopback WebSockets and verify 6,000 private messages. Full reuses the Org slice of the snapshot. Compact sends rounded meter positions, HP, status and target IDs, omitting velocity and cooldowns. Recovery always uses full precision. All three modes must reopen to identical final state for each start pattern.
+
+Thread CPU excludes client reads and verification. Elapsed time includes both. Frame p50/p95/max includes motion, sensors, decisions, storage and delivery. No backlog at completion because each frame waits for all reads. The bench excludes setup, handshake, reconnect, live traffic pacing, TLS, external network latency, enemy contact feeds and SDK processing. Payload counts exclude framing. Disk counts include SQLite side files before close. Linux write accounting measures bytes charged to the test thread. Allocation counts and sustained growth remain unmeasured.
+
+One release run per configuration on an i5-12600K. Peak process RSS including clients was 12264 KiB. The database and side files occupied 4,644,944 bytes in each case.
+
+| Start | Feed | CPU ms | Wall ms | Frame p50/p95/max ms | Write bytes | Payload bytes |
+|---|---|---:|---:|---:|---:|---:|
+| Burst | Offline | 1274.87 | 1348.82 | 22.67/31.39/37.53 | 29,556,736 | 0 |
+| Burst | Full | 1345.24 | 1450.38 | 25.60/31.68/39.58 | 30,425,088 | 22,830,000 |
+| Burst | Compact | 1425.93 | 1593.38 | 27.02/40.62/59.94 | 29,868,032 | 4,830,000 |
+| Staggered | Offline | 1300.29 | 1370.62 | 22.55/33.33/35.98 | 29,949,952 | 0 |
+| Staggered | Full | 1276.65 | 1377.01 | 21.58/34.02/42.33 | 29,917,184 | 22,830,000 |
+| Staggered | Compact | 1229.62 | 1341.22 | 21.97/31.37/34.64 | 30,490,624 | 4,830,000 |
+
+Burst resolved 84,675 damaging shots, 15,165 disruptions and 157,897 HP repaired. The hunting side lost 585 ships and evacuated 2,252, leaving 2,163 on the field against 2,574. Staggered resolved 79,407 damaging shots, 14,060 disruptions and 148,191 HP repaired. The hunting side lost 465 and evacuated 2,001, leaving 2,534 against 2,067. Multiple orders change together, so these results cannot isolate the effect of retreat. Other builds ran concurrently on this desktop. Treat timing differences between feeds as noisy.
+
+### Credit precision and shared snapshots
+
+The server stores and transmits monetary amounts as integer hundredths. The market codec continues to use variable-length integers. The larger price values and wallet amounts slightly increase packet size. A public feed retains one shared snapshot on demand, with compressed bytes when compression saves space. Publication invalidates that snapshot. Reconnecting clients use replay when possible. Private snapshots are encoded directly from the Org's current values without keeping a second persistent copy.
+
+Release comparison on the same local filesystem and hardware against `be6dc53`. Run `node tests/exchange.mjs` and add `paced` for staggered arrivals. Both versions used identical seeded resources, pilot counts, economic values in credits, 10,000 active pilots, 100 connections and 100 subscribers, including a reconnect. Each completed 5,000 trades and 5,000 builds, with no queued actions left. The harness also checks price improvement, cancellation, privacy and recovery.
+
+| Exchange | Wall s | CPU s | Peak MiB | Written MB | Growth MB | Received MB | Admission p95 / p99 ms | Trades and builds per s, each |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Prior burst | 3.13 | 1.53 | 107.5 | 315.8 | 81.3 | 18.64 | 83 / 84 | 1,599 |
+| Current burst | 3.15 | 1.39 | 105.1 | 330.4 | 83.8 | 18.94 | 70 / 71 | 1,590 |
+| Prior paced | 3.78 | 2.13 | 105.6 | 408.2 | 82.5 | 18.39 | 33 / 46 | 1,324 |
+| Current paced | 3.77 | 1.69 | 100.6 | 415.1 | 81.9 | 18.70 | 16 / 41 | 1,325 |
+
+The exchange timer starts after initial subscriptions. It excludes most snapshot construction. Burst writes rose 4.6% and paced writes rose 1.7%. Final database growth changed by +2.5 and −0.6 MB respectively. Commit grouping and the number of feed updates varied. The timings are single observations and cannot isolate the cause of those changes.
+
+The release snapshot benchmark runs with `cargo test --release --locked --features fleet-bench --bin agentic-space snapshot_fanout -- --ignored --nocapture`. Across five versions of a public feed with 100 stations and 50 orders each, zero subscribers required no encoding. With one subscriber, rebuilding took 1.693 ms and reuse took 1.571 ms. With 100 subscribers, rebuilding took 147.518 ms and reuse took 1.871 ms. The retained JSON and packed buffer capacity totaled 401,287 bytes for one version. This includes copying packed payloads per recipient and excludes sockets. Allocation counts, retained memory under subscriber churn, SDK CPU and transport framing remain unmeasured.
+
+The storage and fuel trip used `node tests/fleet.mjs --storage --refuel` with burst and paced arrivals, 10,000 pilots, 100 subscribed SDK connections and a separate fixture controller. Both finished with zero backlog. Each 50-unit purchase now costs exactly 0.50 credits.
+
+| Trip | Wall s | CPU s | Peak MiB | Written MB | Growth MB | Received MB | Admission p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Prior burst | 36.45 | 2.60 | 131.4 | 424.6 | 132.2 | 10.71 | 83 / 84 |
+| Current burst | 36.41 | 2.04 | 126.5 | 425.0 | 132.0 | 10.72 | 52 / 54 |
+| Prior paced | 37.25 | 6.99 | 141.0 | 523.0 | 132.0 | 34.54 | 17 / 29 |
+| Current paced | 37.25 | 3.94 | 138.5 | 520.9 | 132.3 | 34.74 | 4 / 8 |
+
+Burst and paced runs respectively completed 275 and 268 trips per second, each with a refuel, deposit, withdrawal and sale. Flights reached 824 and 805 per second and gathering reached 549 and 537 cycles per second. Other local builds overlapped these single samples. Both workloads still missed the 50 ms burst admission p95 target. The sustained 24-hour VPS workload and cost remain unmeasured.
+
+### Binary-only gameplay transport
+
+Use the locked release build with `--features fleet-bench`. Run `node tests/exchange.mjs` and `node tests/exchange.mjs paced` for trade and production. For logistics run `node tests/fleet.mjs --storage --refuel` with `SPREAD_MS=0` and `SPREAD_MS=1000`. The baseline is the preceding credit precision run at `8747ad7` on the same local hardware and filesystem with the same seed, activity counts and connection pattern. Each workload has 10,000 active pilots and 100 subscribed Org connections. Logistics adds a control socket. All runs finished with zero pending actions. Payload is received WebSocket data excluding transport headers, initial connections and requests. Growth includes SQLite and its WAL.
+
+| Workload | Arrivals | Wall s | Server CPU s | Peak MiB | Written MB | Growth MB | Payload MB | Admission p95 / p99 ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Exchange | Burst | 3.09 | 1.44 | 77.4 | 254.3 | 50.1 | 15.03 | 29.5 / 32.1 |
+| Exchange | Paced | 3.76 | 1.53 | 75.5 | 319.5 | 49.7 | 14.78 | 12.0 / 34.6 |
+| Logistics | Burst | 36.41 | 1.97 | 85.7 | 232.3 | 66.9 | 7.58 | 70.1 / 72.6 |
+| Logistics | Paced | 37.25 | 4.53 | 95.6 | 338.0 | 67.1 | 26.82 | 4.4 / 5.1 |
+
+Exchange completed 5,000 trades and 5,000 builds, or 1,616 and 1,331 per second for each activity in burst and paced runs respectively. Logistics completed 275 and 268 trips per second with one refuel, deposit, withdrawal and sale per trip, 824 and 805 flights per second and 549 and 537 gather cycles per second. Its 100 synthetic price changes reached all subscribers at 2.7 / 4.4 ms and 2.5 / 3.3 ms p95 / p99. The 50 ms admission p95 target was missed for burst logistics.
+
+The first binary experiment compressed private records separately. Burst exchange traffic grew to 25.75 MB. Grouping pending updates within one Org restored compression across repeated fields. Streaming the typed result directly into the event and reusing the same fields in the private feed reduced CPU in an intermediate comparison from 2.27 to 1.97 s for burst logistics and from 6.05 to 4.53 s for paced logistics. Relative to the original mixed protocol, paced logistics still used 0.59 s more server CPU. Database growth fell about 40% for exchange and 49% for logistics. Each measurement is a single sample. Other builds and tests overlapped parts of the runs. The measurements do not isolate scheduling effects, SDK CPU, allocations, network framing or sustained VPS costs.
+
+The same five-version snapshot benchmark above retained a 30,316-byte shared frame. With no clients it encoded no snapshots. Rebuilding versus reusing the frame took 0.624 / 0.392 ms for one subscriber and 41.909 / 0.648 ms for 100. This measures snapshot assembly, compression and per-recipient buffer copies. It excludes socket writes and the cost of producing the underlying feed values.
+
+Separate checks covered the ordinary socket and optional market grouping. With `node tests/load.mjs 100`, 100 command connections and one observer received 80,000 events on the observer stream and delivered 100,000 ore. The run took 39.23 s and 0.79 server CPU seconds with 85.7 MiB peak RSS. Admission p95 was 58.0 ms. With `AGENTIC_BATCH_BOOKS=1 node tests/exchange.mjs`, replay, market reconstruction and recovery passed with admission p95 / p99 of 50.7 / 71.8 ms. Both checks missed the admission target.
+
+### Shared world login
+
+Build with `cargo build --release --locked --bin agentic-space`. Run `node tests/shared.mjs` for the two-player settlement race and `node tests/shared-login.mjs` for login cost. The race stops the server after both admissions, rotates one key, rejects the old key and retries both requests. The winner earned 20 credits and the other retained ten ore. The release server after restart used 0.02 CPU seconds over 32.50 seconds with 11.77 MiB peak RSS.
+
+The login test creates separate fresh saves with 100 accounts and one idle pilot each. One warm-up session primes the shared SDK chart cache before 100 subscribing connections open from a separate Node process on the same Linux host. Each session verifies exactly one owned pilot and zero pending actions. Timings include the SDK processing the initial snapshot.
+
+| Arrivals | Elapsed ms | Sessions/s | Server CPU s | Peak MiB | Login p95 / p99 ms | Received bytes | Written bytes | DB + WAL growth |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Burst | 91.49 | 1,093 | 0.02 | 14.81 | 74.34 / 74.85 | 176,490 | 0 | 0 |
+| Over one second | 992.10 | 101 | 0.02 | 13.63 | 2.71 / 4.65 | 176,490 | 0 | 0 |
+
+These single samples exclude creation, cold chart downloads, requests, framing, TLS, client CPU and remote network costs. CPU resolution is one scheduler tick. A separate exploratory burst with a cold SDK cache received 8,497,290 bytes. Staggered clients in one process reuse the first chart, so the comparison above primes both runs. Login timing measures a different operation from durable gameplay admission. Sustained activity, independent cold clients and VPS costs remain unverified.
+
+### Autonomous trading partners
+
+Run from the repository root with the bundled data, Linux and Node 24. Each invocation creates a fresh shared SQLite save with two active pilots, two Orgs and two subscribed connections. The server uses the ordinary durable queue and exchange. No balances, timers or inventories are edited in the save.
+
+```sh
+cargo build --locked --release --bin agentic-space
+node tests/partners.mjs 2
+cargo build --locked --release --features fleet-bench --bin agentic-space
+AGENTIC_BENCH_RATE=100 node tests/partners.mjs 12 --always-mine
+AGENTIC_BENCH_RATE=100 node tests/partners.mjs 12
+AGENTIC_BENCH_RATE=100 node tests/partners.mjs 30
+```
+
+The benchmark build accepts an integer clock multiplier from 1 to 1,000. It scales simulation time and server wake delays. Use disposable saves. Keep this variable unset for real-time performance runs. Accelerated runs measure controller decisions and settlement across many station reviews. Changing the wall time between commands can change which bids are available. Use real-time tests for capacity planning.
+
+Both controllers start together. With the same release binary, seed, filesystem and recipe inputs, the first policy always takes a mining trip. The second checks for sufficient stored ore first. Both alternate producing and buying three parts. The test reconciles ore gathered against ore sold, consumed and stored, verifies private balances and public trades, checks production fees against wallet totals and requires zero unfinished actions or open orders.
+
+| Rate and rounds | Wall s | CPU s | Peak MiB | Writes MB | DB + WAL growth MB | Received MB | Admission p95 / p99 ms | Trips / trades / builds per wall second |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1× 2 reuse stock | 94.32 | 0.07 | 12.00 | 5.87 | 1.65 | 0.209 | 3.16 / 3.16 | 0.042 / 0.064 / 0.064 |
+| 100× 12 always mine | 5.26 | 0.43 | 13.24 | 40.24 | 8.96 | 0.389 | 4.50 / 7.04 | 4.56 / 3.99 / 6.84 |
+| 100× 12 reuse stock | 4.27 | 0.31 | 13.20 | 35.15 | 8.08 | 0.348 | 4.98 / 6.51 | 3.74 / 4.45 / 8.43 |
+| 100× 30 reuse stock | 10.88 | 0.64 | 13.08 | 80.68 | 17.47 | 0.639 | 4.50 / 5.12 | 3.77 / 4.59 / 8.27 |
+
+New Sol bought its opening 30 ore in three rounds. A policy that required a current bid before departure then stopped. Funding later batches with saved proceeds let both controllers keep operating. The two 12-round policies completed the same 36 builds. Reusing stock reduced trips from 24 to 16, fuel consumed from 960 to 640 and leftover ore from 75 to 5. The shorter run sold ten fewer ore to the station and ended with 29 credits across both wallets compared with 39. The 30-round run finished 41 trips, 50 fills and 90 builds. Both pilots ended with 45 plates and 45 parts apiece. These finished goods accumulated in private accounts. There is no evidence yet of sustainable final demand.
+
+Each row is one local sample. Server measurements begin after bind and include the two initial subscriptions. Received bytes cover WebSocket payloads including charts, excluding transport framing and client requests. Writes come from Linux process I/O counters. Client CPU, network overhead, long-run storage retention, operating costs and mixed-load capacity remain unmeasured here.
+
+### Civilian purchases of finished goods
+
+Build with `cargo build --locked --release --features fleet-bench --bin agentic-space`. Run `AGENTIC_BENCH_RATE=100 node tests/civilian.mjs 4` and repeat with 30 rounds. For comparison, point `AGENTIC_BIN` at a separate release build of commit `0870432` with the same features and append `--baseline` to the four-round command. Use separate target directories when building from two checkouts.
+
+Two subscribed Orgs each start one active pilot in the same default seeded world. They depart together, alternate trading roles and finally list all finished goods. The script waits for station reviews to stop and checks public and private balances after reopening the save. The public ledger reconciles opening treasury, taxes, sales, issuance, price improvements, reserved purchases and remaining funds. Unfilled goods count as escrow. The separate storage fault test aborts a purchase during the SQLite write and verifies both installments after recovery.
+
+| Release and rounds | Wall s | CPU s | Peak MiB | Writes MB | DB + WAL growth MB | Received MB | Admission p95 / p99 ms | Trips / trades / builds per wall second |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Previous 4 | 1.92 | 0.13 | 12.86 | 11.10 | 3.29 | 0.246 | 4.30 / 4.93 | 4.17 / 5.74 / 6.26 |
+| Current 4 | 7.86 | 0.17 | 13.01 | 15.03 | 3.83 | 0.257 | 4.65 / 4.72 | 1.02 / 3.18 / 1.53 |
+| Current 30 | 39.97 | 0.62 | 13.21 | 95.04 | 17.48 | 0.689 | 4.32 / 9.52 | 0.98 / 2.65 / 2.25 |
+
+The four-round runs both completed eight trips and twelve player builds. The previous server stopped after one additional project and left 23 of 24 finished goods in escrow. The current server continued reviews until all 24 sold. The settlement phase consumed 63 parts and eight plates across all sources and completed eight projects. Total trades increased from 11 to 25. The extra simulation time, 0.04 CPU seconds and 3.93 MB of writes include these additional reviews, fills and production. Both queues drained in every run.
+
+After 30 rounds the two pilots offered 90 plates and 90 parts. All sold for a combined 1,156 credits. The station completed ten more projects and consumed 363 parts and ten construction plates during settlement. These totals include opening inventory and local manufacturing. Converting plates into parts counts separately from consuming parts. The district issued 1,041.80 credits across the run and finished with 13.60 spendable credits. The test demonstrates clearance of one production backlog. Repeated replenishment, fuel supply and long-term solvency remain open.
+
+These are single samples on one local host and filesystem with a 100× simulation clock. Each timed interval includes initial subscriptions and excludes restart verification. Byte counts cover incoming SDK payloads. Server CPU excludes clients. Network overhead, storage retention and monthly VPS costs remain unmeasured. Admission timings from accelerated runs do not prove real-time capacity.
+
+### Repeated station funding
+
+Run `AGENTIC_BENCH_RATE=400 node tests/civilian.mjs 4 20` against the locked release fleet benchmark build. The second count repeats production and settlement in the same world. Compare with the same script and a binary from 5f282f5 using `AGENTIC_BIN` and `--baseline`. Both release runs used the same two concurrent Org sessions and starter pilots, identical seed and filesystem, and an eight-credit plate ask. This replaces the twelve-credit example price in the historical comparison above. Use `--premium` to exercise that higher price. The test reports unsold offers as failures.
+
+| Build | Wall s | CPU s | Peak MiB | Writes MB | Growth MB | Received MB | Admission p95 / p99 ms | Trips / trades / builds per wall second |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5f282f5 | 28.49 | 2.82 | 13.92 | 291.86 | 19.79 | 1.81 | 8.44 / 12.18 | 5.62 / 15.06 / 8.42 |
+| Carry partial work | 25.90 | 2.70 | 14.11 | 282.87 | 19.94 | 1.87 | 7.83 / 10.76 | 6.18 / 15.56 / 9.27 |
+
+Both drained 160 trips, four refuels and 240 player builds with zero pending actions. The previous station stopped at 40 projects. Carrying completed service work between reviews produced 77. The new station paid 4,660.80 credits, held 241 for open orders and retained 203.20 spendable credits after issuing 4,615. Price improvements returned 1,105.20. Extra ledger fields and changed review timing coincided with 3.5% more SDK payload and 0.7% more database growth. These single samples include initial sync and exclude restart verification, framing, client CPU and hosting costs. They measure accelerated decisions, not sustained real-time capacity.
+
+At a four-credit shortage bid the paced ore test accumulated 6,465 ore because construction also consumed plates needed for parts production. At three credits the same 1,440 deliveries of five left zero circulating ore. The tenfold glut still accumulated 33,185 ore. The repeated test relies on civilian issuance and does not demonstrate a closed economy or sustained fuel availability.
+
+### Immediate queue visibility in shared worlds
+
+A second client needs to see pending orders before the first action completes. Each new submission prepares the resulting pilot state inside the durability transaction, reusing the previous encoding when the views match. The server publishes that value to the owning Org after commit, using the existing shared delta and reconnect cache. No queue contents are added to every pilot snapshot. The viewer requests queue details only for the selected pilot when needed. Rejected submissions, rolled-back commits and retries produce no new admission update. See `shared_admission_publishes_only_new_committed_orders` and `node tests/bridge.mjs`.
+
+Compared 2d8b92b and the new feed on the same Linux host and filesystem. Build each checkout with `cargo build --release --locked --features fleet-bench --bin agentic-space` using distinct build directories. Run the matching checkout's `node tests/fleet.mjs` and `SPREAD_MS=1000 node tests/fleet.mjs` with `AGENTIC_BIN` pointing at its release binary. The current harness also verifies one authorized queue update per pilot. Each fresh seeded save runs 100 subscribed Org connections, 100 pilots per Org and a separate fixture control socket. The clients verify cached local reads, privacy, replay and snapshot recovery.
+
+Each run completed 10,000 undocks, 20,000 flights, 20,000 gather cycles, 10,000 docks and 10,000 sales. All delivered 100,000 ore with zero pilot backlog. Approximate rates for each 10,000 completions were 308/s synchronized and 301/s paced. Times and payloads start after login. Writes count server process write bytes and growth counts database plus WAL. Latencies are p50/p95/p99 in milliseconds for queue acknowledgment and for public price delivery respectively.
+
+| Schedule and build | Wall s | CPU s | Peak MiB | Writes B | Growth B | Received B | Admission ms | Price ms |
+|---|---:|---:|---:|---:|---:|---:|---|---|
+| Burst before | 32.441 | 1.07 | 63.96 | 109850624 | 47183944 | 5064185 | 39.29/84.93/85.76 | 0.70/1.82/2.40 |
+| Burst current | 32.438 | 1.00 | 65.05 | 110141440 | 47109832 | 5160891 | 35.80/55.63/57.40 | 0.56/1.43/1.98 |
+| Paced before | 33.252 | 3.02 | 90.77 | 171286528 | 47141256 | 18444709 | 2.17/2.58/2.91 | 0.61/1.39/2.18 |
+| Paced current | 33.259 | 3.87 | 91.63 | 175808512 | 47292784 | 18371987 | 7.21/9.30/10.92 | 0.97/4.44/8.32 |
+| Paced repeat before | 33.254 | 3.79 | 88.54 | 174698496 | 47260232 | 18309161 | 6.36/8.91/9.46 | 1.12/5.20/9.32 |
+| Paced repeat current | 33.250 | 3.99 | 91.54 | 174698496 | 47379280 | 18479917 | 6.83/9.84/11.21 | 0.80/2.48/6.29 |
+
+The first runs overlapped other local builds or tests. Repeating the paced pair in reverse order without concurrent builds reduced the observed CPU difference from 0.85 to 0.20 seconds. Admission p95 still increased by 0.93 ms. Paced price delivery also overlaps pilot movement and variable station updates. The lower paced total payload does not imply free queue updates. Payload during paced admission rose from 100632 to 191835 bytes. For three additional paired `--admission-only` runs per schedule, median p95 rose from 50.02 to 58.98 ms synchronized and from 8.02 to 9.37 ms paced. Median CPU for paced admission rose from 0.24 to 0.39 seconds. Extra state encoding and Org notifications buy immediate visibility across independent tools.
+
+These measurements exclude client CPU, transport framing, TLS, per-allocation costs and the additional subscriptions when players run a viewer and a controller together. The benchmark uses one subscribed SDK connection per player. Sustained mixed workloads, remote latency, storage retention and VPS costs remain open.
+
+### Shared desktop connection
+
+The Linux client opens an authenticated upstream WebSocket for the first authorized viewer or controller. The last local disconnect closes it. The bridge forwards each feed packet through a bounded broadcast queue. It keeps the two encoded snapshots and up to 128 later packets or 1 MiB of patches, whichever limit comes first. Local SDKs apply those patches before reporting fresh state. After the bound is exceeded the next join requests two new snapshots over the existing link. The server preserves live feed cursors for everyone else. A lagging tool must reconnect. The immutable chart can survive an upstream disconnect only with a matching version confirmed by the server. Private replay data and pending replies belong to one authenticated connection.
+
+The desktop handshake opts into tagged replies. The server processes requests sequentially. The client routes each reply to the original caller, keeping the reply slot even after that caller disconnects. No order is automatically resubmitted by the bridge. If a reply is lost, retry with the same request ID and payload. Local viewer credentials permit inspection only. A rejected account key closes access to all local views. Restart the desktop client with the replacement key.
+
+Build both revisions separately with `tools/package-linux.sh`. From this checkout run `AGENTIC_BIN=/path/to/8a94451/LatentSpace node tests/multiplex.mjs --baseline` and `node tests/multiplex.mjs` in pairs. The test counts traffic with a local TCP relay between the desktop process and server, including WebSocket upgrades, data and control frames. The first viewer receives the chart. Eight tools in a separate Node process share that process's immutable chart cache. They submit eight distinct requests at once alongside a viewer inspection. After an intentional failed sale pauses the empty pilot, a tool joins and another exits. The test adds 132 orders one at a time, awaiting delivery each time. A late join then requires snapshot refresh. Ten local subscribers recover from a severed upstream connection. One retry and one new submission leave exactly 141 queued orders, a deliberate backlog. Closing all subscribers releases the link. A separate unmeasured restart rotates the credential and checks that both local views discard private data.
+
+Medians of three paired Linux release runs on the same filesystem with one Org and one pilot follow. Measurements include the forced disconnect and reconnect. CPU and high-water RSS cover process startup through idle teardown. Growth covers the database and WAL. Latencies are request to acknowledgment in milliseconds.
+
+| Metric | 8a94451 | Shared link |
+|---|---:|---:|
+| Server connections after recovery | 10 | 1 |
+| Inbound bytes at desktop | 250899 | 113205 |
+| Outbound bytes from desktop | 10741 | 5686 |
+| Inbound bytes for first eight tool joins | 15784 | 0 |
+| Elapsed seconds | 3.608 | 0.683 |
+| Server CPU seconds | 0.18 | 0.07 |
+| Desktop CPU seconds | 0.09 | 0.04 |
+| Server peak MiB | 43.75 | 43.34 |
+| Desktop peak MiB | 37.33 | 37.56 |
+| Server write bytes | 12144640 | 12996608 |
+| Database growth bytes | 2851072 | 2974672 |
+| Burst p50 / p95 / p99 | 5.10 / 5.27 / 5.27 | 6.51 / 10.14 / 10.14 |
+| Paced p50 / p95 / p99 | 6.69 / 41.85 / 42.58 | 1.33 / 2.49 / 3.60 |
+
+The shared link handles the burst in order, reducing opportunities for the server to group simultaneous admissions in one durable transaction. Burst latency and database writes increased. Disabling TCP buffering for local WebSocket traffic removed frequent delays around 40 ms in the paced case. The burst sample has only eight requests. This test excludes rendering, SDK process CPU, local WebSocket payloads, per-allocation counts, remote latency, TLS and sustained VPS costs. It measures client fanout independently of the 10,000-pilot server workload.

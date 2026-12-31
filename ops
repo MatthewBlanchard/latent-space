@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+// Codex drives a local game through the same SDK used by other clients.
+(async () => {
+  const { connect, parseJson, stringifyJson } = await import("./examples/client.mjs");
+  const [op = "status", arg, key, raw] = process.argv.slice(2);
+  const usage =
+    "Usage: ./ops status | system NAME | inspect PILOT | queue PILOT REQUEST_ID JSON_ACTIONS | edit PILOT REQUEST_ID JSON_EDIT | watch";
+  if (!["status", "system", "inspect", "queue", "edit", "watch"].includes(op))
+    throw Error(usage);
+  const pilot = Number(arg);
+  if (
+    ["inspect", "queue", "edit"].includes(op) &&
+    (!Number.isSafeInteger(pilot) || pilot < 0)
+  )
+    throw Error(usage);
+  const log = (value) => console.log(stringifyJson(value));
+  const url = process.env.AGENTIC_WS ??
+      "ws://127.0.0.1:" + (process.env.AGENTIC_PORT ?? 4317) + "/ws";
+  const shared = process.env.LATENT_TOKEN !== undefined;
+  const game = shared
+    ? (await import("./examples/fleet.mjs")).fleet(url, process.env.LATENT_TOKEN, {
+        onFrame: frame => {
+          if (op === "watch" && frame.feed && !frame.snapshot) log(frame);
+        },
+      })
+    : await connect(url, (event) => {
+      if (op === "watch")
+        log({
+          cursor: event.cursor,
+          type: event.type,
+          pilot: event.pilot ?? event.receipt?.pilot,
+          receipt: event.receipt,
+          state: event.pilot_state,
+          actions: event.actions,
+        });
+    },
+  );
+  try {
+    if (shared) {
+      let timer;
+      try {
+        await Promise.race([game.ready, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error("Shared world unavailable")), 10000);
+        })]);
+      } finally { clearTimeout(timer); }
+    }
+    if (op === "queue") {
+      const actions = parseJson(raw);
+      log(shared
+        ? (await game.queueMany([{pilot, request_id:key, actions}]))[0]
+        : await game.queue(pilot, key, actions));
+    }
+    else if (op === "edit") {
+      const edit = parseJson(raw);
+      if (!Number.isSafeInteger(edit.revision) || !edit.change)
+        throw Error("Provide revision and change from a fresh inspect");
+      log(
+        await game.editQueue({
+          pilot,
+          request_id: key,
+          revision: edit.revision,
+          change: edit.change,
+        }),
+      );
+    } else if (op === "inspect") log(await game.inspectQueue(pilot));
+    else {
+      const snapshot = shared ? null : await game.request("subscribe");
+      if (op === "system") {
+        const s = game.galaxy.systems.get(
+          /^\d+$/.test(arg) ? Number(arg) : arg,
+        );
+        if (!s) throw Error("Unknown system");
+        log({
+          id: s.id,
+          name: s.name,
+          lanes: s.lanes,
+          security: s.security,
+          pois: s.pois,
+          intelligence: s.intelligence,
+          discovery: s.discovery,
+        });
+      } else if (shared) {
+        log({org:game.orgId, pilots:game.pilotIds().map(pilot => ({pilot,...game.pilot(pilot)}))});
+      } else
+        log({
+          at_ms: snapshot.at_ms,
+          cursor: snapshot.cursor,
+          pilots: snapshot.pilots.map(({ queue, ...p }, pilot) => ({
+            pilot,
+            ...p,
+          })),
+        });
+      if (op === "watch")
+        await new Promise((resolve) => process.once("SIGINT", resolve));
+    }
+  } finally {
+    game.close();
+  }
+})().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

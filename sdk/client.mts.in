@@ -1,0 +1,5 @@
+import { openSession } from "./session.mjs";
+export async function connect(target: string) {
+  const session = await openSession(target);
+  return {
+    close: session.close,

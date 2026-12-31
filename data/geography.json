@@ -1,0 +1,14 @@
+{
+  "prefixes": ["Aster", "Vesper", "Caelum", "Lyra", "Eos", "Sable", "Aquila", "Meridian", "Kepler", "Ember", "Vela", "Altair"],
+  "stars": ["yellow dwarf", "red dwarf", "blue giant", "binary", "white dwarf"],
+  "station_name": "Gateway",
+  "belt_name": "Outer belt",
+  "layouts": [
+    [["planet","Mercury"],["planet","Venus"],["planet","Earth"],["moon","Luna",2],["planet","Mars"],["moon","Phobos",4],["moon","Deimos",4],["planet","Jupiter"],["moon","Europa",7],["planet","Saturn"],["moon","Titan",9],["planet","Uranus"],["planet","Neptune"]],
+    [["planet","I"],["planet","II"],["moon","II-a",1],["planet","III"]],
+    [["planet","I"],["moon","I-a",0],["planet","II"],["planet","III"],["moon","III-a",3],["moon","III-b",3],["planet","IV"],["planet","V"]],
+    [["planet","I"],["planet","II"],["planet","III"],["planet","IV"],["moon","IV-a",3],["moon","IV-b",3],["planet","V"],["planet","VI"],["planet","VII"]]
+  ],
+  "named": {"0":"New Sol","1":"Proxima","50":"Sirius","100":"Farpoint"},
+  "wormhole_interval": 7
+}

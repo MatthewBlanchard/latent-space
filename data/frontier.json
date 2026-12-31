@@ -1,0 +1,23 @@
+{
+  "seed": 314159, "systems": 2500, "core": 100,
+  "slots": 2, "recovery_ms": 60000,
+  "goods": {"tanker":3,"depot_kit":8,"excavator_hull":10,"fuel":1,"parts":1,"strip_miner":2,"plate":1,"circuit":1,"laser":2,"scanner":2,"atlas_hull":10,"habitat":5},
+  "recipes": {
+    "tanker":{"facility":"assembly","inputs":{"plate":4,"circuit":1},"outputs":{"tanker":1},"fee":500,"ms":8000},
+    "empty_tank":{"facility":"assembly","inputs":{"plate":1},"outputs":{"empty_tank":2},"fee":100,"ms":2000},
+    "depot_kit":{"facility":"assembly","inputs":{"plate":8,"circuit":2},"outputs":{"depot_kit":1},"fee":1500,"ms":16000},
+    "excavator":{"facility":"shipyard","inputs":{"plate":8,"circuit":3},"outputs":{"excavator_hull":1},"fee":1800,"ms":25000},
+    "fuel":{"facility":"refinery","inputs":{"ice":2},"outputs":{"fuel":1600},"fee":100,"ms":4000},
+    "parts":{"facility":"assembly","inputs":{"plate":1},"outputs":{"parts":3},"fee":100,"ms":3000},
+    "electronics":{"facility":"electronics","inputs":{"copper":2},"outputs":{"circuit":3},"fee":200,"ms":5000},
+    "alloy":{"facility":"refinery","inputs":{"ore":3,"titanium":1},"outputs":{"plate":3},"fee":200,"ms":5000},
+    "strip_miner":{"facility":"assembly","inputs":{"circuit":1,"plate":1},"outputs":{"strip_miner":1},"fee":400,"ms":8000},
+    "refine":{"facility":"refinery","inputs":{"ore":5},"outputs":{"plate":2},"fee":100,"ms":4000},
+    "circuit":{"facility":"electronics","inputs":{"plate":1,"ice":1},"outputs":{"circuit":2},"fee":200,"ms":5000},
+    "kit":{"facility":"assembly","inputs":{"plate":1,"circuit":1},"outputs":{"maintenance_kit":1},"fee":300,"ms":7000},
+    "laser":{"facility":"assembly","inputs":{"plate":1,"circuit":1},"outputs":{"laser":1},"fee":300,"ms":8000},
+    "scanner":{"facility":"assembly","inputs":{"circuit":1,"prism":1},"outputs":{"scanner":1},"fee":300,"ms":8000},
+    "atlas":{"facility":"shipyard","inputs":{"plate":6,"circuit":2},"outputs":{"atlas_hull":1},"fee":1000,"ms":20000},
+    "habitat":{"facility":"shipyard","inputs":{"plate":8,"circuit":4},"outputs":{"habitat":1},"fee":2000,"ms":30000}
+  }
+}

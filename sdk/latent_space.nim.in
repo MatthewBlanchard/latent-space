@@ -1,0 +1,37 @@
+## One persistent SDK session. Call close when finished.
+import std/[json, os, osproc, streams]
+
+type Client* = ref object
+  child: Process
+
+proc openClient*(target: string): Client =
+  var exe = getEnv("LATENT_CLIENT")
+  if exe.len == 0:
+    var root = getEnv("XDG_DATA_HOME")
+    if not root.isAbsolute:
+      root = getEnv("HOME") / ".local" / "share"
+    let link = root / "latent-space" / "sdk-v1"
+    exe = if link.isAbsolute and symlinkExists(link) and fileExists(link): link else: "LatentSpace"
+  result = Client(child: startProcess(exe, args = ["--sdk", target], options = {poUsePath}))
+
+proc close*(game: Client) =
+  if not game.child.isNil:
+    let child = game.child
+    game.child = nil
+    child.close()
+    discard child.waitForExit()
+
+proc call*(game: Client, name: string, args: JsonNode): JsonNode =
+  if game.child.isNil:
+    raise newException(IOError, "SDK session closed")
+  let input = game.child.inputStream
+  input.writeLine($(%*{"method": name, "args": args}))
+  input.flush()
+  var line: string
+  if not game.child.outputStream.readLine(line):
+    let detail = game.child.errorStream.readAll()
+    raise newException(IOError, "SDK session closed " & detail)
+  let reply = parseJson(line)
+  if reply.hasKey("error"):
+    raise newException(IOError, reply["error"].getStr())
+  result = reply["result"]

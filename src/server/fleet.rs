@@ -1,0 +1,571 @@
+//! Authenticated Org sessions. Only the benchmark fixture has a control key.
+use super::*;
+use agentic_space::store::CommittedResult;
+use futures_util::SinkExt;
+use sha2::{Digest, Sha256};
+
+use std::collections::{BTreeMap, VecDeque};
+
+mod market;
+
+type Frame = [u8];
+
+// Opt-in desktop link only. Ordinary fleet sockets keep their existing wire format.
+pub(super) const REPLY: u8 = 7;
+pub(super) const REFRESH: u8 = 8;
+pub(super) const CHART_CURRENT: u8 = 9;
+
+// Independent blocks keep reconnect and replay independent of socket history.
+// Tags 0 and 1 already identify uncompressed market records.
+fn pack(tag: u8, data: &[u8]) -> Option<Vec<u8>> {
+    if !(128..=1_048_576).contains(&data.len()) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(5 + lz4_flex::block::get_maximum_output_size(data.len()));
+    out.push(tag);
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.resize(out.capacity(), 0);
+    let n = lz4_flex::block::compress_into(data, &mut out[5..]).ok()?;
+    if n + 5 >= data.len() {
+        return None;
+    }
+    out.truncate(n + 5);
+    Some(out)
+}
+
+fn finish(data: Vec<u8>) -> Vec<u8> {
+    let tag = if data[0] == wire::PACKET { 2 } else { 3 };
+    pack(tag, &data).unwrap_or(data)
+}
+
+async fn send(socket: &mut WebSocket, frames: &[Arc<Frame>], private: bool) -> Result<()> {
+    let mut start = 0;
+    while start < frames.len() {
+        let mut end = start + 1;
+        let mut size = frames[start].len();
+        while end < frames.len() && size + frames[end].len() < 65536 {
+            size += frames[end].len();
+            end += 1;
+        }
+        // Axum 0.7 takes ownership of the final socket buffer.
+        let bytes = if end == start + 1 {
+            frames[start].to_vec()
+        } else {
+            let mut bytes = Vec::with_capacity(size + 1 + 3 * (end - start));
+            bytes.push(wire::BATCH);
+            for frame in &frames[start..end] {
+                wire::number(&mut bytes, frame.len() as u64);
+                bytes.extend_from_slice(frame);
+            }
+            bytes
+        };
+        // A private replay can begin at any record. Compress the selected
+        // records together once, keeping different Orgs in separate blocks.
+        let bytes = if private && matches!(bytes[0], wire::BATCH | wire::PACKET) {
+            pack(2, &bytes).unwrap_or(bytes)
+        } else {
+            bytes
+        };
+        socket.feed(Message::Binary(bytes)).await?;
+        start = end;
+    }
+    socket.flush().await?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Log {
+    public_snapshot: Option<Arc<Frame>>,
+    version: usize,
+    latest: BTreeMap<String, Box<[u8]>>,
+    stations: Option<Value>,
+    history: VecDeque<Arc<Frame>>,
+}
+
+fn header(feed: &str, version: usize, snapshot: bool, capacity: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(capacity);
+    out.push(wire::PACKET);
+    wire::object(&mut out, if snapshot { 3 } else { 4 });
+    wire::key(&mut out, "feed");
+    out.push(6);
+    wire::string(&mut out, feed);
+    wire::key(&mut out, "version");
+    wire::write(&mut out, &Value::from(version));
+    out
+}
+fn delta(feed: &str, version: usize, key: &str, value: &[u8]) -> Vec<u8> {
+    let mut out = header(feed, version, false, 24 + key.len() + value.len());
+    wire::key(&mut out, "key");
+    out.push(6);
+    wire::string(&mut out, key);
+    wire::key(&mut out, "value");
+    out.extend_from_slice(value);
+    out
+}
+fn body(v: &Value) -> Box<[u8]> {
+    let mut out = Vec::new();
+    wire::write(&mut out, v);
+    out.into_boxed_slice()
+}
+impl Log {
+    fn append(&mut self, key: String, latest: Box<[u8]>, frame: Vec<u8>) {
+        self.latest.insert(key, latest);
+        self.history.push_back(frame.into());
+        if self.history.len() > 1024 {
+            self.history.pop_front();
+        }
+    }
+    fn snapshot(&mut self, feed: &str) -> Arc<Frame> {
+        if let Some(frame) = &self.public_snapshot {
+            return Arc::clone(frame);
+        }
+        let mut out = header(feed, self.version, true, 64);
+        wire::key(&mut out, "snapshot");
+        wire::object(&mut out, self.latest.len());
+        for (k, v) in &self.latest {
+            wire::key(&mut out, k);
+            out.extend_from_slice(v);
+        }
+        let frame: Arc<Frame> = finish(out).into();
+        if feed == "public" {
+            self.public_snapshot = Some(frame.clone());
+        }
+        frame
+    }
+}
+
+type Change = (String, Value);
+struct Feed {
+    name: &'static str,
+    replay_limit: usize,
+    log: Mutex<Log>,
+    changed: watch::Sender<bool>,
+}
+
+impl Feed {
+    fn new(name: &'static str, replay_limit: usize) -> Self {
+        Self {
+            name,
+            replay_limit,
+            log: Mutex::default(),
+            changed: watch::channel(false).0,
+        }
+    }
+    fn publish(&self, changes: impl Iterator<Item = Change>) {
+        self.publish_updates(changes.map(|change| (change, None)));
+    }
+    fn publish_updates(&self, changes: impl Iterator<Item = (Change, Option<Value>)>) {
+        let mut log = self.log.lock().unwrap();
+        let mut market_only = self.name == "public";
+        for ((key, value), patch) in changes {
+            let latest = body(&value);
+            let overlay = if self.name == "public" && key == "stations" {
+                let changes = log
+                    .stations
+                    .as_ref()
+                    .map(|old| agentic_space::station::changes(old, &value));
+                log.stations = Some(value.clone());
+                changes
+            } else {
+                patch
+            };
+            log.public_snapshot = None;
+            log.version += 1;
+            let market =
+                self.name == "public" && key.starts_with("book/") && key.matches('/').count() == 2;
+            market_only &= market;
+            let frame = if market {
+                market::encode(log.version, &key, overlay.as_ref().unwrap_or(&value))
+            } else {
+                None
+            }
+            .unwrap_or_else(|| {
+                let patch = overlay.as_ref().map(body);
+                delta(
+                    self.name,
+                    log.version,
+                    &key,
+                    patch.as_deref().unwrap_or(&latest),
+                )
+            });
+            log.append(
+                key,
+                latest,
+                if self.name == "public" {
+                    finish(frame)
+                } else {
+                    frame
+                },
+            );
+        }
+        drop(log);
+        self.changed.send_replace(market_only);
+    }
+    async fn sync(
+        &self,
+        socket: &mut WebSocket,
+        after: &mut Option<usize>,
+        reconnect: bool,
+    ) -> Result<()> {
+        let frames: Vec<Arc<Frame>> = {
+            let mut log = self.log.lock().unwrap();
+            let available = if reconnect {
+                log.history.len().min(self.replay_limit)
+            } else {
+                log.history.len()
+            };
+            let frames = match *after {
+                Some(v) if (log.version - available..=log.version).contains(&v) => log
+                    .history
+                    .iter()
+                    .skip(log.history.len() - (log.version - v))
+                    .cloned()
+                    .collect(),
+                _ => vec![log.snapshot(self.name)],
+            };
+            *after = Some(log.version);
+            frames
+        };
+        send(socket, &frames, self.name == "org").await
+    }
+}
+
+pub(super) struct Hub {
+    // Only restored and committed pilot records can grant control. The fixture's
+    // synthetic feed cannot affect this index. Ownership is immutable.
+    owners: std::sync::RwLock<Vec<usize>>,
+    generation: String,
+    keys: Vec<[u8; 32]>,
+    #[cfg(feature = "steam-server")]
+    steam: Option<steam::Verifier>,
+    public: Feed,
+    orgs: Vec<Feed>,
+}
+impl Hub {
+    #[cfg(feature = "fleet-bench")]
+    pub(super) fn fixture(raw: &str) -> Result<Arc<Self>> {
+        let keys: Vec<String> = serde_json::from_str(raw)?;
+        ensure!(keys.len() == 101 && keys.iter().all(|k| !k.is_empty()));
+        Self::new(
+            keys.iter()
+                .map(|k| Sha256::digest(k.as_bytes()).into())
+                .collect(),
+        )
+    }
+    #[cfg(feature = "steam-server")]
+    pub(super) fn steam(verifier: steam::Verifier) -> Result<Arc<Self>> {
+        let mut hub = Self::new(Vec::new())?;
+        Arc::get_mut(&mut hub).unwrap().steam = Some(verifier);
+        Ok(hub)
+    }
+    pub(super) fn new(keys: Vec<[u8; 32]>) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            keys,
+            #[cfg(feature = "steam-server")]
+            steam: None,
+            generation: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+                .to_string(),
+            owners: Default::default(),
+            public: Feed::new("public", 16),
+            orgs: (0..100).map(|_| Feed::new("org", 1024)).collect(),
+        }))
+    }
+    pub(super) fn restore_travel(&self, store: &Store) -> Result<()> {
+        let mut log = self.public.log.lock().unwrap();
+        log.public_snapshot = None;
+        log.latest.insert(
+            "facility_definitions".into(),
+            body(&store.facility_definitions()),
+        );
+        let stations = store.stations();
+        log.latest.insert("stations".into(), body(&stations));
+        log.stations = Some(stations);
+        log.latest
+            .insert("travel".into(), body(&json!(store.travel())));
+        log.latest
+            .insert("refueling".into(), body(&store.refueling()));
+        Ok(())
+    }
+    fn owns(&self, org: usize, mut pilots: impl Iterator<Item = usize>) -> bool {
+        let owners = self.owners.read().unwrap();
+        pilots.all(|id| owners.get(id) == Some(&org))
+    }
+    fn register(&self, org: usize, key: &str) {
+        if let Some(id) = key.strip_prefix("pilot/") {
+            let id: usize = id.parse().unwrap();
+            let mut owners = self.owners.write().unwrap();
+            if id == owners.len() {
+                owners.push(org);
+            } else {
+                assert_eq!(owners[id], org);
+            }
+        }
+    }
+    pub(super) fn restore(&self, org: usize, key: String, value: Value) {
+        self.register(org, &key);
+        self.orgs[org]
+            .log
+            .lock()
+            .unwrap()
+            .latest
+            .insert(key, body(&value));
+    }
+    pub(super) fn exchange(&self, mut updates: Vec<agentic_space::store::ExchangeUpdate>) {
+        // One lock and one wake per affected feed, preserving commit order.
+        updates.sort_by_key(|event| event.0);
+        let mut iter = updates.into_iter().peekable();
+        while let Some(event) = iter.peek() {
+            let org = event.0;
+            let feed = org.map_or(&self.public, |i| &self.orgs[i]);
+            feed.publish_updates(
+                std::iter::from_fn(|| iter.next_if(|e| e.0 == org))
+                    .map(|(_, key, value, delta)| ((key, value), delta)),
+            );
+        }
+    }
+    pub(super) fn stations(&self, state: Value) {
+        self.public
+            .publish(std::iter::once(("stations".into(), state)));
+    }
+    pub(super) fn results(&self, events: &mut Vec<CommittedResult>) {
+        // Process recruits in global creation order before regrouping by Org.
+        for (_, _, update, org) in events.iter() {
+            if let Some((key, _)) = update {
+                self.register(*org, key);
+            }
+        }
+        // Preserve each Org's commit order, wake each interested session once.
+        events.sort_by_key(|event| event.3);
+        let mut iter = events.drain(..).peekable();
+        while let Some(event) = iter.peek() {
+            let org = event.3;
+            let feed = &self.orgs[org];
+            let mut log = feed.log.lock().unwrap();
+            while let Some((p, packet, secondary, _)) = iter.next_if(|e| e.3 == org) {
+                if let Some((k, v)) = secondary {
+                    log.latest.insert(k, body(&v));
+                }
+                let key = format!("pilot/{p}");
+                log.version += 1;
+                let frame = delta("org", log.version, &key, &packet[1..]);
+                log.append(key, packet[1..].into(), frame);
+            }
+            drop(log);
+            feed.changed.send_replace(false);
+        }
+    }
+}
+pub(super) fn router(app: App, hub: Arc<Hub>) -> Router {
+    Router::new().route(
+        "/ws",
+        get(move |ws: WebSocketUpgrade| async move {
+            ws.max_message_size(65536)
+                .on_upgrade(move |socket| async move {
+                    if let Err(err) = session(socket, app, hub).await {
+                        eprintln!("fleet: {err:#}");
+                    }
+                })
+        }),
+    )
+}
+
+async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
+    let Some(Ok(Message::Binary(bytes))) =
+        tokio::time::timeout(Duration::from_secs(10), socket.recv()).await?
+    else {
+        return Ok(());
+    };
+    let hello: Value = wire::decode(&bytes)?;
+    let account = hello["token"].as_str().and_then(|token| {
+        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        hub.keys.iter().position(|k| *k == digest)
+    });
+    #[cfg(feature = "steam-server")]
+    let account = if let Some(verifier) = &hub.steam {
+        verifier.authenticate(&app, &hello).await
+    } else {
+        account
+    };
+    let Some(index) = account else {
+        socket
+            .send(Message::Binary(wire::encode(
+                &json!({"error":"unauthorized"}),
+            )))
+            .await?;
+        return Ok(());
+    };
+    #[cfg(feature = "fleet-bench")]
+    if index == 100 {
+        socket
+            .send(Message::Binary(wire::encode(&json!({}))))
+            .await?;
+        while let Some(Ok(Message::Binary(bytes))) = socket.recv().await {
+            let mut m: Value = wire::decode(&bytes)?;
+            let feed = match m["org"].as_u64() {
+                Some(i) => hub
+                    .orgs
+                    .get(i as usize)
+                    .ok_or_else(|| anyhow::anyhow!("invalid org"))?,
+                None => &hub.public,
+            };
+            feed.publish(std::iter::once((
+                m["key"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing key"))?
+                    .into(),
+                m["value"].take(),
+            )));
+        }
+        return Ok(());
+    }
+    let shared = hello["bridge_v1"] == true;
+    if let Some(key) = hello["chart_v1"].as_str() {
+        if let Some(asset) = app.access(|s| Ok(s.chart(key)))? {
+            socket.send(Message::Binary(asset)).await?;
+        } else if shared {
+            socket.send(Message::Binary(vec![CHART_CURRENT])).await?;
+        }
+    }
+    let org = &hub.orgs[index];
+    let mut public_rx = hub.public.changed.subscribe();
+    let mut org_rx = org.changed.subscribe();
+    let mut public_pos = serde_json::from_value(hello["public"].clone())?;
+    let mut org_pos = serde_json::from_value(hello["org"].clone())?;
+    if hello["generation"].as_str() != Some(&hub.generation) {
+        public_pos = None;
+        org_pos = None;
+    }
+    let batch_books = std::env::var_os("AGENTIC_BATCH_BOOKS").is_some();
+    hub.public.sync(&mut socket, &mut public_pos, true).await?;
+    org.sync(&mut socket, &mut org_pos, true).await?;
+    let mut ready = json!({"ready":true,"orgId":index,"generation":hub.generation});
+    if shared {
+        ready["bridge_v1"] = app.access(|s| Ok(Value::from(s.chart_version())))?;
+    }
+    socket.send(Message::Binary(wire::encode(&ready))).await?;
+    #[derive(Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum Request {
+        Queue { batches: Vec<Batch> },
+        Inspect { inspect: usize },
+        Edit { edit: agentic_space::store::Edit },
+    }
+    let mut flush = None;
+    loop {
+        tokio::select! {
+            _=public_rx.changed(), if flush.is_none() => {
+                let market = *public_rx.borrow_and_update();
+                if batch_books && market {
+                    flush = Some(tokio::time::Instant::now() + Duration::from_millis(25));
+                } else {
+                    hub.public.sync(&mut socket,&mut public_pos,false).await?;
+                }
+            }
+            _=async { tokio::time::sleep_until(flush.unwrap()).await }, if flush.is_some() => {
+                flush = None;
+                public_rx.borrow_and_update();
+                hub.public.sync(&mut socket,&mut public_pos,false).await?;
+            }
+            _=org_rx.changed()=>org.sync(&mut socket,&mut org_pos,false).await?,
+            message=socket.recv()=>{
+                let Some(Ok(Message::Binary(bytes)))=message else {return Ok(())};
+                if shared && bytes == [REFRESH] {
+                    // A late local subscriber needs a new baseline. Leave the
+                    // live cursors untouched so current observers miss nothing.
+                    socket.send(Message::Binary(vec![REFRESH])).await?;
+                    hub.public.sync(&mut socket, &mut None, true).await?;
+                    org.sync(&mut socket, &mut None, true).await?;
+                    continue;
+                }
+                let reply=match serde_json::from_value::<Request>(wire::decode(&bytes)?){
+                    Ok(Request::Queue{batches}) if (1..=100).contains(&batches.len()) && hub.owns(index,batches.iter().map(|b|b.pilot))=>
+                        {
+                            let mut out=vec![wire::PACKET];
+                            wire::object(&mut out,1);
+                            wire::key(&mut out,"results");
+                            submissions(out,app.admit(batches).await?)
+                        },
+                    Ok(Request::Inspect{inspect}) if hub.owns(index,std::iter::once(inspect))=>
+                        wire::encode(&json!({"results":app.access(|s|Ok(s.inspect_queue(inspect)))?})),
+                    Ok(Request::Edit{edit}) if hub.owns(index,std::iter::once(edit.pilot))=>
+                        wire::encode(&json!({"results":app.edit(edit).await?})),
+                    _=>wire::encode(&json!({"error":"invalid fleet batch"}))
+                };
+                let mut packet = finish(reply);
+                if shared {
+                    packet.insert(0, REPLY);
+                }
+                socket.send(Message::Binary(packet)).await?;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    #[test]
+    fn snapshots_are_shared_only_until_the_next_public_commit() {
+        let f = Feed::new("public", 16);
+        let publish = |n: u64| f.publish(std::iter::once(("station".into(), json!(n))));
+        publish(u64::MAX);
+        let old = {
+            let mut log = f.log.lock().unwrap();
+            assert!(log.public_snapshot.is_none());
+            let a = log.snapshot("public");
+            assert!(Arc::ptr_eq(&a, &log.snapshot("public")));
+            a
+        };
+        publish(1);
+        let next = f.log.lock().unwrap().snapshot("public");
+        assert!(!Arc::ptr_eq(&old, &next));
+        let read = |frame: &Frame| {
+            wire::decode(frame).unwrap()["snapshot"]["station"]
+                .as_u64()
+                .unwrap()
+        };
+        assert_eq!(read(&old), u64::MAX);
+        assert_eq!(read(&next), 1);
+        let mut private = Log::default();
+        private.snapshot("org");
+        assert!(private.public_snapshot.is_none());
+    }
+
+    #[test]
+    #[ignore = "release microbenchmark"]
+    fn snapshot_fanout() {
+        use std::{hint::black_box, time::Instant};
+        let mut log = Log::default();
+        for i in 0..100 {
+            let orders=(0..50).map(|j|json!({"item":"ore","price":250+j,"id":j,"units":i+1,"buy":true,"npc":false})).collect::<Vec<_>>();
+            log.latest.insert(
+                format!("book/{i}/Port"),
+                body(&json!({"orders":orders,"history":[]})),
+            );
+        }
+        for count in [0, 1, 100] {
+            for cached in [false, true] {
+                let start = Instant::now();
+                let mut retained = 0;
+                for version in 1..=5 {
+                    log.version = version;
+                    log.public_snapshot = None;
+                    for _ in 0..count {
+                        if !cached {
+                            log.public_snapshot = None;
+                        }
+                        let frame = log.snapshot("public");
+                        retained = frame.len();
+                        black_box(frame.to_vec());
+                    }
+                }
+                println!(
+                    "clients={count} reuse={cached} wall_us={} frame_bytes={retained}",
+                    start.elapsed().as_micros()
+                );
+            }
+        }
+    }
+}

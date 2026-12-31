@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Convoy ambush · Latent Space</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #0b131b;
+      color: #e6f0f3;
+      font: 14px system-ui;
+    }
+    main {
+      max-width: 980px;
+      margin: auto;
+      padding: 16px;
+    }
+    header,
+    footer,
+    nav,
+    section,
+    aside {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    h1 {
+      font-size: 21px;
+      letter-spacing: -0.5px;
+      margin: 0;
+    }
+    small,
+    time,
+    aside,
+    b {
+      font: 12px monospace;
+      color: #a3bdcb;
+    }
+    nav {
+      margin-top: 16px;
+      gap: 3px;
+    }
+    button {
+      background: #1a2b37;
+      color: #cadddf;
+      border: 0;
+      font: inherit;
+      font-weight: 550;
+      padding: 10px 4px;
+      cursor: pointer;
+      flex: 1;
+    }
+    button[aria-pressed="true"],
+    button:hover {
+      background: #a2f1db;
+      color: #10242a;
+    }
+    p {
+      color: #bdd2db;
+      margin: 9px 0;
+      font-size: 13px;
+    }
+    canvas {
+      width: 100%;
+      display: block;
+      aspect-ratio: 1.96;
+      background: radial-gradient(ellipse at 40% 50%, #142c38, #070f16);
+    }
+    aside {
+      padding: 9px 0;
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      gap: 5px 16px;
+    }
+    footer {
+      margin: 4px 0 12px;
+    }
+    footer button {
+      flex: 0 0 78px;
+    }
+    input {
+      min-width: 0;
+      flex: 1;
+      accent-color: #91e6cd;
+    }
+    section {
+      border-top: 1px solid #2c414e;
+      padding-top: 10px;
+      font-size: 12px;
+      color: #aec4cf;
+    }
+    b {
+      display: block;
+      font-size: 21px;
+      color: white;
+    }
+    small {
+      font-size: 11px;
+    }
+    @media (max-width: 500px) {
+      main {
+        padding: 9px;
+      }
+      button,
+      aside,
+      section {
+        font-size: 11px;
+      }
+      small {
+        font-size: 10px;
+      }
+      h1 {
+        font-size: 17px;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <h1>Convoy ambush</h1>
+      <small>AGENTIC SPACE / REPLAY 01</small>
+    </header>
+    <nav>
+      <button>Guard</button><button>Intercept</button
+      ><button>Scout ahead</button><button>Coordinate</button>
+    </nav>
+    <p id="brief"></p>
+    <canvas
+      aria-label="Convoy crossing from left to right through a raider formation"
+    ></canvas>
+    <aside>
+      <span style="color: #ffc46b">▪ Freighter</span
+      ><span style="color: #8df1d0">▶ Escort</span
+      ><span style="color: #8ebdff">◇ Scout</span
+      ><span style="color: #ff796b">◀ Raider</span
+      ><small>120 civilians hidden</small>
+    </aside>
+    <footer>
+      <button id="play">▶ Play</button
+      ><input
+        type="range"
+        min="0"
+        max="59"
+        value="17"
+        step="0.01"
+        aria-label="Replay time"
+      /><time></time>
+    </footer>
+    <section>
+      <div><b></b>Delivered</div>
+      <div><b></b>Freighters lost</div>
+      <div><b></b>Raiders down</div>
+      <div><b></b>Escorts lost</div>
+    </section>
+  </main>
+  <script>
+    (async () => {
+      const runs = await new Response(
+        new Blob([Uint8Array.from(atob("REPLAY_DATA"), (c) => c.charCodeAt(0))])
+          .stream()
+          .pipeThrough(new DecompressionStream("deflate")),
+      ).json();
+      const $ = (s) => document.querySelector(s),
+        canvas = $("canvas"),
+        c = canvas.getContext("2d"),
+        range = $("input"),
+        play = $("#play"),
+        buttons = [...document.querySelectorAll("nav button")];
+      const notes = [
+        "Stay with the freighters. Fire on the nearest raider in range.",
+        "Break formation and pursue the nearest detected raider.",
+        "Send scouts 5.2 km ahead so escorts can intercept sooner.",
+        "Scout ahead and split fire to finish wounded raiders without wasting shots.",
+      ];
+      let order = 0,
+        running = false,
+        last;
+      function draw() {
+        const t = Number(range.value),
+          i = Math.floor(t),
+          frames = runs[order],
+          [points, shots, ...counts] = frames[i],
+          index = (j) =>
+            new Map(
+              frames[Math.max(0, Math.min(j, 59))][0].map((p) => [p[0], p]),
+            ),
+          next = index(i + 1),
+          past = index(i - 1),
+          trail = index(i - 4);
+        $("time").textContent = (t / 2).toFixed(1) + " / 29.5 s";
+        document
+          .querySelectorAll("b")
+          .forEach(
+            (e, k) => (e.textContent = counts[k] + (k === 0 ? " / 20" : "")),
+          );
+        const w = canvas.clientWidth,
+          h = canvas.clientHeight,
+          d = devicePixelRatio;
+        if (
+          canvas.width !== Math.round(w * d) ||
+          canvas.height !== Math.round(h * d)
+        ) {
+          canvas.width = Math.round(w * d);
+          canvas.height = Math.round(h * d);
+        }
+        c.setTransform(d, 0, 0, d, 0, 0);
+        c.clearRect(0, 0, w, h);
+        const k = w / 22000,
+          X = (x) => (x + 1500) * k,
+          Y = (y) => h / 2 - y * k,
+          line = (a, b, x, y, color) => {
+            c.strokeStyle = color;
+            c.beginPath();
+            c.moveTo(a, b);
+            c.lineTo(x, y);
+            c.stroke();
+          };
+        for (let x = 0; x <= 20000; x += 2000)
+          line(X(x), 0, X(x), h, "#7596b01e");
+        for (let y = -4000; y <= 4000; y += 2000)
+          line(0, Y(y), w, Y(y), "#7596b01e");
+        c.setLineDash([5, 5]);
+        line(X(12000), 0, X(12000), h, "#ffc46ba0");
+        c.setLineDash([]);
+        c.font = "11px monospace";
+        c.fillStyle = "#ffc46b";
+        c.fillText("EXIT  12 km", X(12000) + 6, 17);
+        c.fillStyle = "#88a6b5";
+        c.fillText("2 km", X(0), 17);
+        line(X(0), 22, X(2000), 22, "#88a6b5");
+        const pos = new Map(past),
+          color = (id) =>
+            id < 20
+              ? "#ffc46b"
+              : id < 44
+                ? "#8df1d0"
+                : id < 48
+                  ? "#8ebdff"
+                  : "#ff796b";
+        for (const p of points) {
+          const id = p[0],
+            q = next.get(id) || p,
+            a = [
+              id,
+              p[1] + (q[1] - p[1]) * (t - i),
+              p[2] + (q[2] - p[2]) * (t - i),
+            ],
+            b = trail.get(id);
+          pos.set(id, a);
+          if (b) line(X(b[1]), Y(b[2]), X(a[1]), Y(a[2]), color(id) + "48");
+        }
+        for (const [id, j] of shots) {
+          const a = pos.get(id),
+            b = pos.get(j);
+          if (a && b)
+            line(X(a[1]), Y(a[2]), X(b[1]), Y(b[2]), color(id) + "ac");
+        }
+        for (const [id, , , damage] of points) {
+          const [, x, y] = pos.get(id);
+          c.save();
+          c.translate(X(x), Y(y));
+          const r = Math.min(1, w / 560);
+          c.scale(r, r);
+          c.fillStyle = color(id);
+          c.strokeStyle = "#071017";
+          c.beginPath();
+          if (id < 20) c.rect(-4, -2.8, 8, 5.6);
+          else if (id >= 44 && id < 48) {
+            c.rotate(Math.PI / 4);
+            c.rect(-3, -3, 6, 6);
+          } else {
+            if (id >= 100) c.rotate(Math.PI);
+            c.moveTo(6, 0);
+            c.lineTo(-4, -4);
+            c.lineTo(-2, 0);
+            c.lineTo(-4, 4);
+            c.closePath();
+          }
+          c.fill();
+          c.stroke();
+          if (damage) line(-4, 6, 4 - damage * 0.08, 6, color(id));
+          c.restore();
+        }
+      }
+      function select(j) {
+        order = j;
+        buttons.forEach((b, n) =>
+          b.setAttribute("aria-pressed", String(j === n)),
+        );
+        $("#brief").textContent = notes[j];
+        draw();
+      }
+      buttons.forEach((b, j) => (b.onclick = () => select(j)));
+      function stop() {
+        running = false;
+        play.textContent = "▶ Play";
+      }
+      function tick(now) {
+        if (!running) return;
+        range.value = +range.value + (now - last) / 500;
+        last = now;
+        draw();
+        if (+range.value >= 59) stop();
+        else requestAnimationFrame(tick);
+      }
+      play.onclick = () => {
+        if (running) return stop();
+        if (+range.value >= 59) range.value = 0;
+        last = performance.now();
+        running = true;
+        play.textContent = "Ⅱ Pause";
+        requestAnimationFrame(tick);
+      };
+      range.oninput = draw;
+      new ResizeObserver(draw).observe(canvas);
+      select(0);
+    })();
+  </script>
+</html>

@@ -1,0 +1,223 @@
+// Run after tools/package-linux.sh with Node 24, Python 3 and Cargo.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { manager } from "./grants.mjs";
+import { bindings } from "./bindings.mjs";
+import { server } from "./world.mjs";
+
+const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/LatentSpace");
+const cwd = mkdtempSync(resolve("target/languages-"));
+const run = (cmd,...args) => execFileSync(cmd,args,{cwd,timeout:60000,stdio:"pipe"}).toString();
+// No Node, shell utilities, project assets, Steam credentials or display.
+const clean = {PATH:cwd+"/empty",XDG_DATA_HOME:cwd+"/player data"};
+const link = clean.XDG_DATA_HOME+"/latent-space/sdk-v1";
+const native = (cmd,...args) => execFileSync(cmd,args,{
+  cwd,env:clean,timeout:75000,stdio:"pipe"
+}).toString();
+const db = cwd+"/shared.sqlite";
+const keys = JSON.parse(execFileSync(bin,["create-shared","one","two"],{
+  env:{...process.env,AGENTIC_DB:db}
+}));
+const host = server(db,{AGENTIC_BIN:bin});
+const clients = [];
+async function launch(extra, exe=bin) {
+  const child = spawn(exe,["--headless"],{
+    cwd,env:{...clean,AGENTIC_PORT:"0",...extra}
+  });
+  const done = once(child,"exit");
+  clients.push(async () => { child.kill(); await done; });
+  const lines = createInterface({input:child.stderr});
+  const [line] = await Promise.race([once(lines,"line"),done]);
+  return line.split(" ")[extra.LATENT_WS ? 3 : 2];
+}
+try {
+  run(bin,"--export-sdk");
+  run("python3","-m","zipfile","-e","latent-space-sdk.zip",".");
+  const read = name => JSON.parse(readFileSync(cwd+"/"+name));
+  const api = read("api.json");
+  const methods = read("methods.json");
+  assert.equal(api.version,1);
+  assert.deepEqual(Object.keys(methods).sort(),Object.keys(api.methods).sort());
+  const catalog = read("languages.json");
+  const files = {};
+  for (const [name,entry] of Object.entries(catalog)) {
+    assert.ok(["first-class","generated"].includes(entry.tier));
+    files[name] = readFileSync(cwd+"/"+entry.binding,"utf8");
+  }
+  assert.equal(catalog.Java.tier,"generated");
+  for (const [name, spellings] of Object.entries(methods)) {
+    assert.deepEqual(Object.keys(spellings).sort(),Object.keys(files).sort());
+    for (const [language,source] of Object.entries(files)) {
+      if (language === "JavaScript") continue;
+      assert.ok(source.includes(spellings[language]+(language==="Nim" ? "*(" : language==="Bash" ? "()" : language==="Perl" ? " {" : language==="TypeScript" ? ":" : "(")),
+        language+" missing "+name);
+    }
+    assert.equal(spellings.JavaScript,'call("'+name+'", args)');
+  }
+  assert.ok(read("queue_many.schema.json").$defs.Command);
+  assert.ok(read("edit_queue.schema.json").$defs.Change);
+  const file = await launch({LATENT_WS:await host.ready,LATENT_TOKEN:keys.one});
+  assert.equal(readlinkSync(link),bin);
+  const grants = manager(JSON.parse(readFileSync(file)).viewer);
+  const reader = await grants.create("Observer",{mode:"observe"});
+  const writer = await grants.create("Python",{mode:"selected",pilots:[0]});
+  // Moving the installation must not change which world a tool targets.
+  const moved = cwd+"/New Steam Library $game";
+  copyFileSync(bin,moved);
+  const sandbox = await launch({},moved);
+  assert.equal(readlinkSync(link),moved);
+  const inspect = (env, target=reader.path) => execFileSync("/usr/bin/python3",["-c",`
+from latent_space import Client
+import sys
+with Client(sys.argv[1]) as c:
+    print(c.pilot_ids())
+`,target], {cwd,env,stdio:"pipe",timeout:10000,encoding:"utf8"}).trim();
+  assert.equal(inspect(clean),"[0]");
+  const home = cwd+"/other home";
+  mkdirSync(home+"/.local/share", {recursive:true});
+  const homeTarget = await launch({XDG_DATA_HOME:undefined,HOME:home});
+  assert.equal(readlinkSync(home+"/.local/share/latent-space/sdk-v1"),bin);
+  assert.match(inspect({HOME:home,PATH:""},homeTarget),/^\[0/);
+  // The override wins even with a working registration and a fallback PATH.
+  assert.throws(()=>inspect({...clean,LATENT_CLIENT:cwd+"/missing"}),/FileNotFoundError/);
+  const fallback = cwd+"/fallback";
+  mkdirSync(fallback);
+  symlinkSync(bin,fallback+"/LatentSpace");
+  assert.equal(inspect({PATH:fallback}),"[0]");
+  assert.equal(inspect({PATH:"",LATENT_CLIENT:moved}),"[0]");
+  console.log("PASS automatic launcher, moved executable, separate worlds, explicit override and PATH fallback");
+  const ids = new Set();
+  for (const [cmd,adapter] of [[bin,"--sdk"],[process.execPath,"stdio.mjs"]]) {
+    const raw = execFileSync(cmd,[adapter,reader.path],{
+      env:clean,
+      cwd,timeout:10000,input:[
+        "bad json",
+        '{"method":"constructor"}',
+        '{"method":"pilot","args":["0"]}',
+        '{"method":"pilot_ids"}',
+        '{"method":"prepare_batch","args":[0,[]]}',
+        '{"method":"prepare_edit","args":[0,1,[]]}',
+        '{"method":"prepare_batch","args":[0,["Undock"]]}',
+        '{"method":"prepare_edit","args":[0,1,"Pause"]}',
+        '{"method":"prepare_edit","args":[0,1,{"Cancel":2}]}',
+        ""
+      ].join("\n")
+    }).toString().trim().split("\n").map(line=>JSON.parse(line));
+    assert.equal(raw.length,9);
+    for (const reply of raw.slice(0,3)) assert.ok(reply.error);
+    assert.deepEqual(raw[3],{result:[0]});
+    assert.ok(raw[4].error && raw[5].error);
+    assert.deepEqual(raw.slice(6).map(({result})=>{
+      const {request_id,...fields} = result;
+      assert.match(request_id,/^[a-f0-9]{32}$/);
+      assert.ok(!ids.has(request_id));
+      ids.add(request_id);
+      return fields;
+    }),[{pilot:0,actions:["Undock"]},{pilot:0,revision:1,change:"Pause"},
+        {pilot:0,revision:1,change:{Cancel:2}}]);
+  }
+  writeFileSync(cwd+"/inspect.mts",`
+    import {connect} from "./client.mts";
+    const c = await connect(process.argv[2]);
+    try { console.log(await c.can_control(0), await c.pilot_ids()); }
+    finally { c.close(); }
+  `);
+  writeFileSync(cwd+"/rust/src/main.rs",`
+    use latent_space_sdk::Client;
+    fn main() -> std::io::Result<()> {
+        let mut game = Client::new(&std::env::args().nth(1).unwrap())?;
+        assert_eq!(game.inspect_queue(0)?["pilot"], 0);
+        assert_eq!(game.can_control(0)?, false);
+        assert!(game.queue_many(serde_json::json!([{"pilot":0,"request_id":"denied","actions":["Undock"]}])).is_err());
+        Ok(())
+    }
+  `);
+  run("cargo","build","--offline","--quiet","--manifest-path","rust/Cargo.toml","--target-dir","compiled");
+  for (const target of [reader.path,sandbox.replace(/ws$/,"watch")]) {
+    assert.match(run("node","inspect.mts",target),/^false \[ 0/);
+    native(cwd+"/compiled/debug/latent-space-sdk",target);
+  }
+  if (process.argv.includes("--all")) bindings(cwd,clean.XDG_DATA_HOME,reader.path,writer.path);
+  for (const target of [sandbox,writer.path]) {
+    native("/usr/bin/python3","-c",`
+import sys
+from latent_space import Client
+with Client(sys.argv[1]) as c:
+    assert c.can_control(0)
+    try:
+        c.wait_idle(0, 1000, 10)
+        raise AssertionError("Expected timeout")
+    except RuntimeError as error:
+        assert "timed out" in str(error).lower()
+    assert c.mining_trip()[0] == "Undock"
+    assert c.pilot(0) is not None
+    trip = sys.argv[2] == "trip"
+    before = c.sync_status()
+    assert before["state"] == "fresh" and before["cursor"]
+    if trip:
+        assert before["mode"] == "shared" and before["org_id"] == 0
+        assert c.org_storage("Port") == {} and c.personal_storage("Port",0) == {}
+        assert c.book("0/Port") == c.exchange(0,"Port")
+        assert c.account(0,"Port",1) is None
+        assert c.order("missing") is None and c.contract("missing") is None
+        assert c.depot_owner(100) is None
+    else:
+        assert before["mode"] == "sandbox" and before["org_id"] is None
+        try:
+            c.org_storage("Port")
+            raise AssertionError("Sandbox does not have an Org feed")
+        except RuntimeError as error:
+            assert "shared world" in str(error)
+    actions = c.mining_trip() if trip else ["Undock"]
+    batch = [{"pilot":0,"request_id":"lang-1","actions":actions}]
+    accepted = c.queue_many(batch)
+    assert c.queue_many(batch) == accepted
+    if not trip:
+        changed = c.wait_change(before["cursor"],5000)
+        assert changed["state"] == "fresh" and changed["cursor"] != before["cursor"]
+    pilot = c.wait_idle(0, accepted[0]["accepted"]["revision"], 60000)
+    assert not pilot["pending"] and not pilot["paused"]
+    assert pilot["docked"] == trip
+    if trip:
+        assert pilot["ore"] == 0 and pilot["credits"] == 2000
+    else:
+        revision = c.inspect_queue(0)["revision"]
+        edit = c.prepare_edit(0, revision, {"Replace":["Dock"]})
+        assert c.inspect_queue(0)["entries"] == []
+        reply = c.edit_queue(edit)
+        assert reply["edit"] == edit
+        assert c.edit_queue(edit) == reply
+        try:
+            c.edit_queue(dict(edit, change="Clear"))
+            raise AssertionError("expected request conflict")
+        except RuntimeError as error:
+            assert "request_conflict" in str(error)
+        assert c.wait_idle(0, reply["revision"], 5000)["docked"]
+`,target,target===writer.path ? "trip" : "undock");
+  }
+  const live = spawn(bin,["--sdk",writer.path],{cwd,env:clean});
+  const done = once(live,"exit");
+  const replies = createInterface({input:live.stdout});
+  live.stdin.write('{"method":"pilot_ids"}\n');
+  assert.deepEqual(JSON.parse((await once(replies,"line"))[0]),{result:[0]});
+  live.stdin.write('{"method":"wait_idle","args":[0,9999,5000]}\n');
+  await grants.revoke(writer);
+  assert.match(JSON.parse((await once(replies,"line"))[0]).error,/closed/i);
+  live.stdin.write('{"method":"sync_status"}\n');
+  assert.deepEqual(JSON.parse((await once(replies,"line"))[0]).result,
+    {mode:"shared",state:"closed",org_id:null,cursor:null});
+  live.stdin.end();
+  assert.equal((await done)[0],0);
+  assert.throws(()=>native(bin,"--sdk",writer.path),/revoked/);
+  assert.throws(()=>inspect(clean, writer.path),/revoked/);
+  assert.throws(()=>run("node","inspect.mts",writer.path),/revoked/);
+  console.log("PASS exported TypeScript and Node-free Python and Rust, sandbox and shared permissions, retry, timeout, event wait and revocation");
+} finally {
+  for (const stop of clients) await stop();
+  await host.stop();
+  rmSync(cwd,{recursive:true,force:true});
+}

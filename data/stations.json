@@ -1,0 +1,60 @@
+{
+  "managers": [
+    {
+      "station": "NewSol", "credits": 320000,
+      "bids": {
+        "ore":   { "target": 10, "signal": "plate", "bands": [[0,100],[1,75]] },
+        "ice":   { "target": 16, "bands": [[0,100],[8,75],[12,50]] },
+        "prism": { "target": 2, "bands": [[0,100]] }
+      },
+      "asks": {
+        "maintenance_kit": { "reserve": 1, "floor": 1400, "bands": [[0,100],[4,94],[6,88]] }
+      }
+    },
+    {
+      "station": "Proxima", "credits": 180000,
+      "bids": {
+        "maintenance_kit": { "target": 6, "bands": [[0,150],[2,125],[4,100]] },
+        "prism": { "target": 4, "bands": [[0,125],[2,100]] }
+      }
+    }
+  ],
+  "facilities": [
+    {
+      "id": "repair_yard", "name": "Repair yard", "station": "NewSol",
+      "maintenance": { "provider": "station_maintenance", "initial_cycles": 2, "cycles_per_service": 1 },
+      "inputs": { "ore": 10 }, "outputs": { "plate": 1 },
+      "buffer_cycles": 2, "cycle_ms": 32500, "funded_cycles": 100
+    },
+    {
+      "id": "ice_processor", "name": "Ice processor", "station": "NewSol",
+      "maintenance": { "provider": "station_maintenance", "initial_cycles": 2, "cycles_per_service": 1 },
+      "inputs": { "ice": 4 }, "outputs": { "coolant": 2 },
+      "buffer_cycles": 3, "cycle_ms": 24000, "funded_cycles": 60
+    },
+    {
+      "id": "kit_factory", "name": "Maintenance kit assembly", "station": "NewSol",
+      "maintenance": { "provider": "station_maintenance", "initial_cycles": 2, "cycles_per_service": 1 },
+      "inputs": { "plate": 1, "coolant": 1 }, "outputs": { "maintenance_kit": 2 },
+      "buffer_cycles": 4, "cycle_ms": 16000, "funded_cycles": 100
+    },
+    {
+      "id": "station_maintenance", "name": "Dock maintenance", "station": "NewSol",
+      "inputs": { "maintenance_kit": 1 }, "cycle_ms": 32500, "funded_cycles": 200
+    },
+    {
+      "id": "scanner_shop", "name": "Scanner calibration", "station": "NewSol",
+      "maintenance": { "provider": "station_maintenance", "initial_cycles": 0, "cycles_per_service": 3 },
+      "inputs": { "prism": 2 }, "cycle_ms": 90000, "funded_cycles": 3
+    },
+    {
+      "id": "port_maintenance", "name": "Proxima maintenance", "station": "Proxima",
+      "inputs": { "maintenance_kit": 1 }, "cycle_ms": 65000, "funded_cycles": 100
+    },
+    {
+      "id": "optics_lab", "name": "Navigation optics lab", "station": "Proxima",
+      "maintenance": { "provider": "port_maintenance", "initial_cycles": 0, "cycles_per_service": 3 },
+      "inputs": { "prism": 2 }, "cycle_ms": 60000, "funded_cycles": 3
+    }
+  ]
+}

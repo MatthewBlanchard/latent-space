@@ -1,0 +1,24 @@
+{
+  "facilities": [
+    {
+      "id": "repair_yard", "name": "Repair yard", "station": "NewSol",
+      "inputs": { "ore": 10 },
+      "cycle_ms": 32500, "funded_cycles": 100
+    },
+    {
+      "id": "ice_processor", "name": "Ice processor", "station": "NewSol",
+      "inputs": { "ice": 4 }, "outputs": { "coolant": 2 },
+      "buffer_cycles": 3, "cycle_ms": 24000, "funded_cycles": 60
+    },
+    {
+      "id": "station_maintenance", "name": "Station maintenance", "station": "NewSol",
+      "inputs": { "coolant": 2 },
+      "cycle_ms": 40000, "funded_cycles": 60
+    },
+    {
+      "id": "optics_lab", "name": "Navigation optics lab", "station": "Proxima",
+      "inputs": { "prism": 2 },
+      "cycle_ms": 60000, "funded_cycles": 3
+    }
+  ]
+}

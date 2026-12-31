@@ -1,0 +1,32 @@
+require "json"
+
+class LatentSpace
+  def initialize(target)
+    root = ENV["XDG_DATA_HOME"].to_s
+    root = File.join(ENV["HOME"], ".local/share") if !root.start_with?("/") && ENV["HOME"]
+    link = File.join(root, "latent-space/sdk-v1")
+    exe = ENV["LATENT_CLIENT"].to_s
+    exe = link if exe.empty? && root.start_with?("/") && File.symlink?(link) && File.executable?(link)
+    @io = IO.popen([exe.empty? ? "LatentSpace" : exe, "--sdk", target], "r+")
+    @io.sync = true
+  end
+
+  def self.open(target)
+    game = new(target)
+    begin
+      yield game
+    ensure
+      game.close
+    end
+  end
+
+  def close
+    @io.close unless @io.closed?
+  end
+
+  def call(method, *args)
+    @io.puts JSON.generate(method: method, args: args)
+    reply = JSON.parse(@io.readline)
+    raise reply["error"] if reply.key?("error")
+    reply.fetch("result")
+  end

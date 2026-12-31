@@ -1,0 +1,286 @@
+import { atlas } from "./galaxy.mjs";
+import { unpack } from "./block.mjs";
+import { markets } from "./market.mjs";
+import { decode, encode, reader } from "./wire.mjs";
+import { refuelQuote, checkQueue, mergeStations, facilityView } from "./client.mjs";
+// Preserve the old view for consumers holding a reference across frames.
+// Matching removes by swapping with the last order, just like the server.
+function mergeBook(book, { changes, trades }) {
+  if (!book) return;
+  const orders = book.orders.slice();
+  const index = new Map(orders.map((o, i) => [o.id, i]));
+  for (const row of changes) {
+    const [id, item, buy, price, units, npc] = row;
+    const i = index.get(id);
+    if (row.length === 1) {
+      if (i === undefined) return;
+      const tail = orders.pop();
+      index.delete(id);
+      if (i < orders.length) {
+        orders[i] = tail;
+        index.set(tail.id, i);
+      }
+    } else {
+      const order = { id, item, buy, price, units, npc };
+      if (i === undefined) {
+        index.set(id, orders.length);
+        orders.push(order);
+      } else orders[i] = order;
+    }
+  }
+  const fills = trades.map(([at, item, price, units]) => ({ at, item, price, units }));
+  return { orders, history: book.history.concat(fills).slice(-128) };
+}
+
+// Shared worlds and the fleet benchmark. Reads always use the local cache.
+export function fleet(
+  url,
+  token,
+  { open = () => new WebSocket(url), onFrame = () => {}, onWire = () => {}, onChange } = {},
+) {
+  const cache = { public: new Map(), org: new Map() };
+  const positions = {};
+  let connections = 0;
+  let orgId,
+    socket,
+    pending,
+    closed = false,
+    fresh = false;
+  const map = atlas({
+    connected:()=>fresh,
+    depot:s=>cache.public.get("fuel/"+s),
+    book:(s,p)=>cache.public.get("book/"+s+"/"+p),
+    station:p=>cache.public.get("stations")?.[p],
+    industry:(s,p)=>cache.public.get("industry/"+s+"/"+p),
+    supplies:(s,p)=>cache.public.get("industry/"+s+"/"+p)?.supplies,
+    slots:(s,p)=>cache.public.get("industry/"+s+"/"+p)?.slots
+  });
+  const ready = Promise.withResolvers();
+  // Evaluate decisions only after a complete delivery or a fresh reconnect.
+  const waiters = new Set();
+  function waitFor(predicate, timeoutMs = 60000) {
+    return new Promise((resolve, reject) => {
+      const finish = (settle, result) => {
+        clearTimeout(timer);
+        waiters.delete(check);
+        settle(result);
+      };
+      const check = () => {
+        if (closed) return finish(reject, new Error("Fleet closed"));
+        if (!fresh) return;
+        try {
+          const value = predicate();
+          if (value) finish(resolve, value);
+        } catch (error) { finish(reject, error); }
+      };
+      const timer = setTimeout(() => finish(reject, new Error("Fleet condition timed out")), timeoutMs);
+      waiters.add(check);
+      check();
+    });
+  }
+  // Report only applied changes after a complete delivery. Replayed or
+  // duplicate records must not produce extra activity for observers.
+  const changes = onChange ? [] : null;
+  function notify() {
+    if (onChange && (changes.length || !fresh)) {
+      onChange(fresh, changes.splice(0), closed);
+    }
+    for (const check of waiters) check();
+  }
+  function start() {
+    if (closed) return;
+    socket = open(url);
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () =>
+      socket.send(encode({ token, chart_v1:map.galaxy.version??"", ...positions }));
+    socket.onmessage = ({ data }) => {
+      onWire(data);
+      const bytes = new Uint8Array(data);
+      if (bytes[0] === 4) {
+        try { map.install(data); }
+        catch (error) { closed=true; ready.reject(error); socket.close(); }
+        return;
+      }
+      let records;
+      try {
+        records = inspectPacket(bytes);
+      } catch {
+        // Never advance either feed after a partially decoded batch.
+        fresh = false;
+        delete positions.public;
+        delete positions.org;
+        socket.close();
+        return;
+      }
+      for (const [frame, raw] of records) {
+        if (receive(frame, raw) === false) break;
+      }
+      notify();
+    };
+    function receive(frame, data) {
+      // Measure every incoming frame, even one suppressed by deduplication.
+      onFrame(frame, data);
+      const { feed, version, key, value, snapshot } = frame;
+      if (feed) {
+        if (snapshot) cache[feed] = new Map(Object.entries(snapshot));
+        else {
+          if (version <= positions[feed]) return;
+          if (version !== positions[feed] + 1) {
+            fresh = false;
+            socket.close();
+            return false;
+          }
+          if (feed === "public" && key === "stations")
+            cache.public.set(key, mergeStations(cache.public.get(key), value));
+          else if (feed === "public" && key.startsWith("book/") && value?.changes) {
+            const book = mergeBook(cache.public.get(key), value);
+            if (!book) {
+              delete positions.public;
+              fresh = false;
+              socket.close();
+              return false;
+            }
+            cache.public.set(key, book);
+          } else cache[feed].set(key, value);
+          if (feed === "org" && key.startsWith("pilot/") && value.inventory) {
+            const change = value.inventory;
+            cache.org.set(change.key, change.value);
+          }
+        }
+        if (snapshot) {
+          if (feed === "org") map.leaveExcept(new Set());
+          for (const [k,v] of cache[feed]) {
+            if (feed === "org") map.observe(k,v);
+            if (k.startsWith("industry/")) map.clock(v.at);
+          }
+        } else {
+          if (feed === "org") map.observe(key,value);
+          map.clock(value?.receipt?.at_ms ?? value?.at);
+        }
+        positions[feed] = version;
+        if (changes && feed === "org" && key?.startsWith("pilot/"))
+          changes.push({ pilot: Number(key.slice(6)), value });
+      } else if (frame.ready) {
+        orgId = frame.orgId;
+        positions.generation = frame.generation;
+        connections++;
+        fresh = true;
+        changes?.push({ ready: true });
+        ready.resolve();
+      } else if (frame.error === "unauthorized") {
+        closed = true;
+        orgId = undefined;
+        fresh = false;
+        map.clear();
+        cache.org.clear();
+        cache.public.clear();
+        ready.reject(new Error(frame.error));
+        socket.close();
+      } else if (pending) {
+        if (frame.error) pending.reject(new Error(frame.error));
+        else pending.resolve(frame.results);
+        pending = null;
+      }
+    }
+    socket.onclose = () => {
+      fresh = false;
+      notify();
+      pending?.reject(
+        Object.assign(new Error("Disconnected, retry with the same request IDs"), {code:"DISCONNECTED"}),
+      );
+      pending = null;
+      if (!closed) setTimeout(start, 100);
+    };
+  }
+  async function queueMany(batches, { retryDisconnect = false } = {}) {
+    // Capture the exact request once. A caller may mutate its plan while offline.
+    const bytes = encode({ batches });
+    try {
+      return await sendBytes(bytes);
+    } catch (error) {
+      if (!retryDisconnect || error.code !== "DISCONNECTED" || closed) throw error;
+      await waitFor(() => fresh);
+      return sendBytes(bytes);
+    }
+  }
+  function send(fields) {
+    return sendBytes(encode(fields));
+  }
+  async function sendBytes(bytes) {
+    if (!fresh || pending)
+      throw new Error("Fleet unavailable or submission pending");
+    const request = Promise.withResolvers();
+    socket.send(bytes);
+    pending = request;
+    return request.promise;
+  }
+  start();
+  return {
+    galaxy:map.galaxy,
+    ready: ready.promise,
+    waitFor,
+    // Only expose the cursor of a complete, authorized view. A fresh
+    // reconnect wakes observers even when replay contained no changes.
+    syncStatus() {
+      return {
+        mode: "shared",
+        state: closed ? "closed" : fresh ? "fresh" : "reconnecting",
+        org_id: fresh ? orgId : null,
+        cursor: fresh ? [positions.generation, orgId, positions.public, positions.org, connections].join("/") : null,
+      };
+    },
+    get fresh() {
+      return fresh;
+    },
+    refuelQuote: (pilot) => refuelQuote(cache.public.get("refueling"), pilot, map.galaxy, cache.org.get("fuelOwner/"+(pilot?.profile?.system??0))?.pilot),
+    depotOwner: (system) => cache.org.get("fuelOwner/"+system),
+    station: (id) => cache.public.get("stations")?.[id],
+    facility: (id) => facilityView(id, cache.public.get("facility_definitions"), cache.public.get("stations")),
+    travel: (ship) => cache.public.get("travel")?.[ship],
+    book: (station) => cache.public.get("book/" + station),
+    exchange: (system, place) => cache.public.get(`book/${system}/${place}`),
+    account: (system, place, pilot) => cache.org.get(`account/${system}/${place}/${pilot}`),
+    order: (id) => cache.org.get("order/" + id),
+    contract: (id) =>
+      cache.org.get("contract/" + id) ?? cache.public.get("contract/" + id),
+    orgStorage: (station) =>
+      cache.org.get("storage/" + station + "/org/" + orgId) ?? {},
+    personalStorage: (station, pilot) =>
+      cache.org.get("storage/" + station + "/personal/" + pilot) ?? {},
+    get orgId() { return orgId; },
+    pilotIds: () => [...cache.org.keys()]
+      .filter(key => key.startsWith("pilot/"))
+      .map(key => Number(key.slice(6))),
+    pilot: (id) => cache.org.get("pilot/" + id)?.state,
+    queueMany,
+    inspectQueue: (inspect) => send({ inspect }).then(checkQueue),
+    editQueue: (edit) => send({ edit }).then(checkQueue),
+    close() {
+      closed = true;
+      fresh = false;
+      notify();
+      socket.close();
+    },
+  };
+}
+
+// Decode a complete delivery before exposing any change to the local cache.
+export function inspectPacket(input) {
+  const packet = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const bytes = packet[0] === 2 ? unpack(packet) : packet;
+  const records = [];
+  function record(raw) {
+    const b = unpack(raw);
+    if (b[0] === 5) records.push([decode(b), raw]);
+    else if (b[0] < 2) {
+      for (const pair of markets(b)) records.push(pair);
+    } else throw Error("Unknown gameplay record");
+  }
+  if (bytes[0] === 6) {
+    const r = reader(bytes);
+    r.byte();
+    while (!r.done()) record(r.take(r.length()));
+  } else record(bytes);
+  if (!records.length) throw Error("Empty delivery");
+  return records;
+}

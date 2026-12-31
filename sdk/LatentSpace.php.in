@@ -1,0 +1,39 @@
+<?php
+final class LatentSpace {
+    private $process;
+    private array $pipes;
+
+    public function __construct(string $target) {
+        $dir = getenv('XDG_DATA_HOME') ?: '';
+        if (!str_starts_with($dir, '/') && getenv('HOME')) $dir = getenv('HOME') . '/.local/share';
+        $link = $dir . '/latent-space/sdk-v1';
+        $found = str_starts_with($dir, '/') && is_link($link) && is_executable($link);
+        $exe = getenv('LATENT_CLIENT') ?: ($found ? $link : 'LatentSpace');
+        $this->process = proc_open([$exe, '--sdk', $target],
+            [['pipe', 'r'], ['pipe', 'w'], STDERR], $pipes);
+        if (!is_resource($this->process)) throw new RuntimeException('SDK startup failed');
+        $this->pipes = $pipes;
+    }
+
+    public function close(): void {
+        if (!is_resource($this->process)) return;
+        foreach ($this->pipes as $pipe) fclose($pipe);
+        proc_close($this->process);
+    }
+
+    public function __destruct() { $this->close(); }
+
+    public function call(string $method, ...$args) {
+        $line = json_encode(compact('method', 'args'), JSON_THROW_ON_ERROR) . "\n";
+        while ($line !== '') {
+            $n = fwrite($this->pipes[0], $line);
+            if (!$n) throw new RuntimeException('SDK write failed');
+            $line = substr($line, $n);
+        }
+        fflush($this->pipes[0]);
+        $reply = fgets($this->pipes[1]);
+        if ($reply === false) throw new RuntimeException('SDK session closed');
+        $data = json_decode($reply, true, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
+        if (isset($data['error'])) throw new RuntimeException($data['error']);
+        return $data['result'];
+    }

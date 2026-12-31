@@ -1,0 +1,245 @@
+import { unpack } from "./block.mjs";
+import { decode } from "./wire.mjs";
+
+// Share only the immutable chart across sessions. Intel belongs to one client.
+let recent;
+export function atlas({ book, depot, slots, supplies, industry, station, connected = () => true }) {
+  let chart = recent,
+    epoch = 0;
+  const seen = new Map(),
+    discoveries = new Map(),
+    views = new Map();
+  function install(raw) {
+    const bytes = new Uint8Array(raw);
+    if (
+      recent?.bytes.length === bytes.length &&
+      recent.bytes.every((b, i) => b === bytes[i])
+    ) {
+      chart = recent;
+      return;
+    }
+    const { chart: data, version } = decode(unpack(raw));
+    if (!data) {
+      chart = recent = undefined;
+      return;
+    }
+    Object.freeze(data.homeDepot); Object.freeze(data.openingDepot);
+    if (data.openingSupplies) Object.freeze(data.openingSupplies);
+    const names = new Map(data.rows.map(([name], i) => [name, i]));
+    for (const seed of Object.values(data.quotes)) {
+        seed.orders.forEach(Object.freeze);
+        Object.freeze(seed.orders);
+        Object.freeze(seed.history);
+        Object.freeze(seed);
+      }
+    for (const row of data.rows) Object.freeze(row[3]);
+    recent = chart = { ...data, names, version, bytes: bytes.slice() };
+    views.clear();
+    seen.clear();
+    discoveries.clear();
+  }
+  function observe(key, value) {
+    if (key.startsWith("discovery/")) {
+      discoveries.set(Number(key.slice(10)), value);
+    } else if (key.startsWith("intel/")) {
+      const id = Number(key.slice(6));
+      if (value.lost) {
+        if (seen.has(id)) seen.get(id).present = false;
+      } else {
+        if (value.discovery) discoveries.set(id, value.discovery);
+        seen.set(id, { ...value, present: true, received: performance.now() });
+      }
+    }
+  }
+  function intel(id) {
+    const v = seen.get(id);
+    if (!v) return;
+    return {
+      ...v,
+      lastObserved: v.at,
+      age: Math.floor(performance.now() - v.received),
+      live: v.present && connected(),
+    };
+  }
+  function get(which) {
+    if (!chart) return;
+    const id = typeof which === "string" ? chart.names.get(which) : which;
+    if (!Number.isInteger(id) || !chart.rows[id]) return;
+    if (views.has(id)) return views.get(id);
+    const [name, x, y, lanes, specialty, layout, star, capacity, z, deposit] =
+      chart.rows[id];
+    const key = (place) => place.Orbit ?? place;
+    function poi(place, kind, label, services) {
+      const [parent, x, y] = chart.positions[layout][key(place)];
+      return {
+        id: id + "/" + key(place), name: label, kind, place,
+        fly: { Fly: place }, position: { x, y },
+        parentId: parent == null ? undefined : id + "/" + key(parent),
+        dockable: !!services, services: services ?? [],
+      };
+    }
+    const bodies = chart.layouts[layout].map(([kind, label], i) =>
+      poi({ Orbit: i }, kind, layout === 0 ? label : name + " " + label));
+    const types = [...new Set(Object.values(chart.fees).map(([f]) => f))];
+    const core = id < chart.core;
+    const hasBelt = id === 0 || !!deposit;
+    const place = "Port";
+    const port = {
+      ...poi(place, "station", name + " " + chart.stationName,
+        ["market", "industry", "storage", "recruitment"]),
+      facilities: types.filter(t => t !== "shipyard").concat(
+        chart.home.filter(([,site]) => site === ["NewSol","Proxima"][id]).map(([k]) => k)),
+      get market() {
+        const key = id === 0 ? "home" : specialty + (hasBelt ? "" : "/import");
+        return book(id, place) ?? (core ? chart.quotes[key] : undefined);
+      },
+      get supplies() {
+        return supplies?.(id, place) ?? (core ? (id ? chart.openingSupplies : chart.homeSupplies) : {});
+      },
+      get district() { return industry?.(id, place)?.district; },
+      get rentals() { return industry?.(id, place)?.rentals ?? {}; },
+      get production() {
+        return slots(id, place) ?? {};
+      },
+      get manager() {
+        return id < 2 ? station(["NewSol","Proxima"][id]) : undefined;
+      },
+    };
+    const gate = poi(place, "gate", name + " Jump Point");
+    const fuel = () => depot?.(id) ?? (core ? (id ? chart.openingDepot : chart.homeDepot) : undefined);
+    const pump = {
+      ...poi("FuelDepot", "fuel_depot", name + " Fuel Depot", ["refueling", "fuel storage"]),
+      get stock() { return fuel()?.stock; },
+      get capacity() { return fuel()?.capacity; },
+      get price() { return fuel()?.price; },
+      get playerOwned() { return fuel()?.playerOwned ?? fuel()?.owner != null; },
+      get bid() { return this.playerOwned || this.stock === this.capacity ? null : this.price; },
+    };
+    const sites = core ? [
+      { ...poi("Shipyard", "shipyard", name + " Shipyard", ["construction", "repairs"]),
+        facilities: ["shipyard"], get production() { return port.production.shipyard ?? []; } },
+    ] : [];
+    if (core && hasBelt) sites.push(poi("Outpost", "outpost", name + " Outpost", ["storage"]));
+    const established = () => core || !!book(id, place);
+    const belt = {
+      ...poi("Field", "belt", name + " " + chart.belt),
+      capacity,
+      specialty,
+      densityPercent: deposit?.[0],
+      recoveryMsPerUnit: deposit?.[1],
+      get deposits() {
+        const extra = discoveries.get(id)?.deposits ?? [];
+        return extra.map((v, i) => ({
+          ...v, index: i + 1, remaining: intel(id)?.reserves?.[i],
+          select: { Frontier: { SelectDeposit: i + 1 } },
+        }));
+      },
+      get resources() {
+        return intel(id);
+      },
+    };
+    const view = {
+      id,
+      name,
+      x,
+      y,
+      z,
+      star,
+      specialty,
+      core: id < chart.core,
+      security: id < chart.core ? "policed" : "wild",
+      sovereignty: id < chart.core ? "NPC" : null,
+      jumpLanes: lanes,
+      lanes,
+      get stations() { return established() ? [port] : []; },
+      get fuelDepot() { return fuel() ? pump : undefined; },
+      get structures() { return [...this.stations, ...(fuel() ? [pump] : []), ...sites]; },
+      asteroidBelts: hasBelt ? [belt] : [],
+      planets: bodies.filter((b) => b.kind === "planet"),
+      moons: bodies.filter((b) => b.kind === "moon"),
+      get pois() { return [established() ? port : gate, ...(fuel() ? [pump] : []), ...sites, ...this.asteroidBelts, ...bodies]; },
+      hasFacility: (type) => view.structures.some((p) => p.facilities?.includes(type)),
+      travel(from, to, ship) {
+        const a = this.pois.find(p => p.id === from.id)?.position;
+        const b = this.pois.find(p => p.id === to.id)?.position;
+        if (!a || !b || from.id === to.id) throw RangeError("Invalid local flight");
+        const near = (a.x-b.x)**2 + (a.y-b.y)**2 <= 160**2;
+        return { flight_ms: Math.ceil(ship.flight_ms / (near ? 4 : 1)),
+          fuel_cost: Math.ceil(ship.fuel_cost / (near ? 2 : 1)) };
+      },
+      industry: {
+        slotsPerFacility: chart.slots,
+        fee: (recipe) => chart.fees[recipe]?.[1],
+        // Indicative index only. Actual installation fees stay recipe-based.
+        get manufacturingCost() {
+          return 0.01 + 0.14 * this.utilization ** 2;
+        },
+        get utilization() {
+          const t = epoch;
+          let busy = 0;
+          for (const p of view.stations)
+            for (const times of Object.values(p.production))
+              busy += times.filter((at) => at > t).length;
+          return busy / (view.stations.length * types.length * chart.slots || 1);
+        },
+      },
+      get intelligence() {
+        return intel(id);
+      },
+      get discovery() {
+        return discoveries.get(id);
+      },
+    };
+    views.set(id, view);
+    return view;
+  }
+  const galaxy = {
+    get version() {
+      return chart?.version;
+    },
+    systems: {
+      get,
+      get size() {
+        return chart?.rows.length ?? 0;
+      },
+      *[Symbol.iterator]() {
+        for (let i = 0; i < this.size; i++) yield get(i);
+      },
+      withinJumps(origin, radius) {
+        const start = get(origin);
+        if (!start || !Number.isInteger(radius) || radius < 0)
+          throw RangeError("Invalid origin or radius");
+        const result = [start],
+          visited = new Set([start.id]);
+        let i = 0;
+        for (let depth = 0; depth < radius && i < result.length; depth++) {
+          const end = result.length;
+          for (; i < end; i++)
+            for (const id of result[i].jumpLanes) {
+              if (!visited.has(id)) {
+                visited.add(id);
+                result.push(get(id));
+              }
+            }
+        }
+        return result;
+      },
+    },
+  };
+  return {
+    galaxy,
+    install,
+    observe,
+    clear() {
+      seen.clear();
+      discoveries.clear();
+      epoch = 0;
+    },
+    clock(t) {
+      epoch = Math.max(epoch, t ?? 0);
+    },
+    leaveExcept(ids) {
+      for (const [s, v] of seen) if (!ids.has(s)) v.present = false;
+    },
+  };
+}

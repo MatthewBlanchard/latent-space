@@ -1,0 +1,663 @@
+use agentic_space::store::{Batch, COMMIT_LIMIT, EncodedSubmission, Store, Submission};
+use agentic_space::wire;
+use anyhow::{Result, ensure};
+use axum::{
+    Router,
+    extract::{
+        State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{HeaderMap, StatusCode, Uri},
+    response::Response,
+    routing::get,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+pub(crate) mod bridge;
+#[cfg(steam_release)]
+mod bridge_steam;
+mod fleet;
+#[cfg(feature = "steam-server")]
+mod steam;
+pub(crate) mod viewer;
+
+type PendingEdit = (agentic_space::store::Edit, oneshot::Sender<Value>);
+type Pending = (Vec<Batch>, oneshot::Sender<Vec<EncodedSubmission>>);
+
+struct Server {
+    store: Mutex<Store>,
+    start: Instant,
+    clock_rate: u64,
+    offset: u64,
+    changed: watch::Sender<i64>,
+    wake: Notify,
+    incoming: mpsc::Sender<Pending>,
+    edits: mpsc::Sender<PendingEdit>,
+}
+type App = Arc<Server>;
+impl Server {
+    fn now(&self) -> u64 {
+        self.offset + (self.start.elapsed().as_micros() * u128::from(self.clock_rate) / 1000) as u64
+    }
+    fn access<T>(&self, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
+        tokio::task::block_in_place(|| {
+            let mut s = self.store.lock().expect("store lock");
+            let before = s.cursor();
+            let result = f(&mut s);
+            if before != s.cursor() {
+                self.changed.send_replace(s.cursor());
+                self.wake.notify_one();
+            }
+            result
+        })
+    }
+    // Drain ready work from different sessions without delaying a lone submission.
+    async fn admissions(&self, mut rx: mpsc::Receiver<Pending>) -> Result<()> {
+        let mut batches = Vec::with_capacity(COMMIT_LIMIT);
+        let mut replies = Vec::new();
+        let mut carry = None;
+        while let Some((first, reply)) = match carry.take() {
+            Some(p) => Some(p),
+            None => rx.recv().await,
+        } {
+            replies.push((first.len(), reply));
+            batches.extend(first);
+            while let Ok((more, reply)) = rx.try_recv() {
+                // Keep a single queue_many request atomic even at the group boundary.
+                if batches.len() + more.len() > COMMIT_LIMIT {
+                    carry = Some((more, reply));
+                    break;
+                }
+                replies.push((more.len(), reply));
+                batches.extend(more);
+            }
+            match self.access(|s| s.submit_encoded(self.now(), &batches)) {
+                Ok(results) => {
+                    let mut results = results.into_iter();
+                    for (count, reply) in replies.drain(..) {
+                        let _ = reply.send(results.by_ref().take(count).collect());
+                    }
+                }
+                Err(e) => {
+                    replies.clear();
+                    eprintln!("queue transaction failed: {e:#}");
+                }
+            }
+            batches.clear();
+        }
+        Ok(())
+    }
+    async fn edit(&self, edit: agentic_space::store::Edit) -> Result<Value> {
+        let (tx, rx) = oneshot::channel();
+        self.edits
+            .send((edit, tx))
+            .await
+            .map_err(|_| anyhow::anyhow!("edit writer stopped"))?;
+        Ok(rx.await?)
+    }
+    async fn write_edits(&self, mut rx: mpsc::Receiver<PendingEdit>) -> Result<()> {
+        let mut ready = Vec::with_capacity(128);
+        while rx.recv_many(&mut ready, 128).await != 0 {
+            let (edits, waiters): (Vec<_>, Vec<_>) = ready.drain(..).unzip();
+            match self.access(|s| s.edit_group(self.now(), &edits)) {
+                Ok(results) => {
+                    for (tx, result) in waiters.into_iter().zip(results) {
+                        let _ = tx.send(result);
+                    }
+                }
+                Err(e) => eprintln!("queue edit transaction failed: {e:#}"),
+            }
+        }
+        Ok(())
+    }
+    async fn admit(&self, b: Vec<Batch>) -> Result<Vec<EncodedSubmission>> {
+        let (tx, rx) = oneshot::channel();
+        self.incoming
+            .send((b, tx))
+            .await
+            .map_err(|_| anyhow::anyhow!("admissions stopped"))?;
+        Ok(rx.await?)
+    }
+    async fn drive(&self) -> Result<()> {
+        loop {
+            let due = self.access(|s| {
+                s.advance(self.now())?;
+                Ok(s.due())
+            })?;
+            if let Some(at) = due {
+                tokio::select! {
+                _=self.wake.notified()=>{},
+                _=tokio::time::sleep(Duration::from_millis(at.saturating_sub(self.now()).div_ceil(self.clock_rate)))=>{}
+                }
+            } else {
+                self.wake.notified().await;
+            }
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Command {
+    State {},
+    InspectQueue { pilot: usize },
+    EditQueue { edit: agentic_space::store::Edit },
+    Catalog {},
+    Star { system: u32 },
+    Queue { batch: Batch },
+    QueueMany { batches: Vec<Batch> },
+    Subscribe { after: Option<i64> },
+    Unsubscribe {},
+}
+
+fn error(id: Value, code: &str, message: &str) -> Vec<u8> {
+    wire::encode(&json!({"type":"error","id":id,"code":code,"message":message}))
+}
+
+// Place already encoded durable values directly into a transport envelope.
+fn envelope(kind: &str, id: Option<&Value>) -> Vec<u8> {
+    let mut out = vec![wire::PACKET];
+    wire::object(&mut out, 2 + usize::from(id.is_some()));
+    wire::key(&mut out, "type");
+    wire::write(&mut out, &Value::from(kind));
+    if let Some(id) = id {
+        wire::key(&mut out, "id");
+        wire::write(&mut out, id);
+    }
+    wire::key(&mut out, "data");
+    out
+}
+fn submissions(mut out: Vec<u8>, results: Vec<EncodedSubmission>) -> Vec<u8> {
+    out.push(8);
+    wire::number(&mut out, results.len() as u64);
+    for result in results {
+        match result {
+            Submission::Accepted(packet) => {
+                wire::object(&mut out, 1);
+                wire::key(&mut out, "accepted");
+                out.extend_from_slice(&packet[1..]);
+            }
+            Submission::Conflict => wire::write(&mut out, &json!("conflict")),
+            Submission::Invalid(reason) => wire::write(&mut out, &json!({"invalid":reason})),
+        }
+    }
+    out
+}
+
+async fn handle<const WATCH: bool>(
+    app: &Server,
+    bytes: &[u8],
+    cursor: &mut Option<i64>,
+) -> Vec<u8> {
+    let Ok(mut frame) = wire::decode(bytes) else {
+        return error(
+            Value::Null,
+            "invalid_packet",
+            "expected a binary gameplay packet",
+        );
+    };
+    if let Some(key) = frame["chart"].as_str()
+        && frame.as_object().is_some_and(|o| o.len() == 1)
+    {
+        return match app.access(|s| Ok(s.chart(key))) {
+            Ok(Some(asset)) => asset,
+            Ok(None) => wire::encode(&json!({"cached":true})),
+            Err(_) => error(Value::Null, "storage_error", "chart unavailable"),
+        };
+    }
+    let id = frame
+        .as_object_mut()
+        .and_then(|o| o.remove("id"))
+        .unwrap_or(Value::Null);
+    if !id
+        .as_str()
+        .is_some_and(|v| !v.trim().is_empty() && v.len() <= 128)
+    {
+        return error(
+            Value::Null,
+            "invalid_id",
+            "id must be a nonblank string of at most 128 bytes",
+        );
+    }
+
+    let cmd = match serde_json::from_value::<Command>(frame) {
+        Ok(c) => c,
+        Err(e) => return error(id, "invalid_command", &e.to_string()),
+    };
+    if WATCH
+        && matches!(
+            cmd,
+            Command::Queue { .. } | Command::QueueMany { .. } | Command::EditQueue { .. }
+        )
+    {
+        return error(id, "read_only", "viewer cannot change queues");
+    }
+    let data = match cmd {
+        Command::InspectQueue { pilot } => app.access(|s| Ok(s.inspect_queue(pilot))),
+        Command::EditQueue { edit } => app.edit(edit).await,
+        Command::State {} => app.access(|s| Ok(s.state())),
+        Command::Star { system } => app.access(|s| Ok(s.star(system))),
+        Command::Catalog {} => app.access(|s| Ok(s.catalog())),
+        Command::QueueMany { batches } => {
+            if !(1..=128).contains(&batches.len()) {
+                return error(id, "invalid_batch", "send 1–128 batches");
+            }
+            match app.admit(batches).await {
+                Ok(replies) => return submissions(envelope("reply", Some(&id)), replies),
+                Err(e) => Err(e),
+            }
+        }
+        Command::Queue { batch } => match app.admit(vec![batch]).await.map(|mut r| r.remove(0)) {
+            Ok(Submission::Accepted(v)) => {
+                let mut out = envelope("reply", Some(&id));
+                out.extend_from_slice(&v[1..]);
+                return out;
+            }
+            Ok(Submission::Invalid(msg)) => return error(id, "invalid_batch", msg),
+            Ok(Submission::Conflict) => {
+                return error(
+                    id,
+                    "request_conflict",
+                    "request_id already used for different actions",
+                );
+            }
+            Err(e) => Err(e),
+        },
+        Command::Subscribe { after } => app.access(|s| {
+            let start = after.unwrap_or(s.cursor());
+            if !s.can_resume(start) {
+                return Ok(Value::Null);
+            }
+            *cursor = Some(start);
+            Ok(if after.is_some() {
+                json!({"cursor":start})
+            } else {
+                s.state()
+            })
+        }),
+        Command::Unsubscribe {} => {
+            *cursor = None;
+            Ok(json!({}))
+        }
+    };
+    match data {
+        Ok(Value::Null) => error(
+            id,
+            "invalid_cursor",
+            "subscribe without after for a fresh snapshot",
+        ),
+        Ok(data) => {
+            let mut out = envelope("reply", Some(&id));
+            wire::write(&mut out, &data);
+            out
+        }
+        Err(e) => {
+            eprintln!("command: {e:#}");
+            error(id, "storage_error", "retry with the same request_id")
+        }
+    }
+}
+
+// Each socket fetches one bounded page at a time. Sending never holds the store lock.
+async fn next_event(rx: &mut watch::Receiver<i64>, cursor: Option<i64>) -> Option<i64> {
+    let Some(after) = cursor else {
+        return std::future::pending().await;
+    };
+    while *rx.borrow_and_update() <= after {
+        rx.changed().await.ok()?;
+    }
+    Some(after + 1)
+}
+
+async fn session<const WATCH: bool>(mut socket: WebSocket, app: App) -> Result<()> {
+    let mut page = std::collections::VecDeque::new();
+    let mut rx = app.changed.subscribe();
+    let mut cursor = None;
+    loop {
+        let frame = tokio::select! {
+            message = socket.recv() => match message.transpose()? {
+                Some(Message::Binary(bytes)) => {
+                    let previous=cursor;
+                    let reply=handle::<WATCH>(&app,&bytes,&mut cursor).await;
+                    if cursor!=previous{page.clear();}
+                    reply
+                },
+                Some(Message::Text(_)) => error(Value::Null, "binary_required", "use binary gameplay v1"),
+                Some(Message::Close(_)) | None => break,
+                _ => continue,
+            },
+            next = next_event(&mut rx, cursor) => {
+                let Some(seq) = next else { break };
+                if page.is_empty(){page=app.access(|s|s.replay_page(seq))?;}
+                let packet = page.pop_front()
+                    .ok_or_else(|| anyhow::anyhow!("missing event {seq}"))?;
+                cursor = Some(seq);
+                let mut out=envelope("event",None); out.extend_from_slice(&packet[1..]); out
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(15), socket.send(Message::Binary(frame)))
+            .await??;
+    }
+    Ok(())
+}
+
+async fn upgrade<const WATCH: bool>(
+    State(app): State<App>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    // The prototype has no accounts. Block connections from unrelated websites.
+    if let Some(origin) = headers.get("origin") {
+        let uri = origin.to_str().ok().and_then(|s| s.parse::<Uri>().ok());
+        if !matches!(
+            uri.as_ref().and_then(Uri::host),
+            Some("localhost" | "127.0.0.1" | "[::1]")
+        ) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(ws
+        .max_message_size(65536)
+        .max_frame_size(65536)
+        .on_upgrade(move |socket| async move {
+            if let Err(e) = session::<WATCH>(socket, app).await {
+                eprintln!("websocket: {e:#}");
+            }
+        }))
+}
+pub fn run(
+    local_save: Option<String>,
+    ready: Option<std::sync::mpsc::Sender<String>>,
+) -> Result<()> {
+    serve(local_save, ready, None)
+}
+
+// The starter owns stdin. Losing that pipe also ends practice if the
+// controller launcher is killed. Drop the runtime before removing SQLite.
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+pub fn practice() -> Result<()> {
+    let dir = tempfile::Builder::new()
+        .prefix("latent-practice-")
+        .tempdir()?;
+    let path = dir
+        .path()
+        .join("practice.sqlite")
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Invalid temporary path"))?;
+    let (stop, closed) = oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        let _ = stop.send(());
+    });
+    serve(Some(path), None, Some(closed))?;
+    Ok(dir.close()?)
+}
+
+#[tokio::main]
+async fn serve(
+    local_save: Option<String>,
+    ready: Option<std::sync::mpsc::Sender<String>>,
+    shutdown: Option<oneshot::Receiver<()>>,
+) -> Result<()> {
+    let practice = shutdown.is_some();
+    let desktop = local_save.is_some();
+    let path = local_save
+        .unwrap_or_else(|| std::env::var("AGENTIC_DB").unwrap_or_else(|_| "agentic.sqlite".into()));
+    let publisher = std::env::var_os("LATENT_STEAM_PUBLISHER_KEY").is_some();
+    if publisher {
+        ensure!(
+            !desktop
+                && std::env::var_os("AGENTIC_DB").is_some()
+                && std::path::Path::new(&path).is_file(),
+            "Steam service requires an existing Steam save"
+        );
+    }
+    let lock = File::options()
+        .create(true)
+        .append(true)
+        .open(format!("{path}.lock"))?;
+    lock.try_lock()?;
+    // Accelerate economic experiments without changing pinned gameplay timers.
+    // Real-time latency and capacity runs always use rate 1.
+    let clock_rate = match std::env::var_os("AGENTIC_BENCH_RATE") {
+        None => 1,
+        #[cfg(feature = "fleet-bench")]
+        Some(value) => {
+            let rate = value.to_string_lossy().parse::<u64>()?;
+            ensure!((1..=1000).contains(&rate), "invalid benchmark clock rate");
+            rate
+        }
+        #[cfg(not(feature = "fleet-bench"))]
+        Some(_) => anyhow::bail!("AGENTIC_BENCH_RATE requires fleet-bench"),
+    };
+    let db = Store::open_world(&path, desktop)?;
+    ensure!(
+        !publisher || db.steam_app_id()?.is_some(),
+        "Steam service requires a Steam save"
+    );
+    if desktop {
+        ensure!(
+            db.account_keys()?.is_none() && std::env::var_os("AGENTIC_FIXTURE").is_none(),
+            "Use a local viewer save"
+        );
+    }
+    let hub = if let Some(appid) = db.steam_app_id()? {
+        ensure!(!desktop && std::env::var_os("AGENTIC_FIXTURE").is_none());
+        #[cfg(not(feature = "steam-server"))]
+        anyhow::bail!("Steam world {appid} requires the steam-server feature");
+        #[cfg(feature = "steam-server")]
+        {
+            Some(fleet::Hub::steam(steam::Verifier::production(appid)?)?)
+        }
+    } else {
+        match (db.account_keys()?, std::env::var_os("AGENTIC_FIXTURE")) {
+            (Some(keys), None) => Some(fleet::Hub::new(keys)?),
+            (None, None) => None,
+            #[cfg(feature = "fleet-bench")]
+            (None, Some(keys)) => Some(fleet::Hub::fixture(
+                keys.to_str()
+                    .ok_or_else(|| anyhow::anyhow!("invalid fixture"))?,
+            )?),
+            _ => anyhow::bail!("fixture requires fleet-bench and a sandbox save"),
+        }
+    };
+    let (incoming, rx) = mpsc::channel(1024);
+    let (edits, edit_rx) = mpsc::channel(1024);
+    let app = Arc::new(Server {
+        incoming,
+        edits,
+        offset: db.now(),
+        clock_rate,
+        start: Instant::now(),
+        changed: watch::channel(db.cursor()).0,
+        store: Mutex::new(db),
+        wake: Notify::new(),
+    });
+    let router = Router::new()
+        .merge(viewer::routes())
+        .route("/ws", get(upgrade::<false>))
+        .route("/health", get(|| async { "ok" }))
+        .with_state(app.clone());
+    let router = match &hub {
+        Some(h) => {
+            let feed = h.clone();
+            app.access(|s| {
+                feed.restore_travel(s)?;
+                s.restore_fleet(|org, key, value| feed.restore(org, key, value))?;
+                let markets = feed.clone();
+                s.on_exchanges(move |updates| markets.exchange(updates));
+                let station_feed = feed.clone();
+                s.on_stations(move |state| station_feed.stations(state));
+                s.on_results(move |events| feed.results(events));
+                Ok(())
+            })?;
+            fleet::router(app.clone(), h.clone()).route("/health", get(|| async { "ok" }))
+        }
+        None => router,
+    };
+    let port = if practice {
+        0
+    } else {
+        std::env::var("AGENTIC_PORT")
+            .unwrap_or_else(|_| "4317".into())
+            .parse::<u16>()?
+    };
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    ensure!(listener.local_addr()?.ip().is_loopback());
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    let _marker = if desktop && !practice {
+        crate::sdk_install::advertise(Some(listener.local_addr()?.port()))
+    } else {
+        None
+    };
+    if let Some(tx) = ready {
+        tx.send(format!("http://{}/", listener.local_addr()?))?;
+    }
+    if practice {
+        use std::io::Write;
+        let mut output = std::io::stdout().lock();
+        writeln!(output, "ws://{}/ws", listener.local_addr()?)?;
+        output.flush()?;
+    } else {
+        eprintln!("Latent Space ws://{}/ws ({path})", listener.local_addr()?);
+    }
+    tokio::select! {
+    _=async {
+        match shutdown {
+            Some(closed) => { let _ = closed.await; },
+            None => std::future::pending().await,
+        }
+    }=>Ok(()),
+    result=app.drive()=>result,
+    result=app.admissions(rx)=>result,
+    result=app.write_edits(edit_rx)=>result,
+    result=axum::serve(listener,router).tcp_nodelay(true)=>Ok(result?),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn errors_preserve_the_subscription_and_do_not_enqueue() {
+        let (incoming, rx) = mpsc::channel(1024);
+        let app = Arc::new(Server {
+            incoming,
+            edits: mpsc::channel(1).0,
+            store: Mutex::new(Store::open(":memory:").unwrap()),
+            start: Instant::now(),
+            clock_rate: 1,
+            offset: 0,
+            changed: watch::channel(0).0,
+            wake: Notify::new(),
+        });
+        let writer = app.clone();
+        let worker = tokio::spawn(async move { writer.admissions(rx).await });
+        let mut cursor = None;
+        macro_rules! send {
+            ($s:expr) => {
+                wire::decode(
+                    &handle::<false>(
+                        &app,
+                        &serde_json::from_str::<Value>($s)
+                            .map(|v| wire::encode(&v))
+                            .unwrap_or_default(),
+                        &mut cursor,
+                    )
+                    .await,
+                )
+                .unwrap()
+            };
+        }
+        assert_eq!(send!(r#"{"id":"1","op":"subscribe"}"#)["data"]["cursor"], 0);
+        for (text, code) in [
+            ("{", "invalid_packet"),
+            ("[]", "invalid_id"),
+            (r#"{"op":"state","id":""}"#, "invalid_id"),
+            (
+                r#"{"op":"subscribe","id":"x","after":-1}"#,
+                "invalid_cursor",
+            ),
+            (
+                r#"{"op":"queue","id":"x","batch":{"pilot":0,"request_id":"a","actions":["Undock","Invalid"]}}"#,
+                "invalid_command",
+            ),
+            (
+                r#"{"op":"queue","id":"x","batch":{"pilot":4,"request_id":"a","actions":["Undock"]}}"#,
+                "invalid_batch",
+            ),
+        ] {
+            let err = send!(text);
+            assert_eq!(err["code"], code);
+            if text.contains("\"x\"") {
+                assert_eq!(err["id"], "x");
+            }
+        }
+        assert_eq!(send!(r#"{"id":"2","op":"state"}"#)["data"]["cursor"], 0);
+        assert_eq!(cursor, Some(0));
+        worker.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mixed_requests_keep_reply_order_across_commit_boundaries() -> Result<()> {
+        let (incoming, rx) = mpsc::channel(COMMIT_LIMIT / 100 + 3);
+        let app = Arc::new(Server {
+            incoming,
+            edits: mpsc::channel(1).0,
+            store: Mutex::new(Store::open(":memory:")?),
+            start: Instant::now(),
+            clock_rate: 1,
+            offset: 0,
+            changed: watch::channel(0).0,
+            wake: Notify::new(),
+        });
+        let mut waiters = vec![];
+        let mut index = 0;
+        for size in [100, 1]
+            .into_iter()
+            .chain(std::iter::repeat_n(100, COMMIT_LIMIT / 100))
+        {
+            let batches = (index..index + size)
+                .map(|n| Batch {
+                    pilot: n % 2,
+                    request_id: n.to_string(),
+                    actions: vec![agentic_space::Action::Undock],
+                })
+                .collect();
+            let (tx, rx) = oneshot::channel();
+            app.incoming.try_send((batches, tx)).unwrap();
+            waiters.push((index, size, rx));
+            index += size;
+        }
+        let writer = app.clone();
+        let worker = tokio::spawn(async move { writer.admissions(rx).await });
+        for (start, size, rx) in waiters {
+            let replies = tokio::time::timeout(Duration::from_secs(5), rx).await??;
+            assert_eq!(replies.len(), size);
+            for (i, reply) in replies.iter().enumerate() {
+                let Submission::Accepted(event) = reply else {
+                    panic!("unexpected rejection")
+                };
+                let event: Value = wire::decode(event)?;
+                assert_eq!(event["request_id"], (start + i).to_string());
+                assert_eq!(event["cursor"], start + i + 1);
+            }
+        }
+        worker.abort();
+        let page = app.access(|s| s.replay_page(500))?;
+        assert_eq!(page.len(), 32);
+        for (i, text) in page.iter().enumerate() {
+            assert_eq!(wire::decode(text)?["cursor"], 500 + i);
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,49 @@
+[package]
+name = "agentic-space"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[dependencies]
+schemars = "1.2"
+zip = { version = "8.6", default-features = false }
+anyhow = "1"
+rand = "0.8"
+sha2 = "0.10"
+tempfile = "3"
+rusqlite = { version = "0.39", features = ["bundled"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "safe-encode"] }
+
+tokio-tungstenite = { version = "0.24", optional = true }
+rquickjs = { version = "0.15", optional = true, features = ["loader", "array-buffer"] }
+
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
+
+[dev-dependencies]
+libc = "0.2"
+tungstenite = "0.24"
+
+[features]
+steam-server = ["dep:reqwest"]
+steam-client = ["desktop", "dep:rustls", "tokio-tungstenite/rustls-tls-webpki-roots"]
+desktop = ["dep:rquickjs", "dep:tokio-tungstenite", "dep:cc", "dep:pkg-config"]
+fleet-bench = []
+scheduler-bench = []
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[[example]]
+name = "deadlines"
+required-features = ["scheduler-bench"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+pkg-config = { version = "0.3", optional = true }

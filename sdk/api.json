@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "shared_only": ["book", "account", "order", "contract", "org_storage", "personal_storage", "depot_owner"],
+  "methods": {
+    "sync_status": [],
+    "wait_change": ["cursor:string", "timeout_ms:number"],
+    "book": ["station:string"],
+    "account": ["system:number", "place:string", "pilot:number"],
+    "order": ["id:string"],
+    "contract": ["id:string"],
+    "org_storage": ["station:string"],
+    "personal_storage": ["station:string", "pilot:number"],
+    "depot_owner": ["system:number"],
+    "pilot_ids": [],
+    "can_control": ["pilot:number"],
+    "pilot": ["pilot:number"],
+    "inspect_queue": ["pilot:number"],
+    "prepare_batch": ["pilot:number", "actions:array"],
+    "prepare_edit": ["pilot:number", "revision:number", "change:change"],
+    "edit_queue": ["edit:object"],
+    "queue_many": ["batches:array"],
+    "wait_idle": ["pilot:number", "revision:number", "timeout_ms:number"],
+    "station": ["name:string"],
+    "exchange": ["system:number", "place:string"],
+    "facility": ["name:string"],
+    "travel": ["ship:string"],
+    "refuel_quote": ["pilot:number"],
+    "mining_trip": []
+  }
+}

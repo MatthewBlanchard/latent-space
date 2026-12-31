@@ -1,0 +1,326 @@
+// Linux and Node 24, with a release fleet-bench server. Emit one JSON line per wave.
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, readFileSync, statSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fleet } from "../examples/fleet.mjs";
+import { server, sample } from "./world.mjs";
+import { routes, prepare, verify } from "./soak-plans.mjs";
+
+const pilots = Number(process.argv[2] ?? 500),
+  orgs = pilots / 100;
+const waves = Number(process.env.WAVES ?? 2),
+  hours = Number(process.env.HOURS ?? 0);
+const spread = Number(process.env.SPREAD_MS ?? 0),
+  rate = Number(process.env.AGENTIC_BENCH_RATE ?? 1);
+assert.ok([500, 10000].includes(pilots));
+assert.ok([0, 1000].includes(spread));
+assert.ok(Number.isInteger(rate) && rate >= 1 && rate <= 100);
+assert.ok(Number.isInteger(waves) && waves >= 1 && waves <= 1500);
+assert.ok(hours >= 0 && hours <= 24);
+if (hours) assert.ok(rate === 1 && process.env.WAVES === undefined);
+const reserve = hours ? Math.ceil(hours * 60) + 1 : waves;
+const keys = Array.from({ length: 101 }, () => randomBytes(24).toString("hex"));
+const env = {
+  AGENTIC_FIXTURE: JSON.stringify(keys),
+  AGENTIC_BENCH_RATE: String(rate),
+};
+const dir = mkdtempSync("target/soak-"),
+  path = dir + "/world.sqlite";
+let host = server(path, env),
+  clients = [],
+  plans,
+  inbound = 0,
+  outbound = 0,
+  current;
+const spent = new Float64Array(pilots);
+const queued = new Uint16Array(pilots);
+const counters = {};
+const peak = { pilots: 0, actions: 0 };
+const clock = () => performance.now();
+function measure() {
+  const stat = sample(host);
+  return {
+    ...stat,
+    inbound,
+    outbound,
+    rssMiB:
+      Number(
+        readFileSync("/proc/" + host.pid + "/status", "utf8").match(
+          /VmRSS:\s+(\d+)/,
+        )[1],
+      ) / 1024,
+    writes: Number(
+      readFileSync("/proc/" + host.pid + "/io", "utf8").match(
+        /^write_bytes: (\d+)/m,
+      )[1],
+    ),
+    size: ["", "-wal"].reduce(
+      (s, x) => s + (statSync(path + x, { throwIfNoEntry: false })?.size ?? 0),
+      0,
+    ),
+  };
+}
+function connect(url, i) {
+  return fleet(url, keys[i], {
+    open() {
+      const socket = new WebSocket(url);
+      const send = socket.send.bind(socket);
+      socket.send = (data) => {
+        inbound += data.byteLength;
+        send(data);
+      };
+      return socket;
+    },
+    onWire(data) {
+      outbound += data.byteLength;
+    },
+    onFrame(frame) {
+      // Report callback failures through the wave so finally can stop its server.
+      try {
+        observe(i, frame);
+      } catch (error) {
+        current.done.reject(error);
+      }
+    },
+  });
+}
+function observe(i, frame) {
+  if (!frame.key?.startsWith("pilot/")) return;
+  const { state, receipt: r } = frame.value;
+  assert.equal(state.org, i);
+  const id = Number(frame.key.slice(6));
+  const w = current;
+  assert.equal(Math.floor(id / 100), i);
+  w.pending += state.pending - queued[id];
+  queued[id] = state.pending;
+  if (!r) {
+    assert.equal(state.pending, plans[id].actions.length);
+    w.admitted++;
+    peak.actions = Math.max(peak.actions, w.pending);
+    peak.pilots = Math.max(peak.pilots, w.admitted - w.finished);
+    return;
+  }
+  assert.equal(r.pilot, id);
+  if (r.outcome.Ok !== null) assert.fail(JSON.stringify(r));
+  const { actions, role } = plans[id];
+  let name;
+  if (r.weapon) {
+    assert.equal(role, "patrol");
+    assert.ok(r.weapon.damage > 0 && !w.shots.has(id));
+    w.shots.add(id);
+    name = "weapon";
+  } else {
+    const index = w.steps[id];
+    assert.equal(r.action_id, (w.wave - 1) * actions.length + index);
+    assert.deepEqual(r.action, actions[index]);
+    const a = r.action.Frontier ?? r.action;
+    name = typeof a === "string" ? a : Object.keys(a)[0];
+    if (r.refuel) {
+      assert.equal(r.refuel.credits, r.refuel.units);
+      spent[id] += r.refuel.credits;
+    }
+    if (!r.continuing) {
+      w.steps[id]++;
+      if (w.steps[id] === actions.length) {
+        assert.equal(state.pending, 0);
+        if (++w.finished === pilots) w.done.resolve();
+      }
+    }
+  }
+  (w.activity[name] ??= []).push(clock() - r.at_ms / rate);
+}
+async function open() {
+  const url = await host.ready;
+  clients = keys.slice(0, orgs).map((_, i) => connect(url, i));
+  await Promise.all(clients.map((c) => c.ready));
+}
+async function close() {
+  for (const c of clients) c.close();
+  clients = [];
+  await host.stop();
+}
+function percentiles(values) {
+  values.sort((a, b) => a - b);
+  return [0.5, 0.95, 0.99, 1].map(
+    (p) => +values[Math.ceil(values.length * p) - 1].toFixed(2),
+  );
+}
+async function runWave(wave) {
+  const w = (current = {
+    wave,
+    shots: new Set(),
+    activity: {},
+    pending: 0,
+    admitted: 0,
+    steps: new Uint16Array(pilots),
+    finished: 0,
+    done: Promise.withResolvers(),
+  });
+  const before = measure(),
+    receipt = [];
+  let lower = -Infinity,
+    upper = Infinity;
+  const sent = clients.map(async (c, org) => {
+    if (spread)
+      await sleep(
+        Math.max(0, before.t * 1000 + (spread * org) / orgs - clock()),
+      );
+    const batches = Array.from({ length: 100 }, (_, j) => {
+      const pilot = 100 * org + j;
+      return {
+        pilot,
+        actions: plans[pilot].actions,
+        request_id: "wave-" + wave,
+      };
+    });
+    const t = clock();
+    const replies = await c.queueMany(batches);
+    const end = clock();
+    receipt.push(end - t);
+    assert.equal(replies.length, 100);
+    for (const [j, { accepted: r }] of replies.entries()) {
+      assert.equal(r.pilot, batches[j].pilot);
+      assert.equal(r.request_id, batches[j].request_id);
+      lower = Math.max(lower, t - r.at_ms / rate);
+      upper = Math.min(upper, end - r.at_ms / rate);
+    }
+  });
+  let timer;
+  try {
+    await Promise.race([
+      Promise.all([...sent, w.done.promise]),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(Error("incomplete wave " + wave + " at " + w.finished)),
+          180000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+  const end = measure(),
+    wall = end.t - before.t;
+  assert.ok(lower <= upper + 1 / rate);
+  assert.equal(w.pending, 0);
+  assert.equal(w.admitted, pilots);
+  assert.equal(w.shots.size, plans.filter((p) => p.role === "patrol").length);
+  await verify(clients, plans, reserve, wave, spent);
+  const db = new DatabaseSync(path, { readOnly: true });
+  const backlog = db.prepare("SELECT count(*) n FROM queue_batches").get().n;
+  db.close();
+  assert.equal(backlog, 0);
+  const activity = {};
+  for (const [k, v] of Object.entries(w.activity)) {
+    counters[k] = (counters[k] ?? 0) + v.length;
+    activity[k] = {
+      count: v.length,
+      perSecond: +(v.length / wall).toFixed(2),
+      dueToSdkUpperMs: percentiles(v.map((t) => t - lower + 1 / rate)),
+    };
+  }
+  console.log(
+    JSON.stringify({
+      wave,
+      wall,
+      cpu: end.user + end.sys - before.user - before.sys,
+      peakMiB: end.peakMiB,
+      rssMiB: end.rssMiB,
+      peak,
+      written: end.writes - before.writes,
+      growth: end.size - before.size,
+      size: end.size,
+      inbound: end.inbound - before.inbound,
+      outbound: end.outbound - before.outbound,
+      backlog,
+      receiptMs: percentiles(receipt),
+      clockUncertaintyMs: upper - lower + 1 / rate,
+      activity,
+    }),
+  );
+}
+try {
+  const scout = fleet(await host.ready, keys[0]);
+  try {
+    await scout.ready;
+    plans = routes(scout.galaxy, orgs);
+  } finally {
+    scout.close();
+  }
+  await close();
+  prepare(path, plans, reserve);
+  host = server(path, env);
+  await open();
+  const start = measure();
+  console.log(
+    JSON.stringify({
+      pilots,
+      orgs,
+      subscribers: clients.length,
+      spread,
+      rate,
+      reserve,
+      hours,
+      syncBytes: start.outbound,
+      initialBytes: start.size,
+      roles: plans.reduce((counts, { role }) => {
+        counts[role] = (counts[role] ?? 0) + 1;
+        return counts;
+      }, {}),
+    }),
+  );
+  let wave = 0;
+  do {
+    assert.ok(wave < reserve, "opening reserve exhausted");
+    await runWave(++wave);
+  } while (hours ? clock() / 1000 - start.t < hours * 3600 : wave < waves);
+  const end = measure();
+  await close();
+  host = server(path, env);
+  await open();
+  await verify(clients, plans, reserve, wave, spent);
+  const db = new DatabaseSync(path, { readOnly: true });
+  const receipts = db.prepare("SELECT count(*) n FROM receipts").get().n;
+  // Count retained pages outside the timed simulation. Receipt rows are retained
+  // indefinitely for retry safety while the event history has a moving cutoff.
+  const pages = Object.fromEntries(
+    db
+      .prepare("SELECT name,sum(pgsize) bytes FROM dbstat GROUP BY name")
+      .all()
+      .map(({ name, bytes }) => [name, bytes]),
+  );
+  const history = db.prepare("SELECT count(*) n FROM events").get().n;
+  assert.ok(history > 0 && history <= 100000);
+  assert.ok(pages.receipts > 0 && pages.events > 0);
+  db.close();
+  assert.equal(receipts, pilots * wave);
+  const elapsed = end.t - start.t;
+  const perSecond = Object.fromEntries(
+    Object.entries(counters).map(([k, n]) => [k, n / elapsed]),
+  );
+  console.log(
+    JSON.stringify({
+      verifiedAfterRestart: true,
+      history,
+      pages,
+      counters,
+      perSecond,
+      receipts,
+      waves: wave,
+      elapsed: end.t - start.t,
+      cpu: end.user + end.sys - start.user - start.sys,
+      peakMiB: end.peakMiB,
+      rssMiB: end.rssMiB,
+      peak,
+      written: end.writes - start.writes,
+      growth: end.size - start.size,
+      inbound: end.inbound - start.inbound,
+      outbound: end.outbound - start.outbound,
+    }),
+  );
+} finally {
+  await close();
+  rmSync(dir, { recursive: true, force: true });
+}
