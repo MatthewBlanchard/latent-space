@@ -1,3 +1,4 @@
+import { packets } from "./history.mjs";
 // Fault injection for the mixed fleet run. The intercepted reply is available
 // only to the test oracle. The SDK sees a pending request until the server dies.
 import assert from "node:assert/strict";
@@ -64,15 +65,18 @@ export function recovery() {
       try {
         let cursor = 0;
         for (const row of db
-          .prepare("SELECT id,data FROM events ORDER BY id")
+          .prepare("SELECT id,span,data FROM events ORDER BY id")
           .iterate()) {
-          assert.equal(row.id, ++cursor);
-          const event = decode(row.data);
-          if (event.type !== "result") continue;
-          result(owner(event.receipt.pilot), {
-            key: "pilot/" + event.receipt.pilot,
-            value: { state: event.pilot_state, receipt: event.receipt },
-          });
+          for (const packet of packets(row)) {
+            const event = decode(packet);
+            assert.equal(event.cursor, ++cursor);
+            if (event.type !== "result") continue;
+            result(owner(event.receipt.pilot), {
+              key: "pilot/" + event.receipt.pilot,
+              value: { state: event.pilot_state, receipt: event.receipt },
+            });
+          }
+          assert.equal(row.id, cursor);
         }
       } finally {
         db.close();

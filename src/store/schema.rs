@@ -3,6 +3,8 @@ use super::*;
 use anyhow::Context;
 use std::cmp::Reverse;
 
+// Small writes to scattered pilot rows should not dirty a full 4 KiB page.
+pub(super) const PAGE_SIZE: i64 = 2048;
 pub(super) const HISTORY: i64 = 100_000;
 
 pub(super) const UPDATE_PILOT: &str = "UPDATE pilots SET data=?2,due_ms=?3,ordinal=?4 WHERE id=?1";
@@ -16,14 +18,14 @@ pub(super) fn write_pilot(
     id: usize,
     p: &Pilot,
 ) -> Result<()> {
-    write_record(stmt, id, p, &serde_json::to_string(&p.record)?)
+    write_record(stmt, id, p, &wire::encode_typed(&p.record)?)
 }
 
 pub(super) fn write_record(
     stmt: &mut rusqlite::CachedStatement<'_>,
     id: usize,
     p: &Pilot,
-    data: &str,
+    data: &impl rusqlite::ToSql,
 ) -> Result<()> {
     let (at, seq) = p.deadline.unzip();
     let changed = stmt.execute(params![
@@ -158,11 +160,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 40;
+const VERSION: i64 = 43;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 41;
-pub(super) const STEAM: i64 = 42;
+pub(super) const SHARED: i64 = 44;
+pub(super) const STEAM: i64 = 45;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -170,6 +172,7 @@ pub(super) fn initialize(
     bundled: bool,
     steam: Option<(u32, usize)>,
 ) -> Result<()> {
+    db.pragma_update(None, "page_size", PAGE_SIZE)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if accounts.is_empty() && steam.is_none() && matches!(version, VERSION | SHARED | STEAM) {
@@ -227,7 +230,7 @@ pub(super) fn initialize(
         CREATE TABLE pilots(id INTEGER PRIMARY KEY,data TEXT NOT NULL,due_ms INTEGER,ordinal INTEGER, CHECK((due_ms IS NULL)=(ordinal IS NULL)));
         CREATE TABLE materials(item TEXT PRIMARY KEY,field INTEGER NOT NULL,depot INTEGER NOT NULL);
         CREATE TABLE admission_log(id INTEGER PRIMARY KEY CHECK(id=1),base INTEGER NOT NULL,at_ms INTEGER NOT NULL,orders BLOB NOT NULL);
-        CREATE TABLE events(id INTEGER PRIMARY KEY,data BLOB NOT NULL);
+        CREATE TABLE events(id INTEGER PRIMARY KEY,data BLOB NOT NULL,span INTEGER NOT NULL DEFAULT 1 CHECK(span BETWEEN 1 AND 64));
         CREATE TABLE receipt_plans(id INTEGER PRIMARY KEY,actions BLOB NOT NULL);
         CREATE TABLE receipts(pilot INTEGER NOT NULL,request_id TEXT NOT NULL,
             plan_id INTEGER REFERENCES receipt_plans(id),revision INTEGER,first_id INTEGER,cursor INTEGER,at_ms INTEGER,edit BLOB,
@@ -261,7 +264,14 @@ pub(super) fn initialize(
     }
     checkpoint_industry(&tx, &mut w.industry)?;
     for (id, pilot) in w.pilots.iter().enumerate() {
-        write_pilot(&mut tx.prepare_cached(PILOT_SQL)?, id, pilot)?;
+        // Seed records are editable by the SQL world builder. Once active,
+        // pilot state uses compact typed packets, independent of the FIFO.
+        write_record(
+            &mut tx.prepare_cached(PILOT_SQL)?,
+            id,
+            pilot,
+            &serde_json::to_string(&pilot.record)?,
+        )?;
     }
     for (item, stock) in &w.field {
         tx.execute(
@@ -292,14 +302,7 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let (now, sequence) = (u64::try_from(now)?, u64::try_from(sequence)?);
-    let (head, count): (i64, i64) =
-        db.query_row("SELECT coalesce(max(id),0),count(*) FROM events", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
-    ensure!(
-        head == cursor && count == cursor.min(HISTORY),
-        "event history does not match saved cursor"
-    );
+    history::validate(db, cursor)?;
     let catalog: String = db.query_row("SELECT catalog FROM definitions WHERE id=1", [], |r| {
         r.get(0)
     })?;
@@ -355,7 +358,10 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
     while let Some(row) = rows.next()? {
         let id = w.pilots.len();
         ensure!(id as i64 == row.get::<_, i64>(0)?, "missing pilot {id}");
-        let mut p: Pilot = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        let mut p: Pilot = match row.get_ref(1)? {
+            rusqlite::types::ValueRef::Blob(bytes) => serde_json::from_value(wire::decode(bytes)?)?,
+            other => serde_json::from_str(other.as_str()?)?,
+        };
         ensure!(
             p.record
                 .cancelled

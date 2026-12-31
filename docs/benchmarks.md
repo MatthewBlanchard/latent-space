@@ -1594,3 +1594,77 @@ The relay runs in the controller process and is excluded from game-server CPU an
 Both synchronized waves met the 50 ms receipt target and together used 7% less server CPU. The second wave checked existing receipts. Five additional SIGKILL trials measured p95 of 39.89, 31.40, 43.65, 25.98 and 37.68 ms. In each trial the recovery log was still present after the kill and all 10,000 retried orders returned their original receipts without duplicates.
 
 The paced TLS repeat met the target at 42.08 ms but used 0.30 more CPU seconds than the parent. Under concurrent load the paced wave missed at 85.34 ms. The worst burst Fly due-to-SDK p95 also rose to 440 ms. These timings include contention on the shared machine. The receipt improvement does not establish the separate subscriber delivery target. The first two paced waves of the longer run had receipt p95 of 51.76 and 53.21 ms.
+
+### Compact replay storage and paced admission
+
+The release comparison uses the SDK and harness in each checkout. Both runs on the same Linux workstation and filesystem have 100 Orgs, 100 connected subscribers, 100 pilots per Org and the same fixed routes. Build with `cargo build --locked --release --features fleet-bench`. The parent is bb1bedd. The paced run uses the Linux TLS meter above. The synchronized run uses local WebSockets.
+
+```sh
+WAVES=3 SPREAD_MS=1000 bash tests/soak-tls.sh 10000 >target/paced.jsonl
+WAVES=2 node tests/soak.mjs 10000 >target/bursts.jsonl
+node tests/soak-report.mjs target/paced.jsonl
+node tests/soak-report.mjs target/bursts.jsonl
+WAVES=1 node tests/soak.mjs 10000 --crash
+```
+
+A sample of WAL page numbers mapped through SQLite dbstat attributed about 228 MB of 399 MB of writes to events and 128 MB to pilots over 80 seconds on the parent. The estimate can miss frames at WAL reuse and page ownership can change. The totals below instead use the game process's Linux write_bytes counter, including its checkpoint thread. These measure cumulative writes, not retained capacity or SSD wear.
+
+Adjacent completion packets now share bounded LZ4 blocks inside their original transactions. The last event ID indexes each block. Replay still exposes exactly the last 100,000 events, including starts inside a block. The oldest block can retain up to 63 inaccessible earlier events until the next prune. Initial world records are editable JSON and subsequent pilot records use the typed binary codec. A hot record cache still requires full record equality. Replay readers receive the original bytes.
+
+SQLite uses 2 KiB pages and a 16 MiB page cache budget. A shared-world worker checks for 12 MiB of outstanding WAL frames after groups of at least 512 cursor advances. It attempts a passive checkpoint on a separate connection. The writer retains SQLite's automatic fallback at 16 MiB and synchronous FULL for every commit. Busy readers can delay checkpoints. Only the writer applies gameplay. Large submissions check prior receipts and append their recovery record in one transaction. Groups of 100 to 499 orders wait up to 10 ms, larger groups up to 21 ms, measured from first arrival. No action timers or validation rules changed.
+
+Each cell of the last column lists receipt p95 / p99 in milliseconds in wave order. Every wave drained to zero outstanding batches. Each restart audit checked the exact receipt count, balances, cargo, produced goods, fuel and queues.
+
+| Run | Wall s | CPU s | Peak MiB | Writes MB | DB + WAL growth MB | In MB | Out MB | Receipt p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Burst bb1bedd | 161.33 | 8.29 | 129.2 | 1151.22 | 75.41 | 0.203 | 26.60 | 41.09 / 43.57, 49.28 / 57.26 |
+| Burst updated | 161.34 | 5.78 | 140.7 | 392.18 | 25.07 | 0.203 | 26.53 | 37.73 / 39.37, 32.2 / 36.29 |
+| Paced bb1bedd | 244.65 | 22.56 | 110.9 | 2201.20 | 74.96 | 0.305 | 54.46 | 44.34 / 51.53, 39.52 / 47.32, 31.58 / 37.9 |
+| Paced updated | 245.00 | 20.02 | 123.6 | 958.38 | 25.86 | 0.305 | 53.48 | 86.85 / 100.09, 352.37 / 457.46, 50.58 / 61.49 |
+
+| Paced | Events MB | Pilots MB | Process writes TB/30d | TCP payload GB/30d | IPv4 estimate GB/30d |
+|---|---:|---:|---:|---:|---:|
+| Paced bb1bedd | 47.46 | 4.46 | 23.32 | 667.42 | 872.01 |
+| Paced updated | 3.01 | 2.70 | 10.14 | 653.63 | 851.02 |
+
+Each activity shows completions/s and worst wave p95 / p99 upper bounds in milliseconds from due time to SDK delivery. These include processing before commit.
+
+| Activity | Burst bb1bedd | Burst updated | Paced bb1bedd | Paced updated |
+|---|---:|---:|---:|---:|
+| Limit | 49.59 / 190.98 / 378.12 | 49.59 / 217.67 / 399.37 | 49.05 / 69.54 / 314.24 | 48.98 / 244.62 / 534.36 |
+| Build | 49.59 / 154.3 / 182.27 | 49.59 / 130.66 / 279.16 | 49.05 / 85.08 / 696.19 | 48.98 / 240.61 / 389.28 |
+| Undock | 445.25 / 865.82 / 924.69 | 445.23 / 183.93 / 197.11 | 440.42 / 274.04 / 383.77 | 439.78 / 190.46 / 310.45 |
+| WaitForIndustry | 49.59 / 125.83 / 458.37 | 49.59 / 183.68 / 527.86 | 49.05 / 65.7 / 220.45 | 48.98 / 91.47 / 546.86 |
+| Fly | 668.39 / 643.14 / 735.6 | 668.37 / 156.99 / 168.98 | 661.14 / 66.21 / 87.07 | 660.18 / 300.94 / 408.7 |
+| Jump | 2.08 / 57.42 / 59.53 | 2.08 / 55.95 / 56.55 | 2.06 / 69.51 / 84.58 | 2.06 / 56.96 / 61.37 |
+| Gather | 442.12 / 326.23 / 411.44 | 442.11 / 263.63 / 275.23 | 437.33 / 69.87 / 90.11 | 436.69 / 74.76 / 295.4 |
+| Target | 2.08 / 69.3 / 70.49 | 2.08 / 54.28 / 54.54 | 2.06 / 57.28 / 77.26 | 2.06 / 67.15 / 81.65 |
+| weapon | 1.04 / 69.97 / 70.65 | 1.04 / 54.43 / 54.57 | 1.03 / 57.28 / 83.35 | 1.03 / 69.79 / 81.66 |
+| Dock | 445.25 / 233.28 / 250.51 | 445.23 / 339.13 / 371.55 | 440.42 / 75.65 / 87.04 | 439.78 / 99.55 / 194.09 |
+| Deposit | 221.06 / 654.79 / 673.19 | 221.06 / 295 / 322.95 | 218.66 / 71.5 / 79.65 | 218.35 / 152.26 / 227.66 |
+| RepairHull | 1.04 / 632.13 / 632.2 | 1.04 / 63.79 / 64.52 | 1.03 / 91.87 / 119.82 | 1.03 / 52.43 / 56.11 |
+| Refuel | 111.57 / 225.96 / 229.51 | 111.57 / 155.34 / 158.87 | 110.36 / 81.47 / 99.99 | 110.2 / 64.86 / 80.17 |
+
+Short tests overlapped other workloads, including background soaks, on shared hardware. The new harness reports upper bounds for time to the writer timestamp and from there to the SDK. These include transport, scheduling and controller work. The second interval includes catch-up and durable commit. Allocations, client and relay resources, actual WAN transfer, backups and production storage latency remain unmeasured. The monthly figures extrapolate constant rates with the transport assumptions above.
+
+#### Replay equivalence without subscribers
+
+Run each ignored benchmark on its own in release mode. The four-worker runs use 10,000 pilots and no SDK connections. After restart, both builds produced identical SHA-256 digests of the ordered uncompressed replay packets and complete world state for each workload. CPU is measured in 10 ms ticks on this host. These tests isolate the simulation and persistence path and omit live delivery, socket traffic and the server checkpoint thread.
+
+```sh
+AGENTIC_BENCH_WORKERS=4 cargo test --release --locked --features fleet-bench --lib durable_navigation -- --ignored --nocapture
+AGENTIC_BENCH_WORKERS=4 cargo test --release --locked --features fleet-bench --lib durable_mining -- --ignored --nocapture
+```
+
+| Workload | Build | Elapsed ms | CPU s | Peak MiB | Written MB | Growth MB |
+|---|---|---:|---:|---:|---:|---:|
+| navigation | bb1bedd | 580.5 | 0.32 | 26.1 | 87.02 | 29.58 |
+| mining | bb1bedd | 462.0 | 0.24 | 20.7 | 31.69 | 11.55 |
+| navigation | Updated | 245.0 | 0.18 | 29.9 | 24.94 | 12.44 |
+| mining | Updated | 163.0 | 0.11 | 23.8 | 10.11 | 7.12 |
+
+Five additional real-time `WAVES=1 node tests/soak.mjs 10000 --crash` trials killed the writer with a pending recovery record. The restarted server returned all 50,000 original receipts across those trials with no duplicate orders. Receipt p95 was 35.05, 27.34, 25.47, 34.41 and 30.20 ms. The mixed 500-pilot restart and reconnect surge checks passed. A separate backup test compares every resume position in a compressed batch before and after restoring the copy.
+
+Synchronized admission met 50 ms in both waves. The overlapping paced TLS comparison missed in all three waves. The separate 24-hour paced TLS run started at 28.59, 26.30 and 33.88 ms p95 with zero end backlog. The parent also showed large spikes in its longer run. This does not establish consistent sub-50 ms latency. Linux wait-channel sampling showed filesystem log commits and writeback waits on the writer during the third short wave. It did not cover the largest spike in the second wave. Peak RSS rose by 12–13 MiB in the comparison.
+
+The 4 KiB and 1 KiB page trials projected 13.39 and 10.07 TB of writes per 30 days, respectively. The latter used 26.05 CPU seconds in three paced waves and missed one synchronized wave at 111.89 ms p95. The chosen 2 KiB configuration used 20.02 CPU seconds at a similar write rate. These were configuration trials with different grouping and checkpoint settings, so they do not isolate page size alone.

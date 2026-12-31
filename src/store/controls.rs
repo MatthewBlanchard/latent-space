@@ -220,7 +220,10 @@ impl Store {
         *cursor += 1;
         let event = json!({"type":"queue_edited","cursor":*cursor,"at_ms":now,"pilot":id,"edit":edit,"revision":p.record.revision,"pilot_state":Self::pilot_state(w,id)});
         let data = wire::encode(&event);
-        db.execute("INSERT INTO events VALUES(?,?)", params![*cursor, data])?;
+        db.execute(
+            "INSERT INTO events(id,data) VALUES(?,?)",
+            params![*cursor, data],
+        )?;
         db.execute(
             "INSERT INTO receipts(pilot,request_id,edit) VALUES(?,?,?)",
             params![id as i64, edit.request_id, data],

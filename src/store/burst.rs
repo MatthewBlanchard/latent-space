@@ -79,9 +79,11 @@ impl Store {
         batches: &[Batch],
     ) -> Result<Option<(Vec<EncodedSubmission>, Vec<u8>)>> {
         let mut ids = std::collections::HashSet::with_capacity(batches.len());
-        let mut prior = self
-            .db
-            .prepare_cached("SELECT 1 FROM receipts WHERE pilot=? AND request_id=?")?;
+        // Probe every idempotency key in the same snapshot as the append.
+        // Otherwise each lookup opens and closes its own read transaction.
+        let tx = self.db.transaction()?;
+        let mut prior =
+            tx.prepare_cached("SELECT 1 FROM receipts WHERE pilot=? AND request_id=?")?;
         let mut plan: Option<&[Action]> = None;
         let mut actions = Vec::new();
         let mut results = Vec::with_capacity(batches.len());
@@ -122,14 +124,16 @@ impl Store {
             log.extend_from_slice(&event);
             results.push(Submission::Accepted(event));
         }
+        drop(prior);
         let packed = lz4_flex::compress_prepend_size(&log);
         ensure!(
-            self.db.execute(
+            tx.execute(
                 "INSERT INTO admission_log SELECT 1,cursor,?,? FROM clock WHERE id=1 AND cursor=?",
                 params![i64::try_from(now)?, packed, self.cursor]
             )? == 1,
             "stale admission"
         );
+        tx.commit()?;
         Ok(Some((results, log)))
     }
 

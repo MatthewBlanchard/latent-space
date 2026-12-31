@@ -49,7 +49,7 @@ fn parallel_history_matches_serial_after_rollback_and_restart() -> Result<()> {
         let stream = Arc::new(Mutex::new(Vec::new()));
         let capture = stream.clone();
         s.on_results(move |events| capture.lock().unwrap().append(events));
-        s.db.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON events WHEN new.id=1060 BEGIN SELECT RAISE(ABORT,'fault'); END;")?;
+        s.db.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON events WHEN new.id>=1060 AND new.id-new.span<1060 BEGIN SELECT RAISE(ABORT,'fault'); END;")?;
         assert!(s.advance_ordered(1000, waves).is_err());
         assert_eq!(s.cursor(), 600);
         assert!(stream.lock().unwrap().is_empty());
@@ -354,10 +354,14 @@ fn replay(miners: bool) -> Result<()> {
             p.record.docked
         }));
     let mut digest = Sha256::new();
-    let mut stmt = store.db.prepare("SELECT data FROM events ORDER BY id")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        digest.update(row.get_ref(0)?.as_blob()?);
+    let mut first = 1.max(store.cursor() - schema::HISTORY + 1);
+    while first <= store.cursor() {
+        let page = store.replay_page(first)?;
+        assert!(!page.is_empty());
+        for packet in page {
+            digest.update(packet);
+            first += 1;
+        }
     }
     digest.update(serde_json::to_vec(&store.state())?);
     println!(

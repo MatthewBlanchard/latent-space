@@ -174,7 +174,8 @@ async function runWave(wave) {
     done: Promise.withResolvers(),
   });
   const before = measure(),
-    receipt = [];
+    receipt = [],
+    stages = [];
   const between = meter.take(before.outbound - accounted);
   let lower = -Infinity,
     upper = Infinity;
@@ -196,6 +197,8 @@ async function runWave(wave) {
     const replies = await c.queueMany(batches);
     const end = clock();
     receipt.push(end - t);
+    const at = replies[0].accepted.at_ms / rate;
+    stages.push({ before: at - t, after: end - at });
     if (crash) retry[org] = { batches, replies };
     assert.equal(replies.length, 100);
     for (const [j, { accepted: r }] of replies.entries()) {
@@ -281,6 +284,11 @@ async function runWave(wave) {
       between,
       backlog,
       receiptMs: percentiles(receipt),
+      // Bound each leg with the same inter-clock interval as action delivery.
+      // Before includes transport and batching. After includes catch-up, the
+      // durable write and the SDK return path. These percentiles do not add.
+      toWriterUpperMs: percentiles(stages.map(s => s.before + upper + 1 / rate)),
+      fromWriterUpperMs: percentiles(stages.map(s => s.after - lower + 1 / rate)),
       clockUncertaintyMs: upper - lower + 1 / rate,
       activity,
     }),
@@ -350,8 +358,13 @@ benchmark: try {
       .all()
       .map(({ name, bytes }) => [name, bytes]),
   );
-  const history = db.prepare("SELECT count(*) n FROM events").get().n;
-  assert.ok(history > 0 && history <= 100000);
+  const { cursor } = db.prepare("SELECT cursor FROM clock").get();
+  const history = Math.min(100000, cursor);
+  const { stored, firstSpan } = db.prepare(
+    "SELECT sum(span) stored, (SELECT span FROM events ORDER BY id LIMIT 1) firstSpan FROM events",
+  ).get();
+  // Only the oldest block can straddle the exact visible cutoff.
+  assert.ok(history > 0 && stored >= history && stored - history < firstSpan);
   assert.ok(pages.receipts > 0 && pages.events > 0);
   db.close();
   assert.equal(receipts, pilots * wave);

@@ -96,6 +96,11 @@ const report = {
   durationAndFleetSizeMet: durationMet,
   worstWaveReceiptP95Ms: maxAdmission,
   allWavesUnder50Ms: maxAdmission < 50,
+  wavesAtOrOver50Ms: lines.filter(w => w.receiptMs[1] >= 50).length,
+  ...(lines.every(w => w.toWriterUpperMs && w.fromWriterUpperMs) ? {
+    worstWaveToWriterUpperP95Ms: Math.max(...lines.map(w => w.toWriterUpperMs[1])),
+    worstWaveFromWriterUpperP95Ms: Math.max(...lines.map(w => w.fromWriterUpperMs[1])),
+  } : {}),
   worstWaveDueToSdkUpperMs: worst,
   peakPending: end.peak,
   peakEndOfWaveBatches: peakBacklog,

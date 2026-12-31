@@ -80,7 +80,7 @@ impl Server {
             loop {
                 // A sparse stream should not pay the full burst window.
                 let deadline =
-                    arrived + Duration::from_millis(if batches.len() < 500 { 11 } else { 21 });
+                    arrived + Duration::from_millis(if batches.len() < 500 { 10 } else { 21 });
                 let (more, reply, received) = match rx.try_recv() {
                     Ok(pair) => pair,
                     Err(_)
@@ -585,6 +585,9 @@ async fn serve(
             _ => anyhow::bail!("fixture requires fleet-bench and a sandbox save"),
         }
     };
+    if hub.is_some() {
+        db.enable_checkpoints()?;
+    }
     let (incoming, rx) = mpsc::channel(1024);
     let (edits, edit_rx) = mpsc::channel(1024);
     let app = Arc::new(Server {

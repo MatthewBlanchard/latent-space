@@ -1,8 +1,10 @@
 //! Single writer. Readers only observe committed state through the server lock.
 use crate::wire;
 mod burst;
+mod checkpoint;
 mod controls;
 mod extraction;
+mod history;
 mod schema;
 mod workers;
 pub use controls::{Change, Edit};
@@ -121,6 +123,7 @@ type ExchangeListener = Box<dyn FnMut(Vec<ExchangeUpdate>, Vec<SensorUpdate>) + 
 type Listener = Box<dyn FnMut(&mut Vec<CommittedResult>) + Send>;
 
 pub struct Store {
+    checkpoints: Option<checkpoint::Checkpoints>,
     chart: std::sync::OnceLock<(String, axum::body::Bytes)>,
     sensors: crate::frontier::geography::Sensors,
     listener: Option<Listener>,
@@ -141,12 +144,19 @@ impl Store {
     }
     pub fn open_world(path: impl AsRef<Path>, bundled: bool) -> Result<Self> {
         let mut db = Connection::open(path)?;
+        db.pragma_update(None, "page_size", schema::PAGE_SIZE)?;
         db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=4096;",
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-16384;",
+        )?;
+        db.pragma_update(
+            None,
+            "wal_autocheckpoint",
+            16 * 1024 * 1024 / schema::PAGE_SIZE,
         )?;
         schema::initialize(&mut db, &[], bundled, None)?;
         let (world, cursor) = schema::load(&db)?;
         let mut store = Self {
+            checkpoints: None,
             chart: Default::default(),
             sensors: Default::default(),
             db,
@@ -443,29 +453,6 @@ impl Store {
             .collect::<Vec<_>>();
         json!({"discoveries":self.world.discoveries(),"observations":observed,"frontier":self.world.frontier_state(),"rules":self.world.catalog.frontier,"facility_definitions":self.facility_definitions(),"stations":self.stations(),"refueling":self.refueling(),"travel":self.travel(),"storage":self.world.storage,"cursor":self.cursor,"at_ms":self.now(),"next_due_ms":self.due(),"pilots":pilots,"delivered":self.world.delivered(),"ore_balance":self.world.ore_balance(),"field_ore":self.world.field["ore"],"field":self.world.field,"depot":self.world.depot})
     }
-    pub fn event(&self, id: i64) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .db
-            .query_row("SELECT data FROM events WHERE id=?", [id], |r| r.get(0))
-            .optional()?)
-    }
-    pub fn replay_page(&self, first: i64) -> Result<std::collections::VecDeque<Vec<u8>>> {
-        ensure!(self.can_resume(first - 1), "expired replay cursor");
-        let mut query = self
-            .db
-            .prepare_cached("SELECT data FROM events WHERE id>=? ORDER BY id LIMIT 32")?;
-        let mut page = std::collections::VecDeque::new();
-        let mut bytes = 0;
-        for row in query.query_map([first], |r| r.get::<_, Vec<u8>>(0))? {
-            let packet = row?;
-            bytes += packet.len();
-            page.push_back(packet);
-            if bytes >= 65536 {
-                break;
-            }
-        }
-        Ok(page)
-    }
     pub fn can_resume(&self, after: i64) -> bool {
         (0.max(self.cursor - schema::HISTORY)..=self.cursor).contains(&after)
     }
@@ -504,6 +491,9 @@ impl Store {
                 schema::load(&self.db).expect("cannot restore committed state after write failure");
         } else {
             self.cursor = cursor;
+            if let Some(checkpoints) = &mut self.checkpoints {
+                checkpoints.committed(cursor);
+            }
         }
         result
     }
@@ -535,7 +525,7 @@ impl Store {
                 let mut pilots = std::collections::BTreeSet::new();
                 let mut items = std::collections::BTreeSet::new();
                 let mut bins = std::collections::BTreeSet::new();
-                let mut insert = db.prepare_cached("INSERT INTO events VALUES(?,?)")?;
+                let mut history = history::History::default();
                 let mut field = extraction::Cycle::default();
                 let mut remaining = 512;
                 while remaining > 0 {
@@ -576,7 +566,7 @@ impl Store {
                             event["observations"]=json!(sites.iter().map(|&s|w.observation(s,0)).collect::<Vec<_>>());
                             changed_sites.extend(sites);
                         }
-                        insert.execute(params![*cursor, wire::encode(&event)])?;
+                        history.push(db, *cursor, &wire::encode(&event))?;
                         continue;
                     }
                     // A completed job opens space before any sales at the same deadline.
@@ -599,7 +589,7 @@ impl Store {
                             "stations": w.stations(), "ore_balance": w.ore_balance(),
                             "delivered": w.delivered(), "depot": w.depot
                         });
-                        insert.execute(params![*cursor, wire::encode(&event)])?;
+                        history.push(db, *cursor, &wire::encode(&event))?;
                         continue;
                     }
                     if w.next_due_ms().is_none_or(|at| at > now) {
@@ -614,7 +604,7 @@ impl Store {
                             if feed_changes.is_some() && result.moved {
                                 moved.insert(result.id);
                             }
-                            insert.execute(params![*cursor, result.event])?;
+                            history.push(db, *cursor, &result.event)?;
                             if let Some(private) = result.private {
                                 committed.push((result.id, private, None, w.pilots[result.id].record.org));
                             }
@@ -804,7 +794,7 @@ impl Store {
                             shared("inventory", bytes);
                         }
                     }
-                    insert.execute(params![*cursor, event.finish()])?;
+                    history.push(db, *cursor, &event.finish())?;
                     if let Some(private)=projection {
                         // A hit must not expose another Org's pilot view to the attacker.
                         let org = w.pilots[receipt.pilot].record.org;
@@ -819,15 +809,16 @@ impl Store {
                         ));
                     }
                 }
+                history.flush(db, *cursor)?;
                 let mut write = db.prepare_cached(schema::UPDATE_PILOT)?;
                 let mut prune =
                     db.prepare_cached("DELETE FROM queue_batches WHERE pilot=? AND end_pos<=?")?;
-                let mut records: [(Option<&crate::PilotRecord>, String); RECORD_SLOTS] = Default::default();
+                let mut records: [(Option<&crate::PilotRecord>, Vec<u8>); RECORD_SLOTS] = Default::default();
                 for id in pilots {
                     let p = &w.pilots[id];
                     let (previous, data) = &mut records[record_slot(p)];
                     if *previous != Some(&p.record) {
-                        *data = serde_json::to_string(&p.record)?;
+                        *data = wire::encode_typed(&p.record)?;
                         *previous = Some(&p.record);
                     }
                     schema::write_record(&mut write, id, p, data)?;
@@ -938,13 +929,13 @@ impl Store {
                 )?,
                 pilot: db.prepare_cached(schema::UPDATE_PILOT)?,
                 append: db.prepare_cached(schema::APPEND_SQL)?,
-                event: db.prepare_cached("INSERT INTO events VALUES(?,?)")?,
+                event: db.prepare_cached("INSERT INTO events(id,data) VALUES(?,?)")?,
                 receipt: db.prepare_cached("INSERT INTO receipts(pilot,request_id,plan_id,revision,first_id,cursor,at_ms) VALUES(?,?,?,?,?,?,?)")?,
             };
             // Admission changes only the addressed pilot's queue. A cached
             // pilot stays valid until another submission for that pilot, which
             // always selects the same slot and explicitly bypasses reuse.
-            let mut records: [(Option<usize>, String, usize); RECORD_SLOTS] = Default::default();
+            let mut records: [(Option<usize>, Vec<u8>, usize); RECORD_SLOTS] = Default::default();
             for b in batches {
                 let before = *cursor;
                 replies.push(Self::accept(&mut statements, w, cursor, now, b)?);
@@ -958,7 +949,7 @@ impl Store {
                     .map(|id| &w.pilots[id])
                     .filter(|prior| prior.record == pilot.record);
                 if same.is_none() {
-                    *data = serde_json::to_string(&pilot.record)?;
+                    *data = wire::encode_typed(&pilot.record)?;
                 }
                 // Deadlines and tie-break ordinals are always pilot-specific.
                 schema::write_record(&mut statements.pilot, b.pilot, pilot, data)?;
@@ -1527,8 +1518,11 @@ mod tests {
             s.stations()["NewSol"]["market"]["maintenance_kit"]["supply"],
             0
         );
-        s.db.execute_batch(
-            "UPDATE pilots SET data=json_remove(data,'$.cargo.maintenance_kit') WHERE id=0",
+        let mut corrupt = s.world.pilots[0].record.clone();
+        corrupt.cargo.remove("maintenance_kit");
+        s.db.execute(
+            "UPDATE pilots SET data=? WHERE id=0",
+            [wire::encode_typed(&corrupt)?],
         )?;
         drop(s);
         assert!(Store::open(&path).is_err());
@@ -1937,7 +1931,7 @@ mod tests {
         // Fill the replay window without simulating hours of gameplay.
         s.db.execute_batch(
             "WITH RECURSIVE ids(n) AS (VALUES (2) UNION ALL SELECT n+1 FROM ids WHERE n<100000)
-            INSERT INTO events SELECT n,json_object('cursor',n) FROM ids;
+            INSERT INTO events(id,data) SELECT n,json_object('cursor',n) FROM ids;
             UPDATE clock SET cursor=100000;",
         )?;
         drop(s);
