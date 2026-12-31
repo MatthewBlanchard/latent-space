@@ -58,6 +58,11 @@ for (const [feed, key, tag, slot] of [
   read(full);
   assert.deepEqual(read(patch)[0][0], frame);
   assert.throws(() => packetReader()(patch), /Missing fleet basis/);
+  const runs = (...bytes) => Uint8Array.of(tag + 2, ...bytes, ...slot);
+  assert.deepEqual(read(runs(n - 1, 0, full[n - 1] + 1))[0][0],
+    { ...frame, value: { at: 43 } });
+  for (const bad of [runs(n, 0, 1), runs(1, 0), runs(1, 0, 1, 1, 0, 2)])
+    assert.throws(() => read(bad), /Invalid fleet byte range/);
   read(encode({ feed, version: 258, snapshot: {} }));
   assert.throws(() => read(patch), /Missing fleet basis/);
 }
