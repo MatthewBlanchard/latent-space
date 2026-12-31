@@ -280,6 +280,67 @@ mod tests {
     }
 
     #[test]
+    fn emergency_travel_checks_freight_and_portable_tanks_but_allows_fittings() {
+        let mut w = World::new(vec![Pilot::new(0)]);
+        let next = w.catalog.frontier.as_ref().unwrap().lanes(0)[0];
+        let p = &mut w.pilots[0].record;
+        p.docked = false;
+        p.fuel = 9;
+        p.profile_mut().fitted = Some("tanker".into());
+        for item in ["plate", "fuel_tank", "empty_tank"] {
+            let mut blocked = w.clone();
+            let p = &mut blocked.pilots[0].record;
+            if item == "plate" {
+                p.profile_mut().freight.insert(item.into(), 1);
+            } else {
+                p.cargo.insert(item.into(), 1);
+            }
+            blocked.submit(0, &[cmd(Jump(next))]).unwrap();
+            let r = blocked.step().unwrap();
+            assert_eq!(r.outcome, Err(Failure::EmergencyHoldNotEmpty));
+            let pilot = &blocked.pilots[0];
+            assert!(pilot.paused());
+            assert_eq!(
+                (pilot.pending(), pilot.record.system(), pilot.record.fuel),
+                (1, 0, 9)
+            );
+        }
+        act(&mut w, 0, &[Fly(Place::FuelDepot)]);
+        assert_eq!((w.now, w.pilots[0].record.fuel), (12500, 9));
+    }
+
+    #[test]
+    fn emergency_wormhole_requires_survey_and_empty_hold() {
+        let mut w = World::new(vec![Pilot::new(0)]);
+        let rules = w.catalog.frontier.as_ref().unwrap();
+        let source = (rules.core..rules.systems)
+            .find(|&s| rules.wormhole(s).is_some())
+            .unwrap();
+        let dest = rules.wormhole(source).unwrap();
+        let p = &mut w.pilots[0].record;
+        p.profile_mut().system = source;
+        p.profile_mut().fitted = Some("scanner".into());
+        p.docked = false;
+        p.fuel = 1;
+        assert_eq!(
+            w.frontier_action(0, &Traverse),
+            Err(Failure::InvalidLocation)
+        );
+        w.frontier_action(0, &Survey).unwrap();
+        let mut loaded = w.clone();
+        loaded.pilots[0].record.cargo.insert("ore".into(), 1);
+        assert_eq!(
+            loaded.frontier_action(0, &Traverse),
+            Err(Failure::EmergencyHoldNotEmpty)
+        );
+        act(&mut w, 0, &[cmd(Traverse)]);
+        assert_eq!(
+            (w.now, w.pilots[0].record.system(), w.pilots[0].record.fuel),
+            (150000, dest, 1)
+        );
+    }
+
+    #[test]
     fn starter_can_jump_twelve_times_or_leave_fuel_for_the_pump() {
         let mut w = World::new(vec![Pilot::new(0)]);
         let next = w.catalog.frontier.as_ref().unwrap().lanes(0)[0];
@@ -292,8 +353,11 @@ mod tests {
         act(&mut last, 0, &[cmd(Jump(0))]);
         assert_eq!(last.pilots[0].record.fuel, 0);
         last.submit(0, &[cmd(Jump(next))]).unwrap();
-        assert_eq!(last.step().unwrap().outcome, Err(Failure::NoFuel));
-        assert_eq!(last.pilots[0].record.system(), 0);
+        let before = last.now;
+        last.step().unwrap().outcome.unwrap();
+        assert_eq!(last.now - before, 150_000);
+        assert_eq!(last.pilots[0].record.system(), next);
+        assert_eq!(last.pilots[0].record.fuel, 0);
         act(&mut w, 0, &[Fly(Place::FuelDepot), Dock]);
         assert_eq!(w.pilots[0].record.fuel, 90);
         w.frontier_action(

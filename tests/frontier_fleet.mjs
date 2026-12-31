@@ -37,13 +37,17 @@ try {
   await host.ready;
   await host.stop();
   const db=new DatabaseSync(path);
-  db.exec("UPDATE pilots SET data=json_set(data,'$.org',id,'$.profile.system',100,'$.credits',10000,'$.docked',json('false'));UPDATE pilots SET data=json_set(data,'$.profile.freight.habitat',1) WHERE id=0");
+  db.exec("UPDATE pilots SET data=json_set(data,'$.org',id,'$.profile.system',100,'$.credits',10000,'$.docked',json('false'));UPDATE pilots SET data=json_set(data,'$.profile.freight.habitat',1) WHERE id=0; UPDATE pilots SET data=json_set(data,'$.profile.freight.circuit',3) WHERE id=1");
   db.close();
   await open();
   const destination=a.galaxy.systems.get(100).lanes[0];
   const site = a.galaxy.systems.get(100);
   assert.equal(site.stations.length,0);
-  await a.queueMany([{pilot:0,request_id:"settle",actions:[action("EstablishStation"),"Dock"]}]);
+  const scoop = source => ({Scoop:{source,item:"circuit",units:1}});
+  await b.queueMany([{pilot:1,request_id:"drop",actions:["Jettison",scoop("jettison")]}]);
+  await a.waitFor(() => site.intelligence?.containers?.[0].items.circuit === 2, 5000);
+  assert.deepEqual(site.intelligence.containers, [{place:"Port",source:"jettison",items:{circuit:2}}]);
+  await a.queueMany([{pilot:0,request_id:"settle",actions:[scoop("jettison"),action("EstablishStation"),"Dock"]}]);
   await until(()=>site.stations.length===1 && b.galaxy.systems.get(100).stations.length===1 && a.pilot(0).docked);
   assert.deepEqual(site.stations[0].market.orders, []);
   await b.queueMany([{pilot:1,request_id:"escape",actions:[action({Jump:destination})]}]);
@@ -52,7 +56,7 @@ try {
   ]}]);
   await until(()=>b.pilot(1).profile.clones===1);
   await a.queueMany([{pilot:0,request_id:"salvage",actions:[
-    {Fly:"Field"},action({Target:"Pirates"}),action("Salvage"),
+    scoop("wreck"),{Fly:"Field"},action({Target:"Pirates"}),action("Salvage"),
   ]}]);
   await until(()=>a.pilot(2));
   await assert.rejects(b.inspectQueue(2),/invalid fleet/);
@@ -66,9 +70,15 @@ try {
     assert.equal(b.pilot(2),undefined);
     assert.equal(b.pilot(1).paused,true);
     assert.equal(b.pilot(1).profile.system,0);
+    assert.equal(b.pilot(1).fuel,0);
+    assert.equal(b.pilot(1).credits,10000);
     assert.equal(a.pilot(0).profile.skills.combat,0);
     assert.ok(a.pilot(0).profile.practice.gunnery.work_ms > 0);
     assert.equal(a.pilot(0).profile.freight.plate,1);
+    assert.equal(a.pilot(0).profile.freight.circuit,2);
+    assert.deepEqual(a.galaxy.systems.get(100).intelligence.containers,
+      [{place:"Port",source:"jettison",items:{circuit:1}}]);
+    assert.deepEqual(b.pilot(1).profile.freight,{});
     assert.equal(a.pilot(2).profile.system,destination);
     assert.equal(a.pilot(2).fuel,1100);
     assert.equal((await a.inspectQueue(2)).entries.length,0);
@@ -78,7 +88,7 @@ try {
   a.close();b.close();await host.stop();
   await open();
   await verify();
-  console.log("PASS recruit ownership, jump, PvP, clone pause, pirate salvage and restart");
+  console.log("PASS public drops, cross-Org pickup, wreck cargo, recruit ownership, jump, PvP, clone pause, pirate salvage and restart");
 }finally{
   a?.close();b?.close();await host.stop();rmSync(root,{recursive:true,force:true});
 }

@@ -611,6 +611,7 @@ impl Store {
                         changed_frontier = receipt.outcome.is_ok();
                     } else if receipt.outcome.is_ok() && let Some(action) = &receipt.action {
                         match action {
+                            Action::Jettison | Action::Scoop { .. } => {},
                             Action::Frontier(cmd) => {
                                 changed_frontier = !matches!(**cmd, crate::frontier::Command::Target(_));
                                 if matches!(**cmd, crate::frontier::Command::Recruit(_)) {
@@ -703,7 +704,9 @@ impl Store {
                     event.typed("field_ore", &w.field["ore"])?;
                     event.typed("field", &w.field)?;
                     event.typed("depot", &w.depot)?;
-                    if !state.record.docked && w.catalog.frontier.is_some() {
+                    if let Some(shot) = &receipt.weapon && state.record.docked {
+                        event.field("observation", &w.observation(shot.system, state.record.org));
+                    } else if !state.record.docked && w.catalog.frontier.is_some() {
                         event.field("observation", &w.observation(state.record.system(), state.record.org));
                     }
                     for (name, v) in [
@@ -756,6 +759,9 @@ impl Store {
                 }
                 for key in bins {
                     schema::write_storage(db, &key, w.storage.get(&key))?;
+                }
+                if let Some(g) = w.industry.frontier.as_mut() && !g.dirty_containers.is_empty() {
+                    schema::checkpoint_containers(db, g)?;
                 }
                 if station_dirty || frontier_dirty {
                     schema::checkpoint_industry(db, &mut w.industry)?;
@@ -1496,6 +1502,65 @@ mod tests {
         assert_eq!(state["pilots"][0]["credits"], 3400);
         assert_eq!(state["pilots"][0]["paused"], true);
         assert_eq!(s.due(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn public_cargo_commits_with_the_hold_and_retries_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("space.sqlite");
+        let mut s = Store::open(&path)?;
+        let plan = || Batch {
+            pilot: 0,
+            request_id: "drop".into(),
+            actions: vec![
+                Action::Undock,
+                Action::Fly(crate::Place::Field),
+                Action::Mine,
+                Action::Jettison,
+            ],
+        };
+        let ack = s.submit(0, plan())?;
+        s.advance(16000)?;
+        assert_eq!(s.world.pilots[0].ore(), 5);
+        s.db.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON space_cargo BEGIN SELECT RAISE(ABORT,'test'); END;")?;
+        assert!(s.advance(16250).is_err());
+        assert_eq!(s.world.pilots[0].ore(), 5);
+        assert!(s.world.galaxy().unwrap().containers.is_empty());
+        s.db.execute_batch("DROP TRIGGER fail")?;
+        s.advance(16250)?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.submit(16250, plan())?, ack);
+        assert_eq!(s.world.pilots[0].ore(), 0);
+        assert_eq!(
+            s.world.observation(0, 0)["containers"][0]["items"]["ore"],
+            5
+        );
+        let pickup = || Batch {
+            pilot: 0,
+            request_id: "scoop".into(),
+            actions: vec![Action::Scoop {
+                source: crate::frontier::Source::Jettison,
+                item: "ore".into(),
+                units: 5,
+            }],
+        };
+        let ack = s.submit(16250, pickup())?;
+        s.db.execute_batch("CREATE TRIGGER fail BEFORE DELETE ON space_cargo BEGIN SELECT RAISE(ABORT,'test'); END;")?;
+        assert!(s.advance(16500).is_err());
+        assert_eq!(s.world.pilots[0].ore(), 0);
+        assert_eq!(
+            s.world.observation(0, 0)["containers"][0]["items"]["ore"],
+            5
+        );
+        s.db.execute_batch("DROP TRIGGER fail")?;
+        s.advance(16500)?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.submit(16500, pickup())?, ack);
+        assert_eq!(s.world.pilots[0].ore(), 5);
+        assert!(s.world.galaxy().unwrap().containers.is_empty());
         Ok(())
     }
 

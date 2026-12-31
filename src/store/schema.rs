@@ -94,6 +94,27 @@ pub(super) fn write_industry(db: &Connection, state: &crate::station::Industry) 
     Ok(())
 }
 
+pub(super) fn checkpoint_containers(
+    db: &Connection,
+    g: &mut crate::frontier::Galaxy,
+) -> Result<()> {
+    let mut put = db.prepare_cached("INSERT OR REPLACE INTO space_cargo VALUES(?,?)")?;
+    let mut delete = db.prepare_cached("DELETE FROM space_cargo WHERE location=?")?;
+    for (system, place, source) in std::mem::take(&mut g.dirty_containers) {
+        let key = serde_json::to_string(&(system, place, source))?;
+        if let Some(items) = g
+            .containers
+            .get(&system)
+            .and_then(|bins| bins.get(&(place, source)))
+        {
+            put.execute(params![key, serde_json::to_string(items)?])?;
+        } else {
+            delete.execute([key])?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn write_storage(
     db: &Connection,
     key: &str,
@@ -131,11 +152,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 16;
+const VERSION: i64 = 19;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 17;
-pub(super) const STEAM: i64 = 18;
+pub(super) const SHARED: i64 = 20;
+pub(super) const STEAM: i64 = 21;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -215,6 +236,7 @@ pub(super) fn initialize(
         CREATE INDEX cancelled_by_pilot ON queue_cancellations(pilot,start_pos);
         CREATE TABLE storage(location TEXT PRIMARY KEY, stock TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE industry(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);
+        CREATE TABLE space_cargo(location TEXT PRIMARY KEY, items TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE reserves(site INTEGER PRIMARY KEY, iron INTEGER NOT NULL, specialty INTEGER NOT NULL);
         CREATE TABLE fuel_depots(system INTEGER PRIMARY KEY,data TEXT NOT NULL);
         CREATE TABLE exchanges(station TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
@@ -481,6 +503,36 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
     }
     w.initialize_frontier();
     w.validate_frontier()?;
+    let mut cargo = db.prepare("SELECT location,items FROM space_cargo")?;
+    let mut rows = cargo.query([])?;
+    while let Some(row) = rows.next()? {
+        let (system, place, source): (u32, crate::Place, crate::frontier::Source) =
+            serde_json::from_str(&row.get::<_, String>(0)?)?;
+        let items: BTreeMap<String, u64> = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        let rules = w
+            .catalog
+            .frontier
+            .as_ref()
+            .context("cargo without frontier")?;
+        let g = w.industry.frontier.as_mut().unwrap();
+        ensure!(
+            system < rules.systems
+                && rules.present(system, place, g)
+                && !items.is_empty()
+                && items.iter().all(|(k, n)| *n > 0
+                    && k != "fuel"
+                    && (w.catalog.items.contains_key(k) || rules.goods.contains_key(k))),
+            "invalid space cargo"
+        );
+        ensure!(
+            g.containers
+                .entry(system)
+                .or_default()
+                .insert((place, source), items)
+                .is_none(),
+            "duplicate space cargo"
+        );
+    }
     w.audit_goods()?;
     Ok((w, cursor))
 }

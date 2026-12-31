@@ -283,6 +283,10 @@ impl World {
         let mut data = json!({"system":s,"at":self.now,"remaining":if s==0 {json!(self.field)}else if r.has_belt(s){json!(self.deposit_remaining(s))}else{Value::Null},
             "wrecks":g.and_then(|v|v.wrecks.get(&s)).copied().unwrap_or(0),
             "pirates":r.has_belt(s) && s>=r.core && g.and_then(|v|v.pirates.get(&s)).copied().unwrap_or(0)<=self.now});
+        if let Some(bins) = g.and_then(|v| v.containers.get(&s)) {
+            data["containers"] = Value::Array(bins.iter().map(|((place,source),items)|
+                json!({"place":place,"source":source,"items":items})).collect());
+        }
         if s != 0 && r.has_belt(s) {
             data["deposit"] = r.deposit(s);
             data["stock"] = json!({"ore":self.mineral_stock(s,"ore"), (r.resource(s)):self.mineral_stock(s,r.resource(s))});
