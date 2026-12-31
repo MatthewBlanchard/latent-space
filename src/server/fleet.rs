@@ -312,15 +312,21 @@ impl Hub {
     pub(super) fn exchange(
         &self,
         mut updates: Vec<agentic_space::store::ExchangeUpdate>,
-        intel: Vec<agentic_space::store::SensorUpdate>,
+        mut intel: Vec<agentic_space::store::SensorUpdate>,
     ) {
-        for (org, system, body) in intel {
+        // An Org can observe many systems. Preserve every frame and its order
+        // within the feed, but wake the socket only once per committed group.
+        intel.sort_by_key(|event| event.0);
+        let mut sensors = intel.into_iter().peekable();
+        while let Some(&(org, _, _)) = sensors.peek() {
             let feed = &self.orgs[org];
-            let key = format!("intel/{system}");
             let mut log = feed.log.lock().unwrap();
-            log.version += 1;
-            let frame = delta("org", log.version, &key, &body);
-            log.append(key, body, frame);
+            while let Some((_, system, body)) = sensors.next_if(|e| e.0 == org) {
+                let key = format!("intel/{system}");
+                log.version += 1;
+                let frame = delta("org", log.version, &key, &body);
+                log.append(key, body, frame);
+            }
             drop(log);
             feed.changed.send_replace(false);
         }

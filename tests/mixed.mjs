@@ -20,6 +20,8 @@ if (fault) assert.equal(spread, 0);
 const stress = process.argv.includes("--surge") ? surge() : null;
 const combat = stress || process.argv.includes("--battle") ? battle() : null;
 if (combat) assert.ok(!fault && !spread);
+const transit = process.argv.includes("--transit");
+if (transit) assert.ok(!combat && !fault);
 const orgs = pilots / 100;
 const civilianOrgs = orgs - (combat ? 2 : 0);
 const keys = Array.from({ length: 101 }, () => randomBytes(24).toString("hex"));
@@ -48,6 +50,7 @@ const frontier = (Frontier) => ({ Frontier });
 const limit = (buy) =>
   frontier({ Limit: { item: "ore", buy, units: 5, price: 1000 } });
 const plans = {
+  transit: ["Undock", { Fly: "FuelDepot" }, { Fly: "Port" }, "Dock"],
   miner: [
     ...trip.slice(0, -1),
     { Deposit: { storage: "org", items: [{ item: "ore", quantity: "all" }] } },
@@ -68,7 +71,7 @@ const plans = {
   ],
 };
 const role = (id) =>
-  combat && id < 200
+  transit ? "transit" : combat && id < 200
     ? "fighter"
     : id % 100 < 79
       ? "miner"
@@ -107,7 +110,7 @@ async function setup() {
   for (let id = 0; id < pilots; id++) {
     const r = role(id);
     update.run(
-      r === "fighter"
+      transit ? id % 8 : r === "fighter"
         ? 100
         : r === "patrol"
           ? wild[owner(id)]
@@ -120,7 +123,7 @@ async function setup() {
     );
   }
   db.prepare("UPDATE materials SET field=field-? WHERE item='ore'").run(
-    50 * civilianOrgs,
+    transit ? 0 : 50 * civilianOrgs,
   );
   db.exec("COMMIT");
   db.close();
@@ -274,13 +277,25 @@ async function run() {
   }
   const end = measure();
   assert.equal(active.size, pilots);
-  assert.equal(shots.size, civilianOrgs);
+  assert.equal(shots.size, transit ? 0 : civilianOrgs);
   const battleStats = combat?.check(clients);
   for (let i = 0; i < orgs; i++) {
     const c = clients[i];
     assert.ok(c.fresh);
     assert.equal(c.pilotIds().length, 100);
     if (combat && i < 2) continue;
+    if (transit) {
+      for (const id of c.pilotIds()) {
+        const p = c.pilot(id);
+        assert.equal(owner(id), i);
+        assert.equal(steps[id], 4);
+        assert.equal(p.profile?.system ?? 0, id % 8);
+        assert.equal(p.pending, 0);
+        assert.ok(p.docked && !p.paused && p.place === "Port");
+        assert.ok([1160, 1180].includes(p.fuel));
+      }
+      continue;
+    }
     assert.equal(c.orgStorage("Port").ore, 790);
     assert.equal(c.exchange(i % civilianOrgs, "Port").history.length, 10);
     for (const id of c.pilotIds()) {
@@ -314,7 +329,7 @@ async function run() {
   const wall = end.t - before.t;
   assert.equal(
     Array.from(timings.values()).reduce((n, v) => n + v.length, 0),
-    637 * civilianOrgs + (combat ? 900 : 0),
+    transit ? pilots * 4 : 637 * civilianOrgs + (combat ? 900 : 0),
   );
   if (fault) {
     console.log(
@@ -342,6 +357,7 @@ async function run() {
         pilots,
         orgs,
         subscribers: clients.length,
+        transit,
         battleStats,
         surge: stress?.check(clients, percentiles),
         spread,
