@@ -12,6 +12,8 @@ pub enum Aim {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct WeaponEvent {
+    #[serde(skip)]
+    pub(crate) system: u32,
     pub target: Aim,
     pub damage: u32,
     pub return_damage: u32,
@@ -84,6 +86,7 @@ impl World {
         p.revision += 1;
         let target = p.profile_mut().target.take().unwrap();
         let mut shot = WeaponEvent {
+            system: p.system(),
             target,
             damage: 0,
             return_damage: 0,
@@ -117,15 +120,18 @@ impl World {
                 }
                 Aim::Pirates => {
                     g.pirates.insert(s, at + rules.recovery_ms);
-                    *g.wrecks.entry(s).or_default() += 1;
-                    p.credits = p.credits.saturating_add(1200);
                     p.work(at, "combat", "gunnery", 45, COOLDOWN_MS);
 
                     p.wear_by_use();
 
                     shot.damage = power;
                     shot.return_damage = 90 - power;
-                    self.hit(id, shot.return_damage);
+                    if !self.hit(id, shot.return_damage) {
+                        let p = &mut self.pilots[id].record;
+                        p.credits = p.credits.saturating_add(1200);
+                        let g = self.industry.frontier.as_mut().unwrap();
+                        *g.wrecks.entry(s).or_default() += 1;
+                    }
                 }
             }
             Ok(())
@@ -230,6 +236,10 @@ mod tests {
             w.now
         );
         assert_eq!(shots, 35_000);
+        assert!(w.galaxy().unwrap().wrecks.is_empty());
+        for p in w.pilots.iter().filter(|p| p.record.docked) {
+            assert_eq!((p.record.fuel, p.record.credits), (0, 0));
+        }
         assert_eq!(w.now, 9250);
         for pair in w.pilots.chunks_exact(200) {
             let losses = |side: &[Pilot]| side.iter().filter(|p| p.record.docked).count();

@@ -38,7 +38,7 @@ Each station has one exchange. Outposts only offer storage and local handoffs. A
 - `{"Build":"refine"}` turns five ore and one credit into two plates. Combine plates with ice to make circuits. Use circuits for maintenance kits, modules, Atlas hulls or habitats. Kits also work in the home station supply chain.
 - `"WaitForIndustry"` schedules one wake at the last outstanding completion for this pilot at the current station. Follow with a load, fit or further build in the same queue.
 - `{"Fit":"laser"}` or `{"Fit":"scanner"}` consumes an account item and returns the old fitting. A scanner enables targeted extraction. A laser raises combat damage.
-- `"Commission"` consumes an atlas_hull and replaces the starter with a 60-volume freighter. The Atlas cannot be obtained through free starter swaps. `"Insure"` covers it for five credits and pays 15 on loss.
+- `"Commission"` consumes an atlas_hull and replaces the starter with a 60-volume freighter. The Atlas cannot be obtained through free starter swaps. `"Insure"` costs five credits. It recovers the Atlas once after a fatal hit in wild space, keeping its wear and damage from immediately before that hit. The policy pays no cash and does not cover police action.
 - `{"Recruit":"longhaul"}` costs 20 credits and adds a pilot at the same dock. Each Org starts with ten slots. `"Expand"` installs a habitat for ten more, capped at 100. Successful navigation, production, trading and combat train skills to 99. Navigation and industry shorten timers and combat increases damage. Trade skill is recorded for future balancing.
 
 ## Exploration and danger
@@ -90,6 +90,24 @@ Each recipe always produces the same goods. Skill shortens the production timer.
 ]
 ```
 
+### Public cargo in space
+
+While undocked, queue `"Jettison"` to drop **all cargo and freight** at the ship’s current location. Installed fittings and fuel in the ship’s tank stay aboard. A destroyed ship drops its cargo and freight at the kill site, including portable tanks. Its installed fitting and internal fuel are lost. Hull salvage is separate.
+
+Anyone undocked at that same place in that system can scoop items. Drops at the same place pool into two public containers, one for each source. They persist until emptied. The first successful pickup takes the requested units. If stock or hold space runs short, the whole pickup fails and the queue pauses.
+
+```json
+{"Scoop":{"source":"jettison","item":"ore","units":5}}
+```
+
+```json
+{"Scoop":{"source":"wreck","item":"plate","units":1}}
+```
+
+Read `system.intelligence?.containers ?? []` for each container’s `place`, `source` and `items`. Check `system.intelligence.live` before relying on a sighting. The viewer lists public cargo under Places. A successful action reports quantities in `receipt.moved`.
+
+If a loaded ship runs out of fuel, inspect its paused queue. To abandon the load and retry the route, replace the queue with `"Jettison"` followed by the remaining actions, using the current revision and a new request ID. The game never discards cargo automatically to enable movement.
+
 ### Regional service stock
 
 Regional stations buy raw and manufactured goods on the local book. Opening iron bids cover 30 units at the industrial price, 20 at two credits and 40 at one. Unfilled quantities remain for sale. NPCs run the same timed fuel, refining and spare parts recipes on shared slots as players, retaining four plates before converting surplus to parts. New Sol uses the same exchange and service rules alongside the tutorial counters.
@@ -97,6 +115,8 @@ Regional stations buy raw and manufactured goods on the local book. Opening iron
 Frontier `RepairHull` uses one plate per 20 damage, `RepairWear` uses one spare part per 25 wear, both rounded up, and `Repair` does both. Repairs use your exchange stock first, then buy the shortfall from `stations[i].supplies`. A shortage leaves credits, condition and inventory unchanged. At default prices repair plates cost 14, and parts cost six. Service revenue funds replacement bids. Hull services alternate between importing finished stock and bidding for raw inputs in recipe-sized batches. Spare parts are bought directly.
 
 ### Fuel logistics
+
+An empty ship without enough fuel automatically uses emergency propulsion. Local flights, lane jumps and surveyed wormhole crossings take ten times their normal duration and consume no fuel. Normal range, docking and survey rules still apply. Installed fittings may stay aboard. If fuel is short and you carry any cargo, including portable tanks or freight, the queue pauses with `Emergency propulsion needs an empty hold`. Check return fuel before gathering or loading cargo.
 
 Flights and jumps burn the same fuel. A refinery turns two ice and one credit into 1,600 fuel. Recipes, station accounts, orders, ship tanks and transfers all count individual fuel units. At a station, `Load` and `Unload` with `item:"fuel"` move fuel between the local exchange account and the ship's built-in tank. A ship cannot carry loose fuel in freight.
 
@@ -163,10 +183,10 @@ Run the [regional workload](benchmarks.md#regional-economy) for a repeatable com
 
 - `{"Frontier":{"Target":1}}` selects pilot 1. Both ships must be undocked at the same location in the same system. The order takes 250 ms. A ready gun fires immediately when the order completes, then every 3,000 ms while the target stays valid. The current hulls have one weapon. A laser fitting increases damage.
 - `{"Frontier":{"Target":null}}` clears the target. Switching, clearing and reacquiring targets never shortens a cooldown. Changing location or docking clears your own lock. Range is checked again before every shot. Pilot orders resolve before shots at the same timestamp.
-- `{"Frontier":{"Target":"Pirates"}}` selects the pirates at a wild field. The same weapon timer applies. The current encounter resolves in one exchange with return damage, a bounty and a wreck. Pirates return after a cooldown.
+- `{"Frontier":{"Target":"Pirates"}}` selects the pirates at a wild field. The same weapon timer applies. The encounter resolves in one exchange. Survive return fire to earn 12 credits and leave a pirate wreck. Pirates return after a cooldown.
 - Firing continues while the pilot queue is empty, paused or busy. Use the target order to cease fire. The SDK exposes `profile.target` while locked and `profile.weapon_ready_ms` in simulation milliseconds. A `receipt.weapon` reports the target, damage and return damage. It has no queue action or action ID. A lost target produces a failed weapon receipt and clears the lock without pausing the pilot.
-- Core police destroy the aggressor on firing. In wild space, damage accumulates until the target loses its hull, fitting and cargo. Pilots revive at New Sol with their skills and a starter. Pending commands pause for review.
-- `"Salvage"` recovers one plate from one wreck at a field. Wrecks are consumed once.
+- Core police destroy the aggressor on firing. On death you lose all onboard fuel, fittings and cargo. You keep your credits, skills and station holdings. You wake up docked at New Sol with a starter or your recovered Atlas. Pending commands pause for review.
+- `"Salvage"` recovers one plate from one wreck at a field. Wrecks are consumed once. Only uninsured Atlas and Excavator losses at wild fields leave player wrecks. Free hulls, police kills and recovered ships leave no scrap.
 
 This is a local simulation. Order matching scans a bounded book. NPC opening quotes, combat, skill gains and prices are initial balance values. No public server authentication, multi-machine migration or automated regional logistics controller is included.
 

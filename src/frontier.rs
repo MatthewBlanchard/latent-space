@@ -1,6 +1,8 @@
 //! Persistent, sparsely populated systems. Only visited stations allocate books.
 use super::*;
 mod civic;
+mod containers;
+pub use containers::Source;
 pub(crate) mod combat;
 mod fuel;
 
@@ -383,6 +385,10 @@ pub(crate) struct Galaxy {
     pub dirty_books: std::collections::BTreeSet<String>,
     #[serde(skip)]
     pub dirty_jobs: std::collections::BTreeSet<u64>,
+    #[serde(skip)]
+    pub containers: containers::Containers,
+    #[serde(skip)]
+    pub dirty_containers: std::collections::BTreeSet<(u32, Place, Source)>,
     pub depots: BTreeMap<u32, fuel::Depot>,
     #[serde(skip)]
     changed_depot: Option<u32>,
@@ -414,6 +420,9 @@ impl Galaxy {
     pub(crate) fn manufactured_balance(&self, id: &str) -> i128 {
         let mut balance = i128::from(self.crafted.get(id).copied().unwrap_or(0))
             - i128::from(self.destroyed.get(id).copied().unwrap_or(0));
+        for bin in self.containers.values().flat_map(|bins| bins.values()) {
+            balance -= i128::from(bin.get(id).copied().unwrap_or(0));
+        }
         for x in self.exchanges.values() {
             for a in x.accounts.values() {
                 balance -= i128::from(a.goods.get(id).copied().unwrap_or(0));
@@ -1241,47 +1250,44 @@ impl World {
         }
         Ok(())
     }
-    fn hit(&mut self, id: usize, amount: u32) {
+    // Returns true on destruction. Resolve rewards only after return fire.
+    fn hit(&mut self, id: usize, amount: u32) -> bool {
         let p = &mut self.pilots[id];
         let system = p.record.system();
-        let hp = if matches!(p.record.ship.as_str(), "atlas" | "excavator") {
-            160
-        } else {
-            100
-        };
+        let owned = matches!(p.record.ship.as_str(), "atlas" | "excavator");
+        let hp = if owned { 160 } else { 100 };
+        let wild = system >= self.catalog.frontier.as_ref().unwrap().core;
+        let at_field = p.record.place == Place::Field;
         let profile = p.record.profile_mut();
-        profile.damage += amount;
-        if profile.damage < hp {
-            return;
+        if profile.damage + amount < hp {
+            profile.damage += amount;
+            return false;
         }
         let g = self.industry.frontier.get_or_insert_with(Default::default);
-        *g.wrecks.entry(system).or_default() += 1;
-        if profile.insured {
-            p.record.credits = p.record.credits.saturating_add(1500);
+        // Insurance tows the existing hull back with its prior damage and wear.
+        // A free replacement, police seizure or recovered hull yields no scrap.
+        let recovered = wild && owned && profile.insured;
+        if wild && at_field && owned && !recovered {
+            *g.wrecks.entry(system).or_default() += 1;
         }
-        let profile = p.record.profile_mut();
         if profile.target.take().is_some() {
             self.weapons
                 .remove(&combat::weapon_key(profile.weapon_ready_ms, id));
         }
         profile.insured = false;
         profile.clones += 1;
-        profile.damage = 0;
-        profile.vein = 0;
-        profile.system = 0;
-        profile.wear = 0;
-        profile.fitted = None;
-        profile.freight.clear();
-        for (k, n) in &p.record.cargo {
-            if self.catalog.items[k].manufactured {
-                *g.destroyed.entry(k.clone()).or_default() += u64::from(*n);
-            } else {
-                g.schedule_return(self.now, self.catalog.frontier.as_ref().unwrap(), k, *n);
-            }
+        if !recovered {
+            profile.damage = 0;
+            profile.wear = 0;
         }
-        p.record.cargo.clear();
-        p.record.ship = self.catalog.starter.clone();
-        p.record.fuel = self.catalog.ships[&p.record.ship].fuel_capacity;
+        profile.vein = 0;
+        profile.fitted = None;
+        g.wreck_hold(&mut p.record);
+        p.record.profile_mut().system = 0;
+        if !recovered {
+            p.record.ship = self.catalog.starter.clone();
+        }
+        p.record.fuel = 0;
         p.record.place = Place::Port;
         p.record.docked = true;
         if let Some((at, seq)) = p.deadline.take() {
@@ -1289,6 +1295,7 @@ impl World {
         }
         p.record.paused = !p.queue.is_empty();
         p.record.pause_after = false;
+        true
     }
     pub(crate) fn industry_wait(&self, id: usize) -> u64 {
         let key = station(&self.pilots[id].record);
@@ -1384,7 +1391,7 @@ impl World {
                 let pilot_ship = pilot.ship.clone();
                 let cost = self.catalog.ships[&pilot.ship].travel().jump_fuel;
                 let p = &mut self.pilots[id].record;
-                p.fuel = p.fuel.checked_sub(cost).ok_or(Failure::NoFuel)?;
+                p.fuel -= p.propulsion_cost(cost)?;
                 p.profile_mut().system = *to;
 
                 p.wear_by_use();
@@ -1852,11 +1859,128 @@ mod tests {
         w.frontier_action(0, &recruit).unwrap();
         assert_eq!(w.pilots.len(), 11);
         let before = w.pilots[0].credits();
-        w.hit(0, 200);
-        assert_eq!(w.pilots[0].credits(), before + 1500);
-        w.hit(0, 200);
-        assert_eq!(w.pilots[0].credits(), before + 1500);
+        let p = &mut w.pilots[0].record;
+        p.place = Place::Field;
+        p.docked = false;
+        let profile = p.profile_mut();
+        profile.system = 100;
+        profile.damage = 90;
+        profile.wear = 40;
+        assert!(w.hit(0, 100));
+        let p = &w.pilots[0].record;
+        let profile = p.profile.as_ref().unwrap();
+        assert_eq!((p.ship.as_str(), p.credits, p.fuel), ("atlas", before, 0));
+        assert_eq!(
+            (profile.damage, profile.wear, profile.insured),
+            (90, 40, false)
+        );
+        assert!(w.galaxy().unwrap().wrecks.is_empty());
+        w.pilots[0].record.profile_mut().system = 100;
+        w.pilots[0].record.place = Place::Field;
+        w.pilots[0].record.docked = false;
+        assert!(w.hit(0, 200));
+        assert_eq!(w.pilots[0].credits(), before);
+        assert_eq!(w.pilots[0].record.ship, w.catalog.starter);
+        assert_eq!(w.galaxy().unwrap().wrecks[&100], 1);
     }
+    #[test]
+    fn dumping_fuel_and_provoking_police_cannot_restock_a_pilot() {
+        use Action::{Dock, Fly, Undock};
+        let mut w = World::new(vec![Pilot::new(0); 2]);
+        let unload = Unload {
+            item: "fuel".into(),
+            units: 1200,
+        };
+        w.frontier_action(0, &unload).unwrap();
+        w.pilots[1].record.docked = false;
+        for death in 1..=3 {
+            w.submit(0, &[Undock, cmd(Target(Some(Aim::Pilot(1))))])
+                .unwrap();
+            while let Some(r) = w.step() {
+                r.outcome.unwrap();
+            }
+            let p = &w.pilots[0].record;
+            assert_eq!(
+                (p.fuel, p.credits, p.profile.as_ref().unwrap().clones),
+                (0, 0, death)
+            );
+            assert_eq!(w.frontier_action(0, &unload), Err(Failure::NoFuel));
+            assert_eq!(book(&w).accounts[&0].goods["fuel"], 1200);
+            assert!(w.galaxy().unwrap().wrecks.is_empty());
+        }
+        w.submit(0, &[Undock, Fly(Place::FuelDepot), Dock]).unwrap();
+        while let Some(r) = w.step() {
+            r.outcome.unwrap();
+        }
+        assert_eq!(
+            w.frontier_action(
+                0,
+                &SupplyFuel {
+                    units: 1,
+                    min_price: 1
+                }
+            ),
+            Err(Failure::NoFuel)
+        );
+        assert_eq!(w.pilots[0].credits(), 0);
+    }
+
+    #[test]
+    fn clone_can_reach_depot_without_tradeable_fuel() {
+        let mut w = start();
+        assert!(w.hit(0, 200));
+        w.submit(
+            0,
+            &[
+                Action::Undock,
+                Action::Fly(Place::FuelDepot),
+                Action::Dock,
+                Action::Refuel,
+            ],
+        )
+        .unwrap();
+        while let Some(r) = w.step() {
+            r.outcome.unwrap();
+        }
+        assert_eq!(w.pilots[0].record.fuel, 1200);
+        assert_eq!(w.pilots[0].credits(), 48800);
+    }
+
+    #[test]
+    fn police_void_insurance_without_a_payout_or_scrap() {
+        let mut w = start();
+        w.pilots[0].record.ship = "atlas".into();
+        w.frontier_action(0, &Insure).unwrap();
+        let before = w.pilots[0].credits();
+        for p in &mut w.pilots {
+            p.record.docked = false;
+            p.record.place = Place::Field;
+        }
+        w.frontier_action(0, &Target(Some(Aim::Pilot(1)))).unwrap();
+        w.step().unwrap().outcome.unwrap();
+        let p = &w.pilots[0].record;
+        assert_eq!(p.ship, w.catalog.starter);
+        assert_eq!(p.credits, before);
+        assert!(!p.profile.as_ref().unwrap().insured);
+        assert!(w.galaxy().unwrap().wrecks.is_empty());
+    }
+
+    #[test]
+    fn fatal_pirate_exchange_has_no_bounty_or_free_scrap() {
+        let mut w = start();
+        let p = &mut w.pilots[0].record;
+        p.docked = false;
+        p.place = Place::Field;
+        p.profile_mut().system = 100;
+        p.profile_mut().damage = 60;
+        let before = p.credits;
+        w.frontier_action(0, &Target(Some(Aim::Pirates))).unwrap();
+        w.step().unwrap().outcome.unwrap();
+        assert_eq!(w.pilots[0].credits(), before);
+        assert_eq!(w.pilots[0].record.profile.as_ref().unwrap().clones, 1);
+        assert!(w.galaxy().unwrap().wrecks.is_empty());
+    }
+
     #[test]
     fn lanes_security_wreck_and_clone() {
         let mut w = start();
@@ -1870,6 +1994,9 @@ mod tests {
         w.frontier_action(1, &Target(Some(Aim::Pilot(0)))).unwrap();
         w.step().unwrap();
         assert_eq!(w.pilots[1].record.profile.as_ref().unwrap().clones, 1);
+        assert!(w.galaxy().unwrap().wrecks.is_empty());
+        assert_eq!(w.pilots[1].record.fuel, 0);
+        w.pilots[1].record.fuel = 1200;
         w.pilots[1].record.docked = false;
         let rules = w.catalog.frontier.as_ref().unwrap();
         let (gate, wild) = (0..rules.core)
@@ -1893,11 +2020,12 @@ mod tests {
         assert_eq!(w.pilots[1].record.system(), 0);
         assert!(w.pilots[1].paused());
         assert_eq!(w.next_due_ms(), None);
-        w.frontier_action(0, &Salvage).unwrap();
         assert!(w.frontier_action(0, &Salvage).is_err());
         w.frontier_action(0, &Target(Some(Aim::Pirates))).unwrap();
         w.step().unwrap();
         assert!(w.frontier_action(0, &Target(Some(Aim::Pirates))).is_err());
+        w.frontier_action(0, &Salvage).unwrap();
+        assert!(w.frontier_action(0, &Salvage).is_err());
     }
     #[test]
     fn queued_build_recruit_recovery_and_recycling() {

@@ -59,9 +59,11 @@ function title(v) {
 }
 function action(a) {
   if (!a) return "Idle";
+  if (a === "Jettison") return "Jettison all cargo and freight";
   if (typeof a === "string") return title(a);
   if (a.Frontier) return action(a.Frontier);
   const [k, v] = Object.entries(a)[0];
+  if (k === "Scoop") return "Scoop " + v.units + " × " + title(v.item) + " · " + (v.source === "wreck" ? "Wreck" : "Jettisoned");
   if (k === "Fly")
     return "Fly to " + (v.Orbit !== undefined ? "orbit " + v.Orbit : v);
   if (k === "Target")
@@ -217,6 +219,14 @@ function places(s) {
         ) +
         (s.discovery ? stat("Anomaly", s.discovery.anomaly) : ""),
     );
+  for (const bin of obs?.containers ?? []) {
+    const location = s.pois.find(p => fmt(p.place) === fmt(bin.place));
+    if (point && point !== location) continue;
+    const source = bin.source === "wreck" ? "Wreck cargo" : "Jettisoned cargo";
+    html += section(source + " · " + (location?.name ?? fmt(bin.place)),
+      note(obs.live ? "Public · Scoop while undocked here" : "Last seen · " + time(obs.lastObserved)) +
+      Object.entries(bin.items).map(([item, units]) => stat(title(item), units)).join(""));
+  }
   const body = (p) =>
     '<button class="row ' +
     (p.id === focus ? "selected" : "") +
@@ -658,6 +668,11 @@ function changed(fresh, changes, closed) {
   schedule();
 }
 if (shared) {
-  game = fleet("ws://" + location.host + "/watch", location.hash.slice(1).split(":")[0], { onChange: changed });
+  game = fleet("ws://" + location.host + "/watch", location.hash.slice(1).split(":")[0], {
+    onChange: changed,
+    onFrame(frame) {
+      if (tab === "places" && frame.key === "intel/" + id) schedule();
+    }
+  });
   game.ready.catch(() => changed(false, [], true));
 } else start();

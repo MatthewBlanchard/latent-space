@@ -34,6 +34,12 @@ pub enum Place {
 pub enum Action {
     Frontier(Box<frontier::Command>),
     Undock,
+    Jettison,
+    Scoop {
+        source: frontier::Source,
+        item: String,
+        units: u32,
+    },
     Fly(Place),
     Mine,
     Dock,
@@ -101,20 +107,36 @@ pub const TRIP: [Action; 7] = [
 pub enum Failure {
     Frontier(String),
     InvalidLocation,
-    NoTargetingModule { item: String },
+    NoTargetingModule {
+        item: String,
+    },
     NoFuel,
-    InsufficientCredits { required: u64, available: u64 },
+    #[serde(rename = "Emergency propulsion needs an empty hold")]
+    EmergencyHoldNotEmpty,
+    InsufficientCredits {
+        required: u64,
+        available: u64,
+    },
     HoldFull,
     FieldEmpty,
-    MissingModule { required: String },
+    MissingModule {
+        required: String,
+    },
     FuelCapacityExceeded,
     CreditOverflow,
-    PriceChanged { lot_credits: u64 },
+    PriceChanged {
+        lot_credits: u64,
+    },
     InsufficientCargo,
     InvalidRecipient,
-    InsufficientStock { item: String, available: u32 },
+    InsufficientStock {
+        item: String,
+        available: u32,
+    },
     StockOverflow,
-    DemandChanged { remaining: u32 },
+    DemandChanged {
+        remaining: u32,
+    },
 }
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct FuelPurchase {
@@ -183,6 +205,46 @@ struct PilotRecord {
     #[serde(default)]
     queue_end: u64,
 }
+impl PilotRecord {
+    // Scheduling and execution use the same check. Installed fittings (including
+    // tanker capacity) are equipment, while portable tanks are cargo.
+    fn propulsion_cost(&self, normal: u32) -> Result<u32, Failure> {
+        if self.fuel >= normal {
+            Ok(normal)
+        } else if self.cargo.values().any(|&n| n > 0)
+            || self
+                .profile
+                .as_ref()
+                .is_some_and(|p| p.freight.values().any(|&n| n > 0))
+        {
+            Err(Failure::EmergencyHoldNotEmpty)
+        } else {
+            Ok(0)
+        }
+    }
+
+    fn flight(&self, c: &Catalog, to: Place) -> (u64, u32) {
+        let travel = c.ships[&self.ship].travel();
+        let ms = u64::from(travel.flight_ms);
+        if c.frontier
+            .as_ref()
+            .is_some_and(|r| r.near(self.system(), self.place, to))
+        {
+            (ms.div_ceil(4), travel.fuel_cost.div_ceil(2))
+        } else {
+            (ms, travel.fuel_cost)
+        }
+    }
+
+    fn travel_duration(&self, ms: u64, cost: u32) -> u64 {
+        match self.propulsion_cost(cost) {
+            Ok(0) => ms * 10,
+            Ok(_) => ms,
+            Err(_) => 250, // Report the blocked order without waiting for transit.
+        }
+    }
+}
+
 impl Pilot {
     pub fn new(mining_bonus_percent: u16) -> Self {
         Self {
@@ -269,7 +331,8 @@ impl Pilot {
             self.record.queue_cursor = self.record.cancelled.pop().unwrap().end;
         }
     }
-    fn duration(&self, action: &Action, ship: &Ship, now: u64) -> u64 {
+    fn duration(&self, action: &Action, catalog: &Catalog, now: u64) -> u64 {
+        let ship = &catalog.ships[&self.record.ship];
         match action {
             Action::Mine | Action::Cycle(_) | Action::Gather | Action::GatherTarget(_) => {
                 let rate = 100 + u64::from(self.record.mining_bonus_percent);
@@ -277,16 +340,23 @@ impl Pilot {
             }
             Action::Frontier(cmd) => match cmd.as_ref() {
                 frontier::Command::Jump(_) | frontier::Command::Traverse => {
-                    (u64::from(ship.travel().flight_ms) * 300).div_ceil(
+                    let travel = ship.travel();
+                    let ms = (u64::from(travel.flight_ms) * 300).div_ceil(
                         100 + u64::from(self.record.proficiency("navigation", "jump_drive", now)),
-                    )
+                    );
+                    self.record.travel_duration(ms, travel.jump_fuel)
                 }
                 _ => 250,
             },
-            Action::Fly(_) => u64::from(ship.travel().flight_ms),
+            Action::Fly(to) => {
+                let (ms, cost) = self.record.flight(catalog, *to);
+                self.record.travel_duration(ms, cost)
+            }
             Action::Dock | Action::Undock => 1000,
             Action::Swap(_) => 1000,
             Action::Refuel
+            | Action::Jettison
+            | Action::Scoop { .. }
             | Action::Sell
             | Action::Buy { .. }
             | Action::SellAt { .. }
@@ -394,7 +464,9 @@ impl World {
                 {
                     return Err("unknown item");
                 }
-                Action::Frontier(_) if self.catalog.frontier.is_none() => {
+                Action::Frontier(_) | Action::Jettison | Action::Scoop { .. }
+                    if self.catalog.frontier.is_none() =>
+                {
                     return Err("frontier unavailable");
                 }
                 Action::Swap(id)
@@ -434,16 +506,8 @@ impl World {
             {
                 self.industry_wait(id)
             } else {
-                let ms = p.duration(action, &self.catalog.ships[&p.record.ship], self.now);
-                if let Action::Fly(to) = action
-                    && self
-                        .catalog
-                        .frontier
-                        .as_ref()
-                        .is_some_and(|r| r.near(p.record.system(), p.record.place, *to))
-                {
-                    ms.div_ceil(4)
-                } else if matches!(action, Action::Gather | Action::GatherTarget(_))
+                let ms = p.duration(action, &self.catalog, self.now);
+                if matches!(action, Action::Gather | Action::GatherTarget(_))
                     && let Some(r) = self
                         .catalog
                         .frontier
@@ -512,33 +576,32 @@ impl World {
         let mut fill = None;
         let mut continuing = false;
         let remote = self.pilots[id].record.system() != 0;
-        let outcome = match action.lines() {
-            _ if remote && matches!(action, Action::Mine | Action::Cycle(_) | Action::Swap(_)) => {
+        let outcome = match &action {
+            Action::Mine | Action::Cycle(_) | Action::Swap(_) if remote => {
                 Err(Failure::InvalidLocation)
             }
-            None if matches!(action, Action::Frontier(_)) => {
-                let Action::Frontier(cmd) = &action else {
-                    unreachable!()
-                };
-                self.frontier_action(id, cmd)
-            }
-            None if matches!(action, Action::Gather | Action::GatherTarget(_)) => self
+            Action::Jettison => self.jettison(id).map(|items| moved = items),
+            Action::Scoop {
+                source,
+                item,
+                units,
+            } => self
+                .scoop(id, *source, item, *units)
+                .map(|items| moved = items),
+            Action::Frontier(cmd) => self.frontier_action(id, cmd),
+            Action::Gather | Action::GatherTarget(_) => self
                 .gather(id, &action, &mut moved)
                 .map(|more| continuing = more),
-            None if matches!(
-                action,
-                Action::Sell | Action::Trade(_) | Action::Buy { .. } | Action::SellAt { .. }
-            ) =>
-            {
+            Action::Sell | Action::Trade(_) | Action::Buy { .. } | Action::SellAt { .. } => {
                 self.trade(id, &action).map(|value| fill = Some(value))
             }
-            None if action == Action::Refuel => {
-                self.refuel(id).map(|purchase| refuel = Some(purchase))
-            }
-            Some(items) => self
-                .move_items(id, &action, items)
-                .map(|stock| moved = stock),
-            None => self.apply(id, &action),
+            Action::Refuel => self.refuel(id).map(|purchase| refuel = Some(purchase)),
+            _ => match action.lines() {
+                Some(items) => self
+                    .move_items(id, &action, items)
+                    .map(|stock| moved = stock),
+                None => self.apply(id, &action),
+            },
         };
         if outcome.is_ok()
             && (matches!(action, Action::Fly(_) | Action::Dock)
@@ -606,30 +669,14 @@ impl World {
                 }) {
                     return Err(InvalidLocation);
                 }
-                let travel = self.catalog.ships[&p.record.ship].travel();
-                let near = rules.is_some_and(|r| r.near(s, p.record.place, *to));
-                let cost = if near {
-                    travel.fuel_cost.div_ceil(2)
-                } else {
-                    travel.fuel_cost
-                };
-                p.record.fuel = p.record.fuel.checked_sub(cost).ok_or(NoFuel)?;
+                let (ms, cost) = p.record.flight(&self.catalog, *to);
+                p.record.fuel -= p.record.propulsion_cost(cost)?;
                 if self.catalog.frontier.is_some()
                     && (p.record.system() != 0
                         || matches!(p.record.ship.as_str(), "atlas" | "excavator"))
                 {
                     p.record.wear_by_use();
-                    p.record.work(
-                        self.now,
-                        "navigation",
-                        "piloting",
-                        10,
-                        if near {
-                            u64::from(travel.flight_ms).div_ceil(4)
-                        } else {
-                            u64::from(travel.flight_ms)
-                        },
-                    );
+                    p.record.work(self.now, "navigation", "piloting", 10, ms);
                 }
                 p.record.place = *to;
             }
@@ -793,13 +840,24 @@ mod tests {
             w.pilots[0].record.cargo.insert("ore".into(), cargo);
             let quote = w.catalog.ships["burrower"].travel();
             assert_eq!((quote.flight_ms, quote.fuel_cost), (6500, 30));
+            w.pilots[0].record.fuel = quote.fuel_cost + 1;
             w.step().unwrap().outcome.unwrap();
             let before = w.now;
             assert_eq!(w.next_due_ms(), Some(before + u64::from(quote.flight_ms)));
             w.step().unwrap().outcome.unwrap();
-            assert_eq!(w.pilots[0].record.fuel, 1200 - quote.fuel_cost);
-            w.pilots[0].record.fuel = 1;
-            assert_eq!(w.step().unwrap().outcome, Err(Failure::NoFuel));
+            assert_eq!(w.pilots[0].record.fuel, 1);
+            if cargo == 0 {
+                let before = w.now;
+                w.step().unwrap().outcome.unwrap();
+                assert_eq!(w.now - before, 10 * u64::from(quote.flight_ms));
+                assert_eq!(w.pilots[0].record.place, Place::Port);
+                assert_eq!(w.pilots[0].record.fuel, 1);
+                continue;
+            }
+            assert_eq!(
+                w.step().unwrap().outcome,
+                Err(Failure::EmergencyHoldNotEmpty)
+            );
             let p = &w.pilots[0];
             assert_eq!(
                 (p.record.place, p.record.fuel, p.ore()),
