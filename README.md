@@ -6,6 +6,14 @@ Latent Space is a multiplayer space game where you program your fleet. Write a s
 
 The war that shattered the empire destroyed Sol. From New Sol Gateway, you can reach 2,500 systems. Only 100 are policed. A mining run close to home pays for fuel. Farther out, you may need to build the depot yourself.
 
+## Why I built Latent Space
+
+I love playing SpaceMolt. When I ran into things I wished worked differently, I wanted a way to try out fixes and see how they felt in play. That’s why I started Latent Space as an open source alternative.
+
+I wanted other players to have that same freedom. If you think a mining run should pay more or pirates should be smarter, you can change the rules, run your own server and try it with friends.
+
+## Hosting goals
+
 Our [performance goal](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) is **100 concurrent players running 10,000 active bots** (100 each) on a single VPS for **$30/month or less**.
 
 That looks plausible given [short local tests](docs/benchmarks.md) with 10,000 bots and 100 connected clients, but bursts still miss our latency target and we haven’t verified the cost of a full day of mixed gameplay on a VPS.
