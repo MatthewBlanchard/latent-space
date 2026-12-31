@@ -7,7 +7,7 @@ use agentic_space::{Pilot, STARTER_TRIP, World};
 fn main() {
     let n = match std::env::args().nth(1).as_deref() {
         #[cfg(all(feature = "desktop", target_os = "linux"))]
-        None | Some("--headless") => {
+        None | Some("--headless") | Some("--combat") => {
             return desktop().unwrap_or_else(|e| {
                 eprintln!("{e:#}");
                 std::process::exit(1)
@@ -143,6 +143,12 @@ fn main() {
                 std::process::exit(1)
             });
         }
+        Some("combat") => {
+            return server::drill(None).unwrap_or_else(|e| {
+                eprintln!("Combat practice failed ({e:#})");
+                std::process::exit(1)
+            });
+        }
         Some("serve") => {
             return server::run(None, None).unwrap_or_else(|e| {
                 eprintln!("{e:#}");
@@ -151,7 +157,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "Usage: agentic-space [race|serve|validate|backup NEW_FILE|create-shared NAME...|rotate-key NAME]"
+                "Usage: agentic-space [race|serve|combat|validate|backup NEW_FILE|create-shared NAME...|rotate-key NAME]"
             );
             std::process::exit(2)
         }
@@ -247,7 +253,8 @@ fn desktop() -> anyhow::Result<()> {
         !cfg!(all(feature = "steam-client", not(steam_release))),
         "Steam client requires tools/package-steam.sh and the Steamworks SDK"
     );
-    let headless = env::args().nth(1).is_some();
+    let headless = env::args().nth(1).as_deref() == Some("--headless");
+    let drill = env::args().nth(1).as_deref() == Some("--combat");
     let (tx, rx) = std::sync::mpsc::channel();
     #[cfg(steam_release)]
     let online = Some(server::bridge::Session::steam()?);
@@ -257,7 +264,9 @@ fn desktop() -> anyhow::Result<()> {
         .transpose()?;
     // Discovery is optional on read-only installations. Explicit paths still work.
     let _ = sdk_install::register();
-    let thread = if let Some(session) = online {
+    let thread = if drill {
+        std::thread::spawn(move || server::drill(Some(tx)))
+    } else if let Some(session) = online {
         if headless {
             return server::bridge::run(session, None);
         }

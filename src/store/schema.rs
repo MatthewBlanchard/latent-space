@@ -441,16 +441,11 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
             w.due.insert(Reverse((at, seq, id)));
         }
         if let Some(profile) = &p.record.profile
-            && profile.target.is_some()
+            && let Some(due) = profile.combat_due()
         {
-            ensure!(
-                !p.record.docked && profile.weapon_ready_ms >= now,
-                "invalid weapon deadline"
-            );
-            w.weapons.insert(crate::frontier::combat::weapon_key(
-                profile.weapon_ready_ms,
-                id,
-            ));
+            ensure!(!p.record.docked && due >= now, "invalid weapon deadline");
+            w.weapons
+                .insert(crate::frontier::combat::weapon_key(due, id));
         }
         w.pilots.push(p);
     }

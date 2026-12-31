@@ -2,6 +2,9 @@ import { connect, formatCredits, stringifyJson } from "/examples/client.mjs";
 import { updateRoster } from "./access.mjs";
 import { fleet } from "/examples/fleet.mjs";
 import { createMap } from "./map.mjs";
+import { tactical } from "./tactical.mjs";
+const scope = tactical();
+document.getElementById("tactical").addEventListener("close", () => schedule(true));
 const $ = (id) => document.getElementById(id);
 const esc = (v) =>
   String(v ?? "").replace(/[<>&"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
@@ -66,6 +69,7 @@ function action(a) {
   if (k === "Scoop") return "Scoop " + v.units + " × " + title(v.item) + " · " + (v.source === "wreck" ? "Wreck" : "Jettisoned");
   if (k === "Fly")
     return "Fly to " + (v.Orbit !== undefined ? "orbit " + v.Orbit : v);
+  if (k === "Maneuver") return v ? v.mode+" · "+v.target : "Cut thrust";
   if (k === "Target")
     return v === null
       ? "Clear target"
@@ -350,6 +354,7 @@ function shipPanel() {
   return (
     html +
     portrait(title(p.ship), "Pilot " + pilot, "", shipArt(74)) +
+    (!p.docked ? '<button class="scope-open" data-scope="'+pilot+'">Tactical view</button>' : "") +
     section(
       "Ship status",
       stat("Credits", formatCredits(p.credits)) +
@@ -427,9 +432,10 @@ function event(d) {
       d.actions.length +
       (d.actions.length === 1 ? " action" : " actions");
   }
+  scope.event(r);
   if (r) {
-    desc = describeReceipt(r);
-    if (!r.weapon && !r.continuing && !r.outcome.Err) {
+    desc = r.motion ? "" : describeReceipt(r);
+    if (r.action && !r.continuing && !r.outcome.Err) {
       queues.get(n)?.shift();
       queueIds.get(n)?.shift();
     }
@@ -457,7 +463,7 @@ function event(d) {
   if (d.pilot_state) ships.set(n, d.pilot_state);
   if (d.inventory?.key.startsWith("pilot/"))
     ships.set(Number(d.inventory.key.slice(6)), d.inventory.value.state);
-  log.unshift([
+  if (!r?.motion) log.unshift([
     time(r?.at_ms ?? d.at_ms),
     (n !== undefined ? "Pilot " + n + " · " : "") + desc,
   ]);
@@ -465,6 +471,8 @@ function event(d) {
   schedule();
 }
 function render() {
+  scope.update(game,ships);
+  if (document.getElementById("tactical").open) return;
   const s = sys();
   if (!s) return;
   $("name").textContent = galaxy ? "Galaxy" : s.name;
@@ -572,7 +580,8 @@ $("panel").oninput = (e) => {
 };
 document.onclick = (e) => {
   const data = e.target.closest("button")?.dataset ?? {};
-  if (data.go !== undefined) go(+data.go);
+  if (data.scope !== undefined) scope.open(+data.scope);
+  else if (data.go !== undefined) go(+data.go);
   else if (data.poi) showPlace(data.poi);
   else if (data.pilot !== undefined) {
     pilot = +data.pilot;
@@ -607,11 +616,12 @@ function disconnected() {
 async function start() {
   try {
     game = await connect(
-      "ws://" + location.host + "/watch",
+      "ws://" + location.host + (location.pathname === "/drill" ? "/ws" : "/watch"),
       event,
       disconnected,
     );
     const snapshot = await game.request("subscribe");
+    scope.clock(snapshot.at_ms);
     ships = new Map(snapshot.pilots.map((p, i) => [i, p]));
     queues = new Map(snapshot.pilots.map((p, i) => [i, p.queue ?? []]));
     queueIds = new Map(snapshot.pilots.map((p, i) => [i, ids(p)]));
@@ -684,6 +694,8 @@ function changed(fresh, changes, closed) {
       queues.delete(id);
     }
     const r = value.receipt;
+    scope.event(r);
+    if (r?.motion) continue;
     const desc = r ? describeReceipt(r)
       : value.edit ? "Queue edited" : "Queue updated";
     log.unshift([time(r?.at_ms ?? value.at_ms), "Pilot " + n + " · " + desc]);

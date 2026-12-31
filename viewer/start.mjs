@@ -46,4 +46,4 @@ byId("sdk-download").onclick = () => {
 if (location.pathname === "/fleet") toolAccess(dialog);
 let started = false;
 try { started = localStorage.getItem("latent.viewer.started") === "1"; } catch {}
-if (!started) show();
+if (!started && location.pathname !== "/drill") show();

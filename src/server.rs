@@ -376,7 +376,7 @@ pub fn run(
     local_save: Option<String>,
     ready: Option<std::sync::mpsc::Sender<String>>,
 ) -> Result<()> {
-    serve(local_save, ready, None)
+    serve(local_save, ready, None, false)
 }
 
 // The starter owns stdin. Losing that pipe also ends practice if the
@@ -397,8 +397,12 @@ pub fn practice() -> Result<()> {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
         let _ = stop.send(());
     });
-    serve(Some(path), None, Some(closed))?;
+    serve(Some(path), None, Some(closed), false)?;
     Ok(dir.close()?)
+}
+
+pub fn drill(ready: Option<std::sync::mpsc::Sender<String>>) -> Result<()> {
+    serve(None, ready, None, true)
 }
 
 #[tokio::main]
@@ -406,10 +410,17 @@ async fn serve(
     local_save: Option<String>,
     ready: Option<std::sync::mpsc::Sender<String>>,
     shutdown: Option<oneshot::Receiver<()>>,
+    drill: bool,
 ) -> Result<()> {
     let practice = shutdown.is_some();
     let desktop = local_save.is_some();
-    let path = local_save
+    // A drill is always a new, disposable loopback world. Never modify a
+    // regular save or enable training controls on a shared viewer.
+    let temp = drill.then(tempfile::tempdir).transpose()?;
+    let path = temp
+        .as_ref()
+        .map(|t| t.path().join("duel.sqlite").to_string_lossy().into_owned())
+        .or(local_save)
         .unwrap_or_else(|| std::env::var("AGENTIC_DB").unwrap_or_else(|_| "agentic.sqlite".into()));
     let publisher = std::env::var_os("LATENT_STEAM_PUBLISHER_KEY").is_some();
     if publisher {
@@ -438,7 +449,40 @@ async fn serve(
         #[cfg(not(feature = "fleet-bench"))]
         Some(_) => anyhow::bail!("AGENTIC_BENCH_RATE requires fleet-bench"),
     };
-    let db = Store::open_world(&path, desktop)?;
+    if drill {
+        ensure!(!publisher && std::env::var_os("AGENTIC_FIXTURE").is_none());
+        drop(Store::open_world(&path, true)?);
+        let db = rusqlite::Connection::open(&path)?;
+        for id in 0..16 {
+            if id >= 2 {
+                db.execute(
+                    "INSERT INTO pilots(id,data) SELECT ?,data FROM pilots WHERE id=0",
+                    [id],
+                )?;
+            }
+            db.execute("UPDATE pilots SET data=json_set(data,'$.profile.system',?1,'$.docked',json('false'),'$.ship',?2) WHERE id=?3",
+                rusqlite::params![100 + id/2, if id%2==0 {"kestrel"} else {"atlas"},id])?;
+        }
+    }
+    let mut db = Store::open_world(&path, desktop || drill)?;
+    if drill {
+        for id in 0..2 {
+            let order = serde_json::from_value(json!({"Frontier":{"Maneuver":{
+                "mode":"Orbit","target":1-id,"distance":4800
+            }}}))?;
+            ensure!(matches!(
+                db.submit(
+                    0,
+                    Batch {
+                        pilot: id,
+                        request_id: format!("orbit-{id}"),
+                        actions: vec![order]
+                    }
+                )?,
+                Submission::Accepted(_)
+            ));
+        }
+    }
     ensure!(
         !publisher || db.steam_app_id()?.is_some(),
         "Steam service requires a Steam save"
@@ -486,6 +530,14 @@ async fn serve(
         .route("/ws", get(upgrade::<false>))
         .route("/health", get(|| async { "ok" }))
         .with_state(app.clone());
+    let router = if drill {
+        router.route(
+            "/drill",
+            get(|| async { axum::response::Html(include_str!("../viewer/index.html")) }),
+        )
+    } else {
+        router
+    };
     let router = match &hub {
         Some(h) => {
             let feed = h.clone();
@@ -503,7 +555,7 @@ async fn serve(
         }
         None => router,
     };
-    let port = if practice {
+    let port = if practice || (drill && ready.is_some()) {
         0
     } else {
         std::env::var("AGENTIC_PORT")
@@ -519,7 +571,8 @@ async fn serve(
         None
     };
     if let Some(tx) = ready {
-        tx.send(format!("http://{}/", listener.local_addr()?))?;
+        let route = if drill { "drill" } else { "" };
+        tx.send(format!("http://{}/{route}", listener.local_addr()?))?;
     }
     if practice {
         use std::io::Write;

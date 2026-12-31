@@ -261,3 +261,10 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
     },
   };
 }
+
+// Untouched ships do not need a stored physics record or a per-tick feed.
+export function arrivalBody(id) {
+  const angle = (id * 137508) % 360000, a = angle * Math.PI / 180000;
+  return {x:Math.round(3200*Math.cos(a)), y:Math.round(3200*Math.sin(a)),
+    vx:0, vy:0, heading:(angle+180000)%360000, at_ms:0};
+}

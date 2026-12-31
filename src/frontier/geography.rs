@@ -407,10 +407,25 @@ impl Sensors {
                     (id, p.place, &p.ship)
                 })
                 .collect::<Vec<_>>();
+            // Physical tracks belong to visible contacts. Keep commands, locks,
+            // cargo and fitting details private to each pilot's Org.
+            let tracks: BTreeMap<_, _> = here
+                .keys()
+                .take(32)
+                .filter_map(|&id| {
+                    let p = &w.pilots[id].record;
+                    let profile = p.profile.as_ref()?;
+                    (profile.flight.is_some() || profile.damage > 0)
+                        .then(|| (id, (p.body(id, w.now), profile.damage)))
+                })
+                .collect();
             for org in orgs {
                 departed.remove(&(s, org));
                 let mut v = w.observation(s, org);
                 v["contacts"] = json!(contacts);
+                if !tracks.is_empty() {
+                    v["tracks"] = json!(tracks);
+                }
                 v["count"] = json!(here.len());
                 out.push((Some(org), format!("intel/{s}"), v, None));
             }

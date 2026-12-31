@@ -15,7 +15,7 @@ pub use lines::Policy;
 mod skills;
 mod topology;
 use anyhow::ensure;
-pub use combat::{Aim, WeaponEvent};
+pub use combat::{Aim, Course, Mode, WeaponEvent};
 pub use geography::Geography;
 use serde_json::{Value, json};
 
@@ -249,6 +249,7 @@ pub enum Command {
     RepairHull,
     RepairWear,
     Target(Option<Aim>),
+    Maneuver(Option<Course>),
     Salvage,
 }
 #[derive(PartialEq, Eq, Serialize, Deserialize, Default, Debug, Clone)]
@@ -268,6 +269,8 @@ pub(crate) struct Profile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<Aim>,
     pub weapon_ready_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flight: Option<Box<combat::flight::Flight>>,
     #[serde(skip_serializing_if = "is_zero")]
     pub wear: u32,
     pub damage: u32,
@@ -1280,10 +1283,11 @@ impl World {
         if wild && at_field && owned && !recovered {
             *g.wrecks.entry(system).or_default() += 1;
         }
-        if profile.target.take().is_some() {
-            self.weapons
-                .remove(&combat::weapon_key(profile.weapon_ready_ms, id));
+        if let Some(due) = profile.combat_due() {
+            self.weapons.remove(&combat::weapon_key(due, id));
         }
+        profile.flight = None;
+        profile.target = None;
         profile.insured = false;
         profile.clones += 1;
         if !recovered {
@@ -1461,6 +1465,7 @@ impl World {
                 self.service(id, !matches!(cmd, RepairWear), !matches!(cmd, RepairHull))?;
             }
             Target(t) => self.set_target(id, *t)?,
+            Maneuver(order) => self.maneuver(id, *order)?,
             Salvage => {
                 require(
                     !pilot.docked && pilot.place == Place::Field,

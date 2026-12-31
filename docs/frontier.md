@@ -181,7 +181,7 @@ Run the [regional workload](benchmarks.md#regional-economy) for a repeatable com
 
 ### Combat orders
 
-- `{"Frontier":{"Target":1}}` selects pilot 1. Both ships must be undocked at the same location in the same system. The order takes 250 ms. A ready gun fires immediately when the order completes, then every 3,000 ms while the target stays valid. The current hulls have one weapon. A laser fitting increases damage.
+- `{"Frontier":{"Target":1}}` selects pilot 1. Both ships must be undocked at the same location in the same system. The order takes 250 ms. A ready gun fires when its target lies within 10 km and inside the forward firing arc. The standard cannon covers 180°. Fitting a laser narrows the arc to 120° and adds 25 base damage. A shot starts a 3,000 ms cooldown. An obstructed firing angle or excessive distance holds fire and costs no cooldown or wear. Without a maneuver order the pilot turns or closes range to acquire a firing solution.
 - `{"Frontier":{"Target":null}}` clears the target. Switching, clearing and reacquiring targets never shortens a cooldown. Changing location or docking clears your own lock. Range is checked again before every shot. Pilot orders resolve before shots at the same timestamp.
 - `{"Frontier":{"Target":"Pirates"}}` locks a pirate outpost at the field. All hive targets use the same weapon timer and return fire on each exchange when armed.
 - Firing continues while the pilot queue is empty, paused or busy. Use the target order to cease fire. The SDK exposes `profile.target` while locked and `profile.weapon_ready_ms` in simulation milliseconds. A `receipt.weapon` reports the target, damage and return damage. It has no queue action or action ID. A lost target produces a failed weapon receipt and clears the lock without pausing the pilot.
@@ -189,6 +189,32 @@ Run the [regional workload](benchmarks.md#regional-economy) for a repeatable com
 - `"Salvage"` recovers one plate from one wreck at a field. Wrecks are consumed once. Only uninsured Atlas and Excavator losses at wild fields leave player wrecks. Free hulls, police kills and recovered ships leave no scrap.
 
 This is a local simulation. Order matching scans a bounded book. NPC opening quotes, combat, skill gains and prices are initial balance values. No public server authentication, multi-machine migration or automated regional logistics controller is included.
+
+### Maneuvering
+
+Select an undocked pilot and open **Tactical view**. Ships at the same place move on a local 2D plane. The shaded sector is the selected ship’s firing arc. The dotted vector projects two seconds of drift. The regular viewer remains read-only. Run `./play combat` and open [the drill](http://127.0.0.1:4318/drill) for hands-on controls and eight disposable pairs of pilots.
+
+Gun and helm orders are independent. For example, pilot 0 can escort pilot 1 and fire at pilot 2. All three must be undocked at the same place. In policed space firing on a pilot is fatal to the attacker.
+
+```js
+await game.queueMany([{pilot: 0, request_id: "cover-hauler", actions: [
+  {Frontier: {Maneuver: {mode: "Escort", target: 1, distance: 1200}}},
+  {Frontier: {Target: 2}}
+]}]);
+```
+
+| Mode | Pilot behavior | Default distance |
+|---|---|---:|
+| Approach | Close to the requested distance and brake | 500 m |
+| Maintain | Close or back off and match target velocity | 5,000 m |
+| Orbit | Steer tangentially while correcting distance | 2,400 m |
+| Escort | Follow behind a moving leader | 1,200 m |
+| Withdraw | Accelerate directly away | Omit |
+| Face | Turn toward the target without thrust | Omit |
+
+Distances are in meters, from 200 to 20,000 inclusive. Use any weapon target, including a visible hive or scout. NPC targets occupy the local origin. A maneuver updates once per simulation second without blocking queued actions. A Kestrel turns up to 90° and gains up to 450 m/s per second, with a 900 m/s speed cap. Higher mass reduces turning and acceleration. Local thrust consumes no travel fuel. Coasting preserves velocity. Use `{"Frontier":{"Maneuver":null}}` to release the helm and `{"Frontier":{"Target":null}}` to cease fire. Leaving the location clears movement and targeting.
+
+A movement-only receipt has `motion: true` and no action ID. Read `pilot.profile.flight` for the current course and body. Body coordinates are meters, velocities are m/s, and heading is clockwise in thousandths of a degree from positive x. Between updates project the last body at constant velocity from `at_ms`. A ship without a flight record starts at `arrivalBody(pilotId)` from the JavaScript galaxy module. Live intelligence includes `tracks[id]` as a body and damage pair for moving or damaged contacts in the existing 32-contact window. Orders and gun locks stay private.
 
 ### Wild hives
 
