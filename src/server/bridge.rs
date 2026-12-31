@@ -100,7 +100,7 @@ pub async fn run(session: Session, ready: Option<std::sync::mpsc::Sender<String>
     });
     let routes = viewer::assets("/fleet")
         .route("/access", get(grants::list).post(grants::create))
-        .route("/access/:id", axum::routing::delete(grants::revoke))
+        .route("/access/{id}", axum::routing::delete(grants::revoke))
         .route("/watch", get(open::<true>))
         .route("/ws", get(open::<false>))
         .with_state(Arc::new(access));
@@ -109,7 +109,13 @@ pub async fn run(session: Session, ready: Option<std::sync::mpsc::Sender<String>
         tx.send(url)?;
     }
     eprintln!("Latent Space session {path}");
-    axum::serve(listener, routes).tcp_nodelay(true).await?;
+    axum::serve(
+        listener.tap_io(|io| {
+            let _ = io.set_nodelay(true);
+        }),
+        routes,
+    )
+    .await?;
     Ok(())
 }
 
@@ -117,7 +123,8 @@ async fn open<const WATCH: bool>(
     State(session): State<Arc<Access>>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    ws.max_message_size(65536)
+    ws.read_buffer_size(8192)
+        .max_message_size(65536)
         .on_upgrade(move |socket| async move {
             let _ = relay::<WATCH>(session, socket).await;
         })
@@ -143,9 +150,9 @@ async fn relay<const WATCH: bool>(session: Arc<Access>, mut local: WebSocket) ->
     };
     let Some((scope, mut expiry)) = grant else {
         local
-            .send(Message::Binary(wire::encode(
-                &json!({"error":"unauthorized"}),
-            )))
+            .send(Message::Binary(
+                wire::encode(&json!({"error":"unauthorized"})).into(),
+            ))
             .await?;
         return Ok(());
     };
@@ -162,25 +169,25 @@ async fn relay<const WATCH: bool>(session: Arc<Access>, mut local: WebSocket) ->
             .map_err(|_| anyhow::anyhow!("client stopped"))?;
         let Some(mut subscription) = rx.await? else {
             local
-                .send(Message::Binary(wire::encode(
-                    &json!({"error":"unauthorized"}),
-                )))
+                .send(Message::Binary(
+                    wire::encode(&json!({"error":"unauthorized"})).into(),
+                ))
                 .await?;
             return Ok(());
         };
         for packet in subscription.seed {
-            local.send(Message::Binary(packet.to_vec())).await?;
+            local.send(Message::Binary(packet)).await?;
         }
-        let mut pending = None;
+        let mut pending: Option<oneshot::Receiver<Vec<u8>>> = None;
         loop {
             tokio::select! {
                 update=subscription.feed.recv()=> {
                     // Lagging tools resubscribe without applying a partial stream.
-                    local.send(Message::Binary(update?.to_vec())).await?;
+                    local.send(Message::Binary(update?)).await?;
                 }
                 reply=async { pending.as_mut().unwrap().await }, if pending.is_some()=>{
                     pending = None;
-                    local.send(Message::Binary(reply?)).await?;
+                    local.send(Message::Binary(reply?.into())).await?;
                 }
                 msg=local.recv()=>{
                     let Some(Ok(Message::Binary(bytes)))=msg else {break};
@@ -188,11 +195,11 @@ async fn relay<const WATCH: bool>(session: Arc<Access>, mut local: WebSocket) ->
                     let request = wire::decode(&bytes)?;
                     ensure!(pending.is_none(),"one outstanding command per tool");
                     if let Err(code)=scope.check(&request) {
-                        local.send(Message::Binary(wire::encode(&json!({"error":code})))).await?;
+                        local.send(Message::Binary(wire::encode(&json!({"error":code})).into())).await?;
                         continue;
                     }
                     let (tx, rx) = oneshot::channel();
-                    subscription.commands.send((bytes,tx,valid.clone())).await.map_err(|_| anyhow::anyhow!("server disconnected"))?;
+                    subscription.commands.send((bytes.to_vec(),tx,valid.clone())).await.map_err(|_| anyhow::anyhow!("server disconnected"))?;
                     pending = Some(rx);
                 }
             }
@@ -207,14 +214,14 @@ async fn relay<const WATCH: bool>(session: Arc<Access>, mut local: WebSocket) ->
         result = live => return result,
     }
     local
-        .send(Message::Binary(wire::encode(
-            &json!({"error":"unauthorized"}),
-        )))
+        .send(Message::Binary(
+            wire::encode(&json!({"error":"unauthorized"})).into(),
+        ))
         .await?;
     Ok(())
 }
 
-type Packet = Arc<[u8]>;
+type Packet = Bytes;
 type Join = (String, oneshot::Sender<Option<Subscription>>);
 #[derive(Default)]
 struct Chart {
