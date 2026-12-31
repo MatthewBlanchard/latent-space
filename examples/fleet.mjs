@@ -89,10 +89,11 @@ export function fleet(
   }
   function start() {
     if (closed) return;
+    const inspect = packetReader();
     socket = open(url);
     socket.binaryType = "arraybuffer";
     socket.onopen = () =>
-      socket.send(encode({ token, chart_v1:map.galaxy.version??"", ...positions }));
+      socket.send(encode({ token, relative_v1: true, chart_v1:map.galaxy.version??"", ...positions }));
     socket.onmessage = ({ data }) => {
       onWire(data);
       const bytes = new Uint8Array(data);
@@ -103,7 +104,7 @@ export function fleet(
       }
       let records;
       try {
-        records = inspectPacket(bytes);
+        records = inspect(bytes);
       } catch {
         // Never advance either feed after a partially decoded batch.
         fresh = false;
@@ -265,14 +266,42 @@ export function fleet(
 }
 
 // Decode a complete delivery before exposing any change to the local cache.
-export function inspectPacket(input) {
+// A new decoder for every socket. Feed versions are independent and a
+// replay never references data from the previous connection.
+export function packetReader() {
+  const history = { public: [], org: [] };
+  return input => inspectPacket(input, history);
+}
+
+export function inspectPacket(input, history) {
   const packet = input instanceof Uint8Array ? input : new Uint8Array(input);
   const bytes = packet[0] === 2 ? unpack(packet) : packet;
   const records = [];
   function record(raw) {
-    const b = unpack(raw);
-    if (b[0] === 5) records.push([decode(b), raw]);
-    else if (b[0] < 2) {
+    let b, source;
+    if (raw[0] === 10 || raw[0] === 11) {
+      source = raw[0] === 10 ? "public" : "org";
+      const end = raw.length - (source === "public" ? 2 : 1);
+      const slot = raw[end] | ((raw[end + 1] ?? 0) << 8);
+      const basis = history?.[source][slot];
+      if (!basis) throw Error("Missing fleet basis");
+      b = unpack(raw.subarray(0, end), basis);
+      if (b[0] !== 5) throw Error("Invalid relative record");
+    } else b = unpack(raw);
+    if (b[0] === 5) {
+      const frame = decode(b);
+      if (source && frame.feed !== source) throw Error("Wrong fleet basis");
+      if (history && (frame.feed === "public" || frame.feed === "org")) {
+        const slots = history[frame.feed];
+        const isPublic = frame.feed === "public";
+        if (frame.snapshot) slots.length = 0;
+        else if (b.length <= 8192 && frame.key.startsWith(isPublic ? "industry/" : "intel/")) {
+          // Keep a private copy independent of the batch and observer callbacks.
+          slots[frame.version % (isPublic ? 1024 : 256)] = new Uint8Array(b);
+        }
+      }
+      records.push([frame, source ? b : raw]);
+    } else if (b[0] < 2) {
       for (const pair of markets(b)) records.push(pair);
     } else throw Error("Unknown gameplay record");
   }
