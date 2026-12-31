@@ -1219,3 +1219,32 @@ For shared worlds running at real speed the server rounds the next timer wake up
 Burst and paced runs completed about 308 and 301 trips per second respectively, each containing one undock, two flights, two gather cycles, one dock and one sale. This gives about 616 and 602 flights per second and the same rates for gathering. With the 16 ms window, burst CPU and peak memory rose slightly. Paced writes fell 6% and received payload fell 16% while database growth increased 2.5%. The 4 ms sample used less paced CPU but did little to reduce disk and network traffic. The 16 ms window prioritizes those costs while keeping command p95 below 50 ms in both tests.
 
 These are single samples with variable scheduling. Other builds or tests overlapped parts of the runs. A separate `node tests/mixed.mjs 500 --battle` check recorded 700 shots and 678 other results during combat, with zero backlog. The largest per-activity p99 upper bound from scheduled time to SDK delivery was 45.18 ms. This does not establish sustained capacity. Heap allocation counts, TLS and transport framing, remote latency, SDK processing cost and 24-hour VPS expenses remain unmeasured.
+
+### Comparing shared timer intervals
+
+On top of `f9b3f75`, build once with `cargo build --release --locked --features fleet-bench --bin agentic-space`. For each interval run the following with `ms` set to 16, 50 or 100. Only benchmark builds accept the override.
+
+```sh
+AGENTIC_BENCH_CADENCE_MS=$ms SPREAD_MS=1000 node tests/fleet.mjs
+AGENTIC_BENCH_CADENCE_MS=$ms SPREAD_MS=0 node tests/fleet.mjs
+AGENTIC_BENCH_CADENCE_MS=$ms node tests/mixed.mjs 500 --battle
+```
+
+The fleet runs used the same Linux host, filesystem and release binary. Each had 100 subscribed Orgs, 10,000 active pilots and a control connection. The first paced series ran in ascending interval order, followed by bursts in descending order. All delivered 100,000 ore with zero backlog and passed the privacy, replay and snapshot checks. Payload is received application data after login. Writes are process write bytes and growth includes the WAL. Admission measures command acknowledgment, which can interrupt timer sleep.
+
+| Interval and arrivals | Wall s | CPU s | Peak MiB | Written MB | Growth MB | Payload MB | Admission p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 16 ms paced | 33.256 | 2.17 | 84.5 | 158.67 | 48.25 | 14.89 | 7.47 / 8.82 |
+| 50 ms paced | 33.269 | 2.03 | 71.3 | 129.46 | 42.62 | 9.02 | 3.08 / 3.22 |
+| 100 ms paced | 33.322 | 1.62 | 68.5 | 124.37 | 43.45 | 7.57 | 7.99 / 8.60 |
+| 100 ms burst | 32.485 | 0.90 | 67.1 | 107.66 | 46.42 | 5.01 | 35.67 / 36.37 |
+| 50 ms burst | 32.532 | 1.20 | 67.5 | 107.43 | 46.10 | 5.13 | 44.86 / 45.76 |
+| 16 ms burst | 32.464 | 1.33 | 67.7 | 108.02 | 46.25 | 5.17 | 51.15 / 53.10 |
+| 50 ms paced repeat | 33.289 | 3.16 | 77.8 | 142.03 | 49.85 | 11.21 | 8.15 / 8.92 |
+| 16 ms paced repeat | 33.270 | 3.29 | 84.7 | 158.82 | 48.08 | 15.72 | 3.73 / 4.28 |
+
+At 50 ms, paced payload fell 29–39% and writes fell 11–18% relative to 16 ms. CPU varied substantially between runs and database growth moved in both directions. Burst traffic saw little change in writes or payload. The 16 ms burst missed the 50 ms admission target. These samples cannot establish a reliable difference in admission latency. Across intervals, paced runs averaged about 300 trips/s and bursts about 308 trips/s. Each trip includes one undock, one dock, one sale, two flights and two gather cycles.
+
+In separate 500-pilot mixed runs with five subscribers, the largest per-activity p99 upper bound from scheduled time to SDK delivery was 33.44 ms at 16 ms, 82.32 ms at 50 ms and 98.47 ms at 100 ms. Clock uncertainty was 4.2–5.3 ms. Each run had 700 shots, 100 losses, at least 668 civilian results during combat and zero backlog. These timings include processing and delivery. They do not isolate commit-to-subscriber latency.
+
+The real-time shared server now uses 50 ms. It captures most of the measured savings while limiting intentional waiting to 49 ms. At 100 ms the timer alone can consume 99 ms of the 100 ms action-start budget. Queued actions retain their original simulation deadlines. Local and accelerated worlds are unchanged. These short local runs exclude remote transport overhead, allocation counts and sustained VPS costs.
