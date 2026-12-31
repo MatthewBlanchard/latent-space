@@ -11,6 +11,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+use axum::{body::Bytes, serve::ListenerExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -126,13 +127,20 @@ impl Server {
             .map_err(|_| anyhow::anyhow!("admissions stopped"))?;
         Ok(rx.await?)
     }
-    async fn drive(&self) -> Result<()> {
+    async fn drive(&self, shared: bool) -> Result<()> {
         loop {
             let due = self.access(|s| {
                 s.advance(self.now())?;
                 Ok(s.due())
             })?;
             if let Some(at) = due {
+                // Align nearby fleet timers without advancing simulation early.
+                // Admissions still catch up immediately and interrupt this sleep.
+                let at = if shared && self.clock_rate == 1 {
+                    at.checked_next_multiple_of(16).unwrap_or(at)
+                } else {
+                    at
+                };
                 tokio::select! {
                 _=self.wake.notified()=>{},
                 _=tokio::time::sleep(Duration::from_millis(at.saturating_sub(self.now()).div_ceil(self.clock_rate)))=>{}
@@ -191,27 +199,32 @@ fn submissions(mut out: Vec<u8>, results: Vec<EncodedSubmission>) -> Vec<u8> {
     out
 }
 
-async fn handle<const WATCH: bool>(
-    app: &Server,
-    bytes: &[u8],
-    cursor: &mut Option<i64>,
-) -> Vec<u8> {
-    let Ok(mut frame) = wire::decode(bytes) else {
+async fn handle<const WATCH: bool>(app: &Server, bytes: &[u8], cursor: &mut Option<i64>) -> Bytes {
+    let Ok(frame) = wire::decode(bytes) else {
         return error(
             Value::Null,
             "invalid_packet",
             "expected a binary gameplay packet",
-        );
+        )
+        .into();
     };
     if let Some(key) = frame["chart"].as_str()
         && frame.as_object().is_some_and(|o| o.len() == 1)
     {
         return match app.access(|s| Ok(s.chart(key))) {
             Ok(Some(asset)) => asset,
-            Ok(None) => wire::encode(&json!({"cached":true})),
-            Err(_) => error(Value::Null, "storage_error", "chart unavailable"),
+            Ok(None) => wire::encode(&json!({"cached":true})).into(),
+            Err(_) => error(Value::Null, "storage_error", "chart unavailable").into(),
         };
     }
+    command::<WATCH>(app, frame, cursor).await.into()
+}
+
+async fn command<const WATCH: bool>(
+    app: &Server,
+    mut frame: Value,
+    cursor: &mut Option<i64>,
+) -> Vec<u8> {
     let id = frame
         .as_object_mut()
         .and_then(|o| o.remove("id"))
@@ -329,7 +342,7 @@ async fn session<const WATCH: bool>(mut socket: WebSocket, app: App) -> Result<(
                     if cursor!=previous{page.clear();}
                     reply
                 },
-                Some(Message::Text(_)) => error(Value::Null, "binary_required", "use binary gameplay v1"),
+                Some(Message::Text(_)) => error(Value::Null, "binary_required", "use binary gameplay v1").into(),
                 Some(Message::Close(_)) | None => break,
                 _ => continue,
             },
@@ -339,7 +352,7 @@ async fn session<const WATCH: bool>(mut socket: WebSocket, app: App) -> Result<(
                 let packet = page.pop_front()
                     .ok_or_else(|| anyhow::anyhow!("missing event {seq}"))?;
                 cursor = Some(seq);
-                let mut out=envelope("event",None); out.extend_from_slice(&packet[1..]); out
+                let mut out=envelope("event",None); out.extend_from_slice(&packet[1..]); Bytes::from(out)
             }
         };
         tokio::time::timeout(Duration::from_secs(15), socket.send(Message::Binary(frame)))
@@ -364,6 +377,7 @@ async fn upgrade<const WATCH: bool>(
         }
     }
     Ok(ws
+        .read_buffer_size(8192)
         .max_message_size(65536)
         .max_frame_size(65536)
         .on_upgrade(move |socket| async move {
@@ -493,7 +507,7 @@ async fn serve(
                 feed.restore_travel(s)?;
                 s.restore_fleet(|org, key, value| feed.restore(org, key, value))?;
                 let markets = feed.clone();
-                s.on_exchanges(move |updates| markets.exchange(updates));
+                s.on_exchanges(move |updates, intel| markets.exchange(updates, intel));
                 let station_feed = feed.clone();
                 s.on_stations(move |state| station_feed.stations(state));
                 s.on_results(move |events| feed.results(events));
@@ -536,10 +550,10 @@ async fn serve(
             None => std::future::pending().await,
         }
     }=>Ok(()),
-    result=app.drive()=>result,
+    result=app.drive(hub.is_some())=>result,
     result=app.admissions(rx)=>result,
     result=app.write_edits(edit_rx)=>result,
-    result=axum::serve(listener,router).tcp_nodelay(true)=>Ok(result?),
+    result=axum::serve(listener.tap_io(|io| {let _=io.set_nodelay(true);}),router)=>Ok(result?),
     }
 }
 

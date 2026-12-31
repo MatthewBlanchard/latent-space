@@ -1193,3 +1193,29 @@ Medians of three paired Linux release runs on the same filesystem with one Org a
 | Paced p50 / p95 / p99 | 6.69 / 41.85 / 42.58 | 1.33 / 2.49 / 3.60 |
 
 The shared link handles the burst in order, reducing opportunities for the server to group simultaneous admissions in one durable transaction. Burst latency and database writes increased. Disabling TCP buffering for local WebSocket traffic removed frequent delays around 40 ms in the paced case. The burst sample has only eight requests. This test excludes rendering, SDK process CPU, local WebSocket payloads, per-allocation counts, remote latency, TLS and sustained VPS costs. It measures client fanout independently of the 10,000-pilot server workload.
+
+### Shared sensor readings and fleet timer grouping
+
+After a commit, movement and destruction invalidate the affected systems' contact lists. Mining and combat can refresh the reading while retaining the encoded contacts. A system tracks how many undocked pilots each Org has present. The last departure sends a lost-contact update. Each refresh encodes at most two observation bodies, one for Orgs that surveyed the system and one for the rest. Each Org keeps its own version and replay history. The SDK still receives complete readings and keeps its own last observation when out of range.
+
+Axum 0.8 accepts shared byte buffers for single-frame sends, including chart downloads, cached public snapshots and desktop relay traffic. Batching, compression, per-Org envelopes and socket I/O still move bytes. The initial 128 KiB read buffer raised RSS at login from 30.8 to 43.4 MiB across 100 clients. Starting with 8 KiB brought that to 30.2 MiB. The command limit remains 64 KiB.
+
+Run `cargo test --release --locked --features fleet-bench --lib --bin agentic-space fanout -- --ignored --nocapture`. In a local sample, 1,000 resource refreshes took 0.146, 2.531 and 5.587 ms with zero, one and 100 present Orgs respectively, each with 100 undocked pilots. The contact buffer retained 1,024 bytes per occupied test system and nothing when empty. The separate five-version public snapshot test at 100 recipients took 41.101 ms rebuilding and 0.399 ms sharing, with a 30,316-byte encoded frame. These measurements exclude sockets and SDK work.
+
+Build `6843c57` and the feature branch with `cargo build --release --locked --features fleet-bench --bin agentic-space`. Run `node tests/fleet.mjs` and `SPREAD_MS=1000 node tests/fleet.mjs` against each binary using `AGENTIC_BIN`. The seeded workload on one Linux host and filesystem used 10,000 active pilots, 100 subscribed Org connections and a separate control socket. Each run delivered 100,000 ore with zero pending actions and verified isolation, local reads, replay and fresh snapshots. Admission and synthetic price delivery show p95 / p99 in milliseconds. Payload counts bytes received after login. Writes are Linux process writes and growth includes the WAL.
+
+| Build and arrivals | Wall s | Server CPU s | Peak MiB | Written MB | Growth MB | Payload MB | Admission ms | Price ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Base burst | 32.454 | 1.09 | 65.0 | 107.46 | 46.52 | 5.16 | 41.86 / 44.19 | 3.02 / 4.37 |
+| Base paced | 33.258 | 4.42 | 89.5 | 171.98 | 46.73 | 18.56 | 8.27 / 9.94 | 3.64 / 5.79 |
+| 4 ms burst | 32.455 | 0.93 | 68.2 | 108.40 | 46.25 | 5.17 | 46.84 / 48.14 | 1.51 / 2.42 |
+| 4 ms paced | 33.262 | 2.57 | 89.6 | 172.82 | 46.92 | 18.08 | 8.22 / 17.80 | 2.28 / 4.77 |
+| 16 ms burst | 32.484 | 1.14 | 68.1 | 107.74 | 46.33 | 5.15 | 35.85 / 37.38 | 1.67 / 2.47 |
+| 16 ms paced | 33.248 | 3.75 | 86.0 | 161.45 | 47.89 | 15.66 | 8.98 / 9.36 | 4.24 / 8.50 |
+| 16 ms paced repeat | 33.255 | 3.72 | 86.8 | 161.06 | 48.02 | 15.95 | 8.50 / 9.09 | 3.64 / 5.69 |
+
+For shared worlds running at real speed the server rounds the next timer wake up to a 16 ms boundary. This adds at most 15 ms of intentional waiting. Commands can interrupt sleep and still settle due actions immediately. The scheduler retains each original simulation time, receipt and commit guarantee. Local and accelerated worlds keep their previous timing.
+
+Burst and paced runs completed about 308 and 301 trips per second respectively, each containing one undock, two flights, two gather cycles, one dock and one sale. This gives about 616 and 602 flights per second and the same rates for gathering. With the 16 ms window, burst CPU and peak memory rose slightly. Paced writes fell 6% and received payload fell 16% while database growth increased 2.5%. The 4 ms sample used less paced CPU but did little to reduce disk and network traffic. The 16 ms window prioritizes those costs while keeping command p95 below 50 ms in both tests.
+
+These are single samples with variable scheduling. Other builds or tests overlapped parts of the runs. A separate `node tests/mixed.mjs 500 --battle` check recorded 700 shots and 678 other results during combat, with zero backlog. The largest per-activity p99 upper bound from scheduled time to SDK delivery was 45.18 ms. This does not establish sustained capacity. Heap allocation counts, TLS and transport framing, remote latency, SDK processing cost and 24-hour VPS expenses remain unmeasured.

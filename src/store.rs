@@ -94,11 +94,12 @@ struct InventoryUpdate {
 }
 pub type CommittedResult = (usize, Vec<u8>, Option<(String, Value)>, usize);
 pub type ExchangeUpdate = (Option<usize>, String, Value, Option<Value>);
-type ExchangeListener = Box<dyn FnMut(Vec<ExchangeUpdate>) + Send>;
+pub type SensorUpdate = (usize, u32, axum::body::Bytes);
+type ExchangeListener = Box<dyn FnMut(Vec<ExchangeUpdate>, Vec<SensorUpdate>) + Send>;
 type Listener = Box<dyn FnMut(&mut Vec<CommittedResult>) + Send>;
 
 pub struct Store {
-    chart: std::sync::OnceLock<(String, Vec<u8>)>,
+    chart: std::sync::OnceLock<(String, axum::body::Bytes)>,
     sensors: crate::frontier::geography::Sensors,
     listener: Option<Listener>,
     exchange_listener: Option<ExchangeListener>,
@@ -266,14 +267,14 @@ impl Store {
         self.cursor
     }
     // The immutable asset is built once from the world's pinned rules.
-    pub fn chart(&self, known: &str) -> Option<Vec<u8>> {
+    pub fn chart(&self, known: &str) -> Option<axum::body::Bytes> {
         let (key, block) = self.encoded_chart();
         (known != key).then(|| block.clone())
     }
     pub fn chart_version(&self) -> &str {
         &self.encoded_chart().0
     }
-    fn encoded_chart(&self) -> &(String, Vec<u8>) {
+    fn encoded_chart(&self) -> &(String, axum::body::Bytes) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         self.chart.get_or_init(|| {
             let data = self.world.chart_data();
@@ -288,7 +289,7 @@ impl Store {
             wire::write(&mut bytes, &Value::from(key.as_str()));
             let mut packed = vec![4];
             packed.extend(lz4_flex::compress_prepend_size(&bytes));
-            (key, packed)
+            (key, packed.into())
         })
     }
     pub fn star(&self, id: u32) -> Value {
@@ -339,19 +340,19 @@ impl Store {
             skill_status: pilot.record.skill_status(world.now),
         }
     }
-    pub fn on_exchanges(&mut self, mut publish: impl FnMut(Vec<ExchangeUpdate>) + Send + 'static) {
+    pub fn on_exchanges(
+        &mut self,
+        mut publish: impl FnMut(Vec<ExchangeUpdate>, Vec<SensorUpdate>) + Send + 'static,
+    ) {
         if let Some(g) = self.world.galaxy() {
             let mut initial = crate::frontier::FeedChanges::default();
             initial.restore(g);
             let mut updates = initial.updates(&self.world);
             updates.extend(self.world.initial_updates());
-            self.sensors.refresh(
-                &self.world,
-                0..self.world.pilots.len(),
-                Default::default(),
-                &mut updates,
-            );
-            publish(updates);
+            let intel =
+                self.sensors
+                    .refresh(&self.world, 0..self.world.pilots.len(), Default::default());
+            publish(updates, intel);
         }
         self.exchange_listener = Some(Box::new(publish));
     }
@@ -493,7 +494,7 @@ impl Store {
             let mut station_dirty = false;
             let mut last_sale = None;
             let mut frontier_dirty = false;
-            let mut seen = std::collections::BTreeSet::new();
+            let mut moved = std::collections::BTreeSet::new();
             let mut changed_sites = std::collections::BTreeSet::new();
             let mut surveys = std::collections::BTreeSet::new();
             let mut factories = std::collections::BTreeSet::new();
@@ -577,6 +578,35 @@ impl Store {
                         _ => None,
                     });
                     let mut other = victim;
+                    if feed_changes.is_some() && receipt.outcome.is_ok() {
+                        use crate::frontier::Command;
+                        let id = receipt.pilot;
+                        let system = w.pilots[id].record.system();
+                        if receipt.weapon.is_some() {
+                            // Only destruction removes a contact. The old system
+                            // is invalidated by the presence index on departure.
+                            if w.pilots[id].record.docked {
+                                moved.insert(id);
+                            } else {
+                                changed_sites.insert(system);
+                            }
+                            if let Some(target) = victim && w.pilots[target].record.docked {
+                                moved.insert(target);
+                            }
+                        } else if let Some(action) = &receipt.action {
+                            match action {
+                                Action::Dock | Action::Undock | Action::Fly(_) | Action::Swap(_) => { moved.insert(id); }
+                                Action::Frontier(cmd) => match **cmd {
+                                    Command::Jump(_) | Command::Traverse => { moved.insert(id); }
+                                    Command::Recruit(_) => { moved.insert(count); }
+                                    Command::Survey | Command::Salvage => { changed_sites.insert(system); }
+                                    _ => {}
+                                },
+                                Action::Gather | Action::GatherTarget(_) | Action::Cycle(_) | Action::Mine => { changed_sites.insert(system); }
+                                _ => {}
+                            }
+                        }
+                    }
                     if receipt.weapon.is_some() {
                         changed_frontier = receipt.outcome.is_ok();
                     } else if receipt.outcome.is_ok() && let Some(action) = &receipt.action {
@@ -719,7 +749,6 @@ impl Store {
                 let mut write = db.prepare_cached(schema::UPDATE_PILOT)?;
                 let mut prune =
                     db.prepare_cached("DELETE FROM queue_batches WHERE pilot=? AND end_pos<=?")?;
-                if feed_changes.is_some(){seen=pilots.clone();}
                 for id in pilots {
                     let p = &w.pilots[id];
                     schema::write_pilot(&mut write, id, p)?;
@@ -742,8 +771,7 @@ impl Store {
             })?;
             if let (Some(feed), Some(publish)) = (feed_changes, &mut self.exchange_listener) {
                 let mut updates = feed.updates(&self.world);
-                self.sensors
-                    .refresh(&self.world, seen, changed_sites, &mut updates);
+                let intel = self.sensors.refresh(&self.world, moved, changed_sites);
                 for (org, s) in surveys {
                     updates.push((
                         Some(org),
@@ -760,7 +788,7 @@ impl Store {
                         None,
                     ));
                 }
-                publish(updates);
+                publish(updates, intel);
             }
             if station_dirty && let Some(publish) = &mut self.station_listener {
                 publish(self.world.stations());
