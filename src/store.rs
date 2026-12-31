@@ -1,6 +1,7 @@
 //! Single writer. Readers only observe committed state through the server lock.
 use crate::wire;
 mod controls;
+mod extraction;
 mod schema;
 mod workers;
 pub use controls::{Change, Edit};
@@ -520,6 +521,7 @@ impl Store {
                 let mut items = std::collections::BTreeSet::new();
                 let mut bins = std::collections::BTreeSet::new();
                 let mut insert = db.prepare_cached("INSERT INTO events VALUES(?,?)")?;
+                let mut field = extraction::Cycle::default();
                 let mut remaining = 512;
                 while remaining > 0 {
                     remaining -= 1;
@@ -728,7 +730,7 @@ impl Store {
                         }
                     }
                     frontier_dirty |= changed_frontier;
-                    let mut event = wire::Record::new();
+                    let mut event = wire::Record::with_capacity(1024);
                     event.typed("type", "result")?;
                     event.typed("cursor", cursor)?;
                     event.typed("delivered", &w.delivered())?;
@@ -736,7 +738,12 @@ impl Store {
                     event.typed("field_ore", &w.field["ore"])?;
                     event.typed("field", &w.field)?;
                     event.typed("depot", &w.depot)?;
-                    if let Some(shot) = &receipt.weapon && state.record.docked {
+                    let gathering = waves && state.record.system() == 0
+                        && matches!(receipt.action, Some(Action::Gather | Action::GatherTarget(_)));
+                    let reuse = gathering && field.begin(w, *cursor, receipt.pilot);
+                    if gathering && !state.record.docked && w.catalog.frontier.is_some() {
+                        field.observation(w, &receipt, &mut event);
+                    } else if let Some(shot) = &receipt.weapon && state.record.docked {
                         event.field("observation", &w.observation(shot.system, state.record.org));
                     } else if !state.record.docked && w.catalog.frontier.is_some() {
                         event.field("observation", &w.observation(state.record.system(), state.record.org));
@@ -751,14 +758,18 @@ impl Store {
                         }
                     }
                     // Only these fields can enter the private projection.
-                    let mut projection = streaming.then(wire::Record::new);
+                    let mut projection = streaming.then(|| wire::Record::with_capacity(640));
                     let mut shared = |name, bytes: &[u8]| {
                         if let Some(org) = &mut projection {
                             org.encoded(name, bytes);
                         }
                     };
                     shared("receipt", event.typed("receipt", &receipt)?);
-                    shared("state", event.typed("pilot_state", &state)?);
+                    if gathering {
+                        shared("state", field.state(reuse, &mut event, &state)?);
+                    } else {
+                        shared("state", event.typed("pilot_state", &state)?);
+                    }
                     if let Some(update) = &inventory {
                         let bytes = event.typed("inventory", update)?;
                         // Victim state belongs exclusively to the target feed.
