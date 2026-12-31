@@ -1,8 +1,8 @@
-import { toolAccess } from "./access.mjs";
+import { agentPrompt, toolAccess } from "./access.mjs";
 const byId = id => document.getElementById(id);
 const dialog = byId("welcome");
 const prompt = byId("prompt");
-prompt.value = `Help me start in Latent Space. Download the SDK from ${location.origin}/latent-space-sdk.zip and read README.md. Check languages.json for my binding, methods.json for method names and starters.json for examples. Use JSON Lines if my language is unlisted. Connect to ${location.origin.replace(/^http/, "ws")}/ws and inspect my pilots, queues and ore demand. If pilot 0 is idle at port and a profitable first trip is available, queue one mining trip and report the result. Leave any existing orders intact.`;
+prompt.value = agentPrompt(`Connect to ${location.origin.replace(/^http/, "ws")}/ws and inspect my pilots, queues and ore demand. If pilot 0 is idle at port and a profitable first trip is available, queue one mining trip and report the result. Leave any existing orders intact.`);
 function show() {
   byId("agent-help").hidden = byId("sdk-help").hidden = true;
   if (location.pathname !== "/fleet") byId("ask").setAttribute("aria-expanded", "false");
