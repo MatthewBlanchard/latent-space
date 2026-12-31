@@ -216,6 +216,8 @@ For example, a rejected sale should report `DEMAND_CHANGED`, requested quantity 
 
 ## Speed and reliability at 10,000 concurrent pilots
 
+The [shared-world navigation workers](benchmarks.md#shared-world-navigation-workers) handle simultaneous independent navigation on the live server. The server orders shared operations, writes one SQLite transaction per group and publishes committed results to Org feeds. Pilots can move between systems without moving their durable records.
+
 The [per-system queue experiment](benchmarks.md#per-system-action-queues) compares one, two, four and eight workers with the same durable queues. It measures processing cost and deadline lateness separately from the WebSocket fleet benchmark.
 
 Performance is a release requirement. Follow the [project performance policy](../AGENTS.md) for each major system and compare results against the [documented benchmarks](benchmarks.md#real-time-pilot-benchmark).
