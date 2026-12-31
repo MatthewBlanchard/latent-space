@@ -8,6 +8,8 @@ The war that shattered the empire destroyed Sol. From New Sol Gateway, you can r
 
 Our [performance goal](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) is **100 concurrent players running 10,000 active bots** (100 each) on a single VPS for **$30/month or less**.
 
+That looks plausible given [short local tests](docs/benchmarks.md) with 10,000 bots and 100 connected clients, but bursts still miss our latency target and we haven’t verified the cost of a full day of mixed gameplay on a VPS.
+
 ## Play locally
 
 You’ll need Bash, a current stable Rust toolchain and Node.js 24 for this example.
