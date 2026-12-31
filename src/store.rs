@@ -1185,6 +1185,28 @@ mod tests {
         }
     }
     #[test]
+    fn rounded_wakes_preserve_queued_trip_deadlines() -> Result<()> {
+        let run = |cadence: u64| -> Result<Vec<Value>> {
+            let mut store = Store::open(":memory:")?;
+            // Start off the timer boundary so each wake has time to carry forward.
+            store.submit(1, trip())?;
+            while let Some(at) = store.world.next_due_ms() {
+                store.advance(at.next_multiple_of(cadence))?;
+            }
+            assert_eq!(store.world.pilots()[0].credits(), 2000);
+            (2..=store.cursor())
+                .map(|cursor| Ok(wire::decode(&store.event(cursor)?.unwrap())?))
+                .collect()
+        };
+        let exact = run(1)?;
+        assert_eq!(exact.len(), 7);
+        for cadence in [16, 50, 100] {
+            assert_eq!(run(cadence)?, exact);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn civilian_purchase_recovers_once_after_failed_commit() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("station");

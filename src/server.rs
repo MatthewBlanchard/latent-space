@@ -128,6 +128,14 @@ impl Server {
         Ok(rx.await?)
     }
     async fn drive(&self, shared: bool) -> Result<()> {
+        let cadence_ms: u64 = 50;
+        #[cfg(feature = "fleet-bench")]
+        let cadence_ms = match std::env::var("AGENTIC_BENCH_CADENCE_MS").as_deref() {
+            Ok("16") => 16,
+            Ok("100") => 100,
+            Ok("50") | Err(std::env::VarError::NotPresent) => cadence_ms,
+            _ => anyhow::bail!("AGENTIC_BENCH_CADENCE_MS must be 16, 50 or 100"),
+        };
         loop {
             let due = self.access(|s| {
                 s.advance(self.now())?;
@@ -137,7 +145,7 @@ impl Server {
                 // Align nearby fleet timers without advancing simulation early.
                 // Admissions still catch up immediately and interrupt this sleep.
                 let at = if shared && self.clock_rate == 1 {
-                    at.checked_next_multiple_of(16).unwrap_or(at)
+                    at.checked_next_multiple_of(cadence_ms).unwrap_or(at)
                 } else {
                     at
                 };

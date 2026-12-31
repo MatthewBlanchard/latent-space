@@ -50,7 +50,7 @@ export function battle() {
         assert.equal(p.docked, lost);
         assert.equal(p.pending, 0);
         assert.equal(p.paused, false);
-        assert.equal(p.fuel, 1200);
+        assert.equal(p.fuel, lost ? 0 : 1200);
         assert.equal(p.credits, 5100);
       }
       assert.equal(shots, 700);
