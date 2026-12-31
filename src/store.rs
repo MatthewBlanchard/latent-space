@@ -761,6 +761,9 @@ impl Store {
                     schema::write_storage(db, &key, w.storage.get(&key))?;
                 }
                 if let Some(g) = w.industry.frontier.as_mut() && !g.dirty_containers.is_empty() {
+                    if feed_changes.is_some() {
+                        changed_sites.extend(g.dirty_containers.iter().map(|entry| entry.0));
+                    }
                     schema::checkpoint_containers(db, g)?;
                 }
                 if station_dirty || frontier_dirty {

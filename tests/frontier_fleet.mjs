@@ -60,8 +60,8 @@ try {
   ]}]);
   await until(()=>a.pilot(2));
   await assert.rejects(b.inspectQueue(2),/invalid fleet/);
-  await a.queueMany([{pilot:2,request_id:"travel",actions:["Undock",action({Jump:destination}),"Dock"]}]);
-  await until(()=>b.pilot(1).profile.clones===1 && a.pilot(2).profile.system===destination &&
+  await a.queueMany([{pilot:2,request_id:"travel",actions:["Undock",action({Jump:destination}),action({Jump:100}),"Dock"]}]);
+  await until(()=>b.pilot(1).profile.clones===1 && a.pilot(2).profile.system===100 && a.pilot(2).fuel===1000 &&
     a.pilot(2).docked && a.pilot(0).profile.freight.plate===1);
   const verify=async()=>{
     assert.equal(a.galaxy.systems.get(100).stations.length,1);
@@ -79,8 +79,8 @@ try {
     assert.deepEqual(a.galaxy.systems.get(100).intelligence.containers,
       [{place:"Port",source:"jettison",items:{circuit:1}}]);
     assert.deepEqual(b.pilot(1).profile.freight,{});
-    assert.equal(a.pilot(2).profile.system,destination);
-    assert.equal(a.pilot(2).fuel,1100);
+    assert.equal(a.pilot(2).profile.system,100);
+    assert.equal(a.pilot(2).fuel,1000);
     assert.equal((await a.inspectQueue(2)).entries.length,0);
     await assert.rejects(b.inspectQueue(2),/invalid fleet/);
   };
