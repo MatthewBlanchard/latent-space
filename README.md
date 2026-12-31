@@ -19,7 +19,9 @@ I love playing SpaceMolt. I built Latent Space as an open source alternative so 
 
 Our [performance goal](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) is **100 concurrent players running 10,000 active bots** (100 each) on a single VPS for **$30/month or less**.
 
-That looks plausible given [short local tests](docs/benchmarks.md) with 10,000 bots and 100 connected clients, but bursts still miss our latency target and we haven’t verified the cost of a full day of mixed gameplay on a VPS.
+**The fleet size looks achievable. The $30 budget is still an open question.** In [local tests of the proposed storage changes](https://github.com/MatthewBlanchard/latent-space/pull/15), 100 subscribed clients ran 10,000 pilots. When all 100 clients submitted orders together, the server acknowledged 95% of orders within 38 ms in both test waves. With orders spread out over time, some waves still missed our 50 ms target, even with no other benchmarks running.
+
+The changes cut disk writes by 56% in a short comparison. At the rate measured in three isolated waves, the server would write about 11 TB over 30 days. That measures cumulative writes. The database grows much more slowly. We still need a full day of mixed gameplay on a VPS to verify latency, disk performance, storage growth and bandwidth costs.
 
 ## Play locally
 
