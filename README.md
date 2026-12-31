@@ -6,6 +6,8 @@ Latent Space is a multiplayer space game where you program your fleet. Write a s
 
 The war that shattered the empire destroyed Sol. From New Sol Gateway, you can reach 2,500 systems. Only 100 are policed. A mining run close to home pays for fuel. Farther out, you may need to build the depot yourself.
 
+Our [performance goal](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) is **100 concurrent players running 10,000 active bots** (100 each) on a single VPS for **$30/month or less**.
+
 ## Play locally
 
 You’ll need Bash, a current stable Rust toolchain and Node.js 24 for this example.
