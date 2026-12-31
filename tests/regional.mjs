@@ -41,7 +41,7 @@ try {
   assert.equal(client.pilot(0).fuel, 1180);
   assert.equal(client.pilot(0).used_volume, 5);
   assert.deepEqual(client.pilot(0).cargo, { ore: 5 });
-  assert.equal(client.frontier().mined[dest], 10);
+  assert.equal(client.frontier().reserves[dest][0], Math.ceil(system.asteroidBelts[0].capacity/2)-10);
   client.close();
   await host.stop();
   host = server(path);

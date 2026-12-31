@@ -177,15 +177,14 @@ function places(s) {
       html += section(
         "Resources",
         stat("Specialty", title(s.specialty)) +
-          stat("Capacity", point.capacity ?? "Shared") +
-          (point.recoveryMsPerUnit
-            ? stat("Density", point.densityPercent + "%") +
-              stat("Recovery", "1 unit every " + (point.recoveryMsPerUnit / 1000).toFixed(1) + " s")
+          (point.densityPercent
+            ? stat("Starting stock", point.capacity) + stat("Density", point.densityPercent + "%")
             : "") +
+          stat("Replenishment", "Galaxy-wide recycling") +
           (!obs
             ? note("Outside sensor coverage")
             : typeof obs.remaining === "number"
-              ? stat("Remaining", obs.remaining)
+              ? Object.entries(obs.stock).map(([k,n]) => stat(title(k),n)).join("")
               : Object.entries(obs.remaining)
                   .map(([k, n]) => stat(title(k), n))
                   .join("")),
@@ -193,7 +192,7 @@ function places(s) {
       for (const d of point.deposits)
         html += section("Deposit " + d.index,
           stat("Materials", d.materials.map(title).join(", ")) +
-          stat("Remaining", (d.remaining ?? "?") + " / " + d.size) +
+          d.materials.map((k,i) => stat(title(k),d.stock?.[i] ?? "?")).join("") +
           stat("Density", d.density_percent + "%"));
     } else {
       html += section("Navigation", stat("Chart ID", point.id));

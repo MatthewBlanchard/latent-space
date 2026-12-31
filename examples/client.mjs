@@ -42,13 +42,10 @@ export async function connect(url, onEvent, onDisconnect = () => {}) {
     const d = message.data;
     if (d?.frontier) frontier = d.frontier;
     if (d?.frontier_patch && frontier) {
-      const { exchanges, jobs, belt, depot, ...fields } = d.frontier_patch;
+      const { exchanges, jobs, reserves, depot, ...fields } = d.frontier_patch;
       if (depot) frontier.depots[depot[0]] = depot[1];
-      if (belt) {
-        const [id, mined, epoch] = belt;
-        frontier.mined[id] = mined;
-        frontier.epochs[id] = epoch;
-      }
+      if (reserves) Object.assign(frontier.reserves, reserves);
+      if (d.job === "Renew" || (d.job?.Review && reserves)) map.replenish(reserves, d.field);
       Object.assign(frontier, fields);
       for (const [key, update] of Object.entries(exchanges ?? {})) {
         const book = frontier.exchanges[key] ??= {accounts:{}};

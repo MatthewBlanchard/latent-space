@@ -362,7 +362,7 @@ Some resources occur only in particular regions. An Org that needs a distant mat
 
 Pilots return as clones after death. Skill retention, revival location, cost and delay remain open. Tune everyday danger through playtesting. Track how often ordinary freight runs end in losses and how much demand those losses create for replacement ships.
 
-Deposits deplete through gathering. [Galactic equilibrium](GOVERNMENT.md#galactic-equilibrium) governs the supply of new deposits. Stagger their appearance across locations and time so scouts have a reason to revisit familiar systems. Prices remain player-driven. The current demo has a finite field and no regeneration yet.
+Deposits deplete through gathering. [Galaxy-wide replenishment](FRONTIER.md#galaxy-wide-replenishment) redistributes consumed raw materials after a delay. The limited surplus lets the economy expand. [Galactic equilibrium](GOVERNMENT.md#galactic-equilibrium) describes further design options.
 
 ## Exploration and navigation
 

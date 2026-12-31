@@ -28,6 +28,10 @@ pub struct Rules {
     pub core: u32,
     pub slots: u32,
     pub recovery_ms: u64,
+    pub surplus_percent: u32,
+    pub growth_limit_percent: u32,
+    #[serde(skip)]
+    geology: std::sync::OnceLock<resources::Geology>,
     pub goods: Stock,
     pub recipes: BTreeMap<String, Recipe>,
 }
@@ -57,6 +61,8 @@ impl Rules {
                 && self.core > 0
                 && self.core < self.systems
                 && (1..=64).contains(&self.slots)
+                && self.surplus_percent <= 100
+                && self.growth_limit_percent <= 100
                 && (1000..=86400000).contains(&self.recovery_ms),
             "invalid galaxy"
         );
@@ -350,11 +356,7 @@ pub(crate) enum Job {
         station: String,
         recipe: String,
     },
-    Renew {
-        system: u32,
-        item: String,
-        units: u32,
-    },
+    Renew,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Galaxy {
@@ -376,13 +378,12 @@ pub(crate) struct Galaxy {
     pub jobs: BTreeMap<u64, VecDeque<Job>>,
     #[serde(default)]
     pub regional_ore: u64,
-    #[serde(default)]
-    pub retired_ore: u64,
+    pub recovery: resources::Recovery,
     #[serde(skip)]
-    changed_site: Option<u32>,
-    mined: BTreeMap<u32, u32>,
-    #[serde(default)]
-    epochs: BTreeMap<u32, u64>,
+    pub changed_sites: std::collections::BTreeSet<u32>,
+    #[serde(skip)]
+    pub dirty_reserves: std::collections::BTreeSet<u32>,
+    pub reserves: BTreeMap<u32, [u32; 2]>,
     #[serde(default)]
     combat: BTreeMap<u32, u64>,
     #[serde(default)]
@@ -390,11 +391,6 @@ pub(crate) struct Galaxy {
     wrecks: BTreeMap<u32, u32>,
     pirates: BTreeMap<u32, u64>,
     caps: BTreeMap<usize, usize>,
-    recycled: BTreeMap<String, u64>,
-    // Derived on recovery from outstanding Renew jobs. An ore sink counts
-    // immediately, even though the replacement has not spawned yet.
-    #[serde(skip)]
-    pub pending_ore: u64,
     pub destroyed: BTreeMap<String, u64>,
     #[serde(default)]
     crafted: BTreeMap<String, u64>,
@@ -418,32 +414,9 @@ impl Galaxy {
     pub fn due(&self) -> Option<u64> {
         self.jobs.first_key_value().map(|(t, _)| *t)
     }
-    pub fn recycled(&self) -> u64 {
-        self.recycled.get("ore").copied().unwrap_or(0)
-    }
     fn enqueue(&mut self, at: u64, job: Job) {
         self.deadlines.push((at, Some(job.clone())));
         self.jobs.entry(at).or_default().push_back(job);
-    }
-    pub(crate) fn schedule_return(&mut self, now: u64, r: &Rules, s: u32, item: &str, n: u32) {
-        if !matches!(item, "ore" | "ice" | "prism") {
-            return;
-        }
-        if item == "ore" {
-            self.pending_ore += u64::from(n);
-        }
-        let delay = r.recovery_ms;
-        self.serial += 1;
-        let site = (s + 1 + (self.serial % u64::from(r.systems - 1)) as u32) % r.systems;
-        let at = now + delay + r.hash(site).wrapping_add(self.serial) % delay;
-        self.enqueue(
-            at,
-            Job::Renew {
-                system: site,
-                item: item.into(),
-                units: n,
-            },
-        );
     }
 }
 fn station(p: &PilotRecord) -> String {
@@ -702,30 +675,12 @@ impl World {
                 .all(|(&s, d)| d.validate(s, r, self.pilots.len())),
             "invalid fuel depot"
         );
-        g.pending_ore = g
-            .jobs
-            .values()
-            .flatten()
-            .map(|job| match job {
-                Job::Renew { item, units, .. } if item == "ore" => u64::from(*units),
-                _ => 0,
-            })
-            .sum();
-
+        g.validate_resources(r, &self.catalog.items, self.now)?;
+        let gathered = u64::from(self.catalog.items["ore"].field_stock - self.field["ore"])
+            + g.recovery.home_ore
+            + g.regional_ore;
         ensure!(
-            g.mined.iter().all(|(&s, &n)| s > 0
-                && s < r.systems * 3
-                && n <= r.capacity(s)
-                && g.epochs
-                    .get(&s)
-                    .is_some_and(|&t| t <= self.now / r.interval(s))),
-            "invalid regional reserve"
-        );
-
-        ensure!(
-            g.pending_ore + g.retired_ore + u64::from(self.industry.consumed_ore)
-                <= u64::from(self.catalog.items["ore"].field_stock - self.field["ore"])
-                    + g.regional_ore,
+            (u64::from(self.industry.consumed_ore)..=gathered).contains(&g.recovery.ore_consumed()),
             "ore scheduled twice"
         );
         ensure!(
@@ -789,20 +744,7 @@ impl World {
                             && matches!(recipe.as_str(), "fuel" | "refine" | "parts"),
                         "invalid supply job"
                     ),
-                    Job::Renew {
-                        system,
-                        item,
-                        units,
-                    } => ensure!(
-                        *system < r.systems
-                            && *units > 0
-                            && self
-                                .catalog
-                                .items
-                                .get(item)
-                                .is_some_and(|i| !i.manufactured),
-                        "invalid resource return"
-                    ),
+                    Job::Renew => {}
                 }
             }
         }
@@ -831,46 +773,29 @@ impl World {
         }
         Ok(())
     }
-    pub(crate) fn deposit_remaining(&self, s: u32) -> u32 {
-        if s == 0 {
-            return u32::MAX;
-        }
-        let r = self.catalog.frontier.as_ref().unwrap();
-
-        let Some(g) = self.galaxy() else {
-            return r.capacity(s);
-        };
-        let last = g.epochs.get(&s).copied().unwrap_or(0);
-        let recovered = (self.now / r.interval(s)).saturating_sub(last);
-        r.capacity(s).saturating_sub(
-            g.mined
-                .get(&s)
-                .copied()
-                .unwrap_or(0)
-                .saturating_sub(recovered.min(u32::MAX as u64) as u32),
-        )
-    }
-    pub(crate) fn extract(&mut self, s: u32, n: u32) {
-        let r = self.catalog.frontier.as_ref().unwrap();
-        let used = r.capacity(s) - self.deposit_remaining(s);
-        let g = self.industry.frontier.as_mut().unwrap();
-        g.epochs.insert(s, self.now / r.interval(s));
-        g.mined.insert(s, used + n);
-        g.changed_site = Some(s);
-    }
     pub(crate) fn galaxy(&self) -> Option<&Galaxy> {
         self.industry.frontier.as_deref()
     }
     // Send each job once, even when thousands share a deadline. A null job pops the FIFO.
     pub(crate) fn frontier_patch(&mut self) -> Value {
         let g = self.industry.frontier.as_mut().unwrap();
-        let mut patch = json!({"serial":g.serial,"regional_ore":g.regional_ore,"retired_ore":g.retired_ore,"wrecks":g.wrecks,"pirates":g.pirates,"caps":g.caps,"recycled":g.recycled,"destroyed":g.destroyed,"crafted":g.crafted});
+        let mut patch = json!({"serial":g.serial,"regional_ore":g.regional_ore,"wrecks":g.wrecks,"pirates":g.pirates,"caps":g.caps,"destroyed":g.destroyed,"crafted":g.crafted});
         if let Some(s) = g.changed_depot.take() {
             g.dirty_depots.insert(s);
             patch["depot"] = json!([s, g.depots[&s]]);
         }
-        if let Some(s) = g.changed_site.take() {
-            patch["belt"] = json!([s, g.mined[&s], g.epochs[&s]]);
+        if !g.changed_sites.is_empty() {
+            let sites = std::mem::take(&mut g.changed_sites);
+            g.dirty_reserves.extend(sites.iter().copied());
+            patch["reserves"] = json!(
+                sites
+                    .into_iter()
+                    .map(|s| (s, g.reserves[&s]))
+                    .collect::<BTreeMap<_, _>>()
+            );
+        }
+        if std::mem::take(&mut g.recovery.dirty) {
+            patch["recovery"] = json!(g.recovery);
         }
         g.dirty_books.extend(g.touched.iter().cloned());
         g.dirty_jobs.extend(g.deadlines.iter().map(|(at, _)| *at));
@@ -969,14 +894,8 @@ impl World {
                     *account.goods.entry(k.clone()).or_default() += n;
                 }
                 for (k, n) in &recipe.inputs {
-                    if self.catalog.items.contains_key(k) {
-                        g.schedule_return(
-                            self.now,
-                            rules,
-                            station.split_once('/').unwrap().0.parse().unwrap(),
-                            k,
-                            *n,
-                        );
+                    if self.catalog.items.get(k).is_some_and(|i| !i.manufactured) {
+                        g.schedule_return(self.now, rules, k, *n);
                     }
                 }
             }
@@ -989,27 +908,14 @@ impl World {
                     *x.supplies.entry(k.clone()).or_default() += n;
                 }
                 for (k, n) in &def.inputs {
-                    if self.catalog.items.contains_key(k) {
-                        g.schedule_return(
-                            self.now,
-                            rules,
-                            station.split_once('/').unwrap().0.parse().unwrap(),
-                            k,
-                            *n,
-                        );
+                    if self.catalog.items.get(k).is_some_and(|i| !i.manufactured) {
+                        g.schedule_return(self.now, rules, k, *n);
                     }
                 }
                 g.manufacture(station, rules, self.now);
             }
-            Job::Renew { item, units, .. } => {
-                let stock = self.field.get_mut(item).unwrap();
-                let qty = (*units).min(self.catalog.items[item].field_stock - *stock);
-                *stock += qty;
-                if item == "ore" {
-                    g.pending_ore -= u64::from(*units);
-                    g.retired_ore += u64::from(*units - qty);
-                }
-                *g.recycled.entry(item.clone()).or_default() += u64::from(qty);
+            Job::Renew => {
+                g.release_resources(self.now, rules, &self.catalog.items, &mut self.field)
             }
         }
         if let Job::Produce { station, .. } | Job::Supply { station, .. } = &job {
@@ -1357,13 +1263,7 @@ impl World {
             if self.catalog.items[k].manufactured {
                 *g.destroyed.entry(k.clone()).or_default() += u64::from(*n);
             } else {
-                g.schedule_return(
-                    self.now,
-                    self.catalog.frontier.as_ref().unwrap(),
-                    system,
-                    k,
-                    *n,
-                );
+                g.schedule_return(self.now, self.catalog.frontier.as_ref().unwrap(), k, *n);
             }
         }
         p.record.cargo.clear();
@@ -1800,13 +1700,13 @@ mod tests {
                 .unwrap()
         );
         assert!(moved.is_empty());
-        w.extract(s, w.deposit_remaining(s) - 1);
+        w.extract(s, "ice", w.mineral_stock(s, "ice") - 1);
         assert!(!w.gather(0, &action, &mut moved).unwrap());
         assert_eq!(moved["ice"], 1);
-        assert_eq!(w.deposit_remaining(s), 0);
+        assert_eq!(w.mineral_stock(s, "ice"), 0);
         let stock = w.field["ice"];
         w.now += delay;
-        assert!(w.deposit_remaining(s) > 0);
+        assert_eq!(w.mineral_stock(s, "ice"), 0);
         assert_eq!(w.field["ice"], stock);
     }
     #[test]
@@ -2053,7 +1953,9 @@ mod tests {
             after["frontier"]["exchanges"]["0/Port"]["accounts"]["1"]["goods"]["plate"],
             2
         );
-        assert_eq!(after["field_ore"], 1000);
+        assert_eq!(after["field_ore"], 990);
+        assert_eq!(after["frontier"]["recovery"]["paid"]["ore"], 20);
+        assert_eq!(after["frontier"]["recovery"]["bonus"]["ore"], 1);
         assert_eq!(after["next_due_ms"], Value::Null);
         drop(store);
         assert_eq!(Store::open(path).unwrap().state(), after);

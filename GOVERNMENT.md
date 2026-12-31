@@ -63,7 +63,7 @@ One yard supports roughly one continuously working starter miner while funding l
 
 ## Galactic equilibrium
 
-The planned simulation manages new deposits independently of government purchases. A player can still corner a regional market, blockade a route or profit from hauling. Existing stockpiles and discovered deposits remain intact.
+The current [resource pool](FRONTIER.md#galaxy-wide-replenishment) pays out after consumption or loss. The following proposals explore more adaptive distribution. A player can still corner a regional market, blockade a route or profit from hauling. Existing stockpiles and discovered deposits remain intact.
 
 ### How much to spawn
 

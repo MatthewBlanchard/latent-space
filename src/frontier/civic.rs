@@ -141,7 +141,7 @@ impl World {
         let r = self.catalog.frontier.as_ref().unwrap();
         let site = if s == 0 { r.systems } else { s };
         let available = if r.has_belt(s) {
-            self.deposit_remaining(site)
+            self.mineral_stock(site, "ore")
         } else {
             0
         };
@@ -158,9 +158,7 @@ impl World {
         x.district.as_mut().unwrap().civilian_output(parts);
         x.use_stock("fuel", scale * 100);
         x.public_bid("fuel", 1600, 1, self.now, &mut g.serial);
-        for item in ["copper", "titanium", "prism"] {
-            x.use_stock(item, scale);
-        }
+        let consumed = ["copper", "titanium", "prism"].map(|item| (item, x.use_stock(item, scale)));
         // Completed service work counts across deliveries. Without a spare
         // plate at most one project can wait for construction.
         let target = 6 * scale;
@@ -264,8 +262,13 @@ impl World {
         if repeat {
             g.activate(key, self.now);
         }
+        for (item, n) in consumed {
+            if n > 0 {
+                g.schedule_return(self.now, r, item, n);
+            }
+        }
         if mine {
-            self.extract(site, 5);
+            self.extract(site, "ore", 5);
         }
     }
 }
@@ -554,6 +557,26 @@ mod tests {
             .find(|&s| r.has_belt(s) && r.resource(s) == "ice" && r.capacity(s) > 225)
             .unwrap();
         let key = format!("{s}/Port");
+        // Concentrate finite reserves at the fixture port for 18 hours of
+        // local trade. Move the same amount out of other ice belts.
+        let mut stock = w.reserve(s);
+        let donors = (r.core..r.systems)
+            .filter(|&site| r.has_belt(site) && r.resource(site) == "ice")
+            .take(24)
+            .collect::<Vec<_>>();
+        for site in donors {
+            let [iron, ice] = w.reserve(site);
+            w.extract(site, "ore", iron);
+            w.extract(site, "ice", ice);
+            stock[0] += iron;
+            stock[1] += ice;
+        }
+        w.industry
+            .frontier
+            .as_mut()
+            .unwrap()
+            .reserves
+            .insert(s, stock);
         for (id, p) in w.pilots.iter_mut().enumerate() {
             p.record.profile_mut().system = s;
             p.record.profile_mut().fitted = Some("scanner".into());

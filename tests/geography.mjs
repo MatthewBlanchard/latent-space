@@ -93,7 +93,7 @@ try {
     { flight_ms: 2000, fuel_cost: 17 });
   const belt = home.asteroidBelts[0];
   assert.ok(belt.densityPercent >= 95);
-  assert.ok(belt.recoveryMsPerUnit > 0);
+  assert.equal(Object.values(home.intelligence.stock).reduce((a,b)=>a+b),belt.capacity);
   assert.ok(home.intelligence.live);
   assert.equal(home.discovery, undefined);
   const near = systems.withinJumps("New Sol", 1);

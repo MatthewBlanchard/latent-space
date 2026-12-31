@@ -350,13 +350,13 @@ impl World {
         self.depot["ore"] + self.industry.port.get("ore").copied().unwrap_or(0) + self.consumed()
     }
     pub fn ore_balance(&self) -> OreBalance {
-        let recycled = self.galaxy().map_or(0, frontier::Galaxy::recycled);
         let gathered = u64::from(self.catalog.items["ore"].field_stock - self.field["ore"])
-            + recycled
-            + self.galaxy().map_or(0, |g| g.regional_ore);
-        let consumed = u64::from(self.consumed())
-            + recycled
-            + self.galaxy().map_or(0, |g| g.pending_ore + g.retired_ore);
+            + self
+                .galaxy()
+                .map_or(0, |g| g.regional_ore + g.recovery.home_ore);
+        let consumed = self
+            .galaxy()
+            .map_or_else(|| u64::from(self.consumed()), |g| g.recovery.ore_consumed());
         OreBalance {
             gathered,
             consumed,

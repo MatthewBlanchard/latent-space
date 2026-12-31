@@ -6,6 +6,9 @@ import { server } from "./world.mjs";
 
 const dir = mkdtempSync("target/stations-");
 cpSync("data", dir, { recursive: true });
+const rules = JSON.parse(readFileSync(dir + "/frontier.json"));
+rules.recovery_ms = 1000;
+writeFileSync(dir + "/frontier.json", JSON.stringify(rules));
 const ships = JSON.parse(readFileSync(dir + "/ships.json"));
 for (const ship of ships) {
   ship.speed = 10400;
@@ -21,10 +24,12 @@ const running = server(dir + "/world.sqlite", {
 });
 let client;
 const done = Promise.withResolvers();
-const timer = setTimeout(() => done.reject(new Error("missing repair")), 10000);
+const returned = Promise.withResolvers();
+const timer = setTimeout(() => { done.reject(new Error("missing repair")); returned.resolve(null); }, 15000);
 try {
   const changes = [];
   client = await connect(await running.ready, (event) => {
+    if (event.job === "Renew" && client.frontier().recovery.paid.ore === 20) returned.resolve(event);
     if (!event.stations) return;
     const { ore, repair_yard: yard } = client.station("NewSol");
     changes.push([event.type, ore.stock, ore.demand, yard.credits_remaining]);
@@ -44,7 +49,15 @@ try {
   ]);
   assert.equal(last.ore_balance.consumed, 20);
   assert.equal(last.ore_balance.circulating, 0);
-  console.log("PASS cached demand, automatic repairs, exhausted budget");
+  const payout = await returned.promise;
+  assert.equal(payout.field.ore, 990);
+  assert.equal(payout.ore_balance.gathered, 20);
+  assert.equal(payout.ore_balance.consumed, 20);
+  assert.equal(client.frontier().recovery.bonus.ore, 1);
+  assert.deepEqual(client.frontier().recovery.pending, {});
+  assert.deepEqual(client.frontier().jobs, {});
+  assert.ok(Object.keys(client.frontier().reserves).length);
+  console.log("PASS repair demand, delayed recycling and capped surplus over the SDK");
 } finally {
   clearTimeout(timer);
   client?.close();

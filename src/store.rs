@@ -518,9 +518,11 @@ impl Store {
                             factories.insert(station.clone());
                         }
                         frontier_dirty = true;
-                        if let crate::frontier::Job::Renew { item,system,.. } = &job {
-                            changed_sites.insert(*system);
-                            items.insert(item.clone());
+                        if matches!(job,crate::frontier::Job::Renew) {
+                            let systems=w.catalog.frontier.as_ref().unwrap().systems;
+                            changed_sites.insert(0);
+                            changed_sites.extend(w.galaxy().unwrap().changed_sites.iter().map(|s|s%systems));
+                            items.extend(w.catalog.items.keys().cloned());
                         }
                         if let crate::frontier::Job::Review{station}=&job {changed_sites.insert(station.split_once('/').unwrap().0.parse().unwrap());}
                         *cursor += 1;
@@ -546,6 +548,7 @@ impl Store {
                         }
                         last_sale = None;
                         let index = w.finish_facility();
+                        let patch=w.galaxy().is_some_and(|g|g.recovery.dirty).then(||w.frontier_patch());
                         let f = &w.catalog.stations.facilities[index];
                         station_dirty = true;
                         items.extend(f.inputs.keys().chain(f.outputs.keys())
@@ -553,7 +556,7 @@ impl Store {
                         *cursor += 1;
                         let event = json!({
                             "type": if f.id == "repair_yard" { "repair_completed" } else { "facility_completed" },
-                            "facility": f.id, "station": f.station, "inputs": f.inputs, "outputs": f.outputs,
+                            "facility": f.id, "station": f.station, "inputs": f.inputs, "outputs": f.outputs, "frontier_patch":patch,
                             "cursor": *cursor, "at_ms": w.now,
                             "stations": w.stations(), "ore_balance": w.ore_balance(),
                             "delivered": w.delivered(), "depot": w.depot
@@ -1346,6 +1349,8 @@ mod tests {
         );
         assert_eq!(view["NewSol"]["products"]["coolant"], 0);
         assert_eq!(view["NewSol"]["market"]["ice"]["stock"], 0);
+        s.advance(first + 240000)?;
+        assert_eq!(s.state()["frontier"]["recovery"]["paid"]["ice"], 12);
         assert_eq!(s.due(), None);
         Ok(())
     }
@@ -1374,8 +1379,27 @@ mod tests {
         s.db.execute_batch("DROP TRIGGER fail")?;
         drop(s);
         let mut s = Store::open(&path)?;
+        s.advance(64750)?;
+        let pending = s.state();
+        assert_eq!(
+            pending["frontier"]["recovery"]["pending"]["180000"]["ore"],
+            10
+        );
+        drop(s);
+        let mut s = Store::open(&path)?;
+        s.advance(179999)?;
+        assert_eq!(s.state(), pending);
+        s.db.execute_batch("CREATE TEMP TRIGGER fail BEFORE UPDATE ON materials BEGIN SELECT RAISE(ABORT,'test'); END;")?;
+        assert!(s.advance(180000).is_err());
+        assert_eq!(s.state(), pending);
+        drop(s);
+        let mut s = Store::open(&path)?;
         s.advance(900000)?;
         assert_eq!(s.submit(900000, trip())?, ack);
+        let paid = s.state();
+        assert_eq!(paid["field_ore"], 995);
+        assert_eq!(paid["frontier"]["recovery"]["paid"]["ore"], 10);
+        assert_eq!(paid["frontier"]["reserves"].as_object().unwrap().len(), 1);
         assert_eq!(s.due(), None);
         let event: Value = wire::decode(&s.event(9)?.unwrap())?;
         assert_eq!(event["type"], "repair_completed");
@@ -1386,7 +1410,8 @@ mod tests {
         drop(s);
         let mut s = Store::open(&path)?;
         s.advance(999999)?;
-        assert_eq!(s.cursor(), 9);
+        assert_eq!(s.cursor(), 10);
+        assert_eq!(s.state(), paid);
         assert_eq!(s.state()["pilots"][0]["credits"], 2000);
         Ok(())
     }

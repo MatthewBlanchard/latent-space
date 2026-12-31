@@ -12,17 +12,211 @@ impl PilotRecord {
         self.system() + r.systems * self.profile.as_ref().map_or(0, |p| p.vein)
     }
 }
+// Cumulative weights by starting stock. The immutable index is shared across
+// all payouts, so an idle galaxy never needs a refill scan.
+pub(super) type Geology = BTreeMap<&'static str, Vec<(u64, u32)>>;
+type Items = BTreeMap<String, catalog::Item>;
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub(crate) struct Recovery {
+    pending: BTreeMap<u64, Stock>,
+    paid: BTreeMap<String, u64>,
+    bonus: BTreeMap<String, u64>,
+    pub home_ore: u64,
+    #[serde(skip)]
+    pub dirty: bool,
+}
+impl Recovery {
+    pub fn ore_consumed(&self) -> u64 {
+        self.paid.get("ore").copied().unwrap_or(0)
+            + self
+                .pending
+                .values()
+                .map(|stock| u64::from(stock.get("ore").copied().unwrap_or(0)))
+                .sum::<u64>()
+    }
+}
 impl Rules {
-    // One shared reserve per belt. A fixed clock preserves partial recovery
-    // through repeated visits without scheduling timers for idle systems.
+    /// Opening [iron, specialty] amounts for a regional or surveyed site.
+    pub fn initial_reserve(&self, site: u32) -> [u32; 2] {
+        let n = self.capacity(site);
+        [n.div_ceil(2), n / 2]
+    }
+    fn sites(&self, item: &str) -> &[(u64, u32)] {
+        self.geology
+            .get_or_init(|| {
+                let mut index = Geology::new();
+                for site in 1..3 * self.systems {
+                    if !self.has_belt(site % self.systems) {
+                        continue;
+                    }
+                    for (k, n) in ["ore", self.resource(site)]
+                        .into_iter()
+                        .zip(self.initial_reserve(site))
+                    {
+                        let sites = index.entry(k).or_default();
+                        let total = sites.last().map_or(0, |p| p.0);
+                        sites.push((total + u64::from(n), site));
+                    }
+                }
+                index
+            })
+            .get(item)
+            .map_or(&[], Vec::as_slice)
+    }
+    fn earned(&self, item: &str, home: u32, paid: u64) -> u64 {
+        let Some(&(total, _)) = self.sites(item).last() else {
+            return 0;
+        };
+        let cap = (total + u64::from(home)) * u64::from(self.growth_limit_percent) / 100;
+        (paid.saturating_mul(u64::from(self.surplus_percent)) / 100).min(cap)
+    }
+}
+impl Galaxy {
+    // One FIFO marker per time bucket, even if many factories finish together.
+    pub(crate) fn schedule_return(&mut self, now: u64, r: &Rules, item: &str, n: u32) {
+        if n == 0 {
+            return;
+        }
+        let at = (now / r.recovery_ms + 2) * r.recovery_ms;
+        let stock = self.recovery.pending.entry(at).or_default();
+        let first = stock.is_empty();
+        *stock.entry(item.into()).or_default() += n;
+        self.recovery.dirty = true;
+        if first {
+            self.enqueue(at, Job::Renew);
+        }
+    }
+    pub(super) fn release_resources(
+        &mut self,
+        now: u64,
+        r: &Rules,
+        items: &Items,
+        field: &mut Stock,
+    ) {
+        let pool = self.recovery.pending.remove(&now).unwrap();
+        self.recovery.dirty = true;
+        for (item, n) in pool {
+            let home = items[&item].field_stock;
+            let sites = r.sites(&item);
+            let paid = self.recovery.paid.entry(item.clone()).or_default();
+            *paid += u64::from(n);
+            // Apply fractional credit across batches, never across materials.
+            let earned = r.earned(&item, home, *paid);
+            let previous = self
+                .recovery
+                .bonus
+                .insert(item.clone(), earned)
+                .unwrap_or(0);
+            let bonus = (earned - previous) as u32;
+            // Give the starter field up to half the principal while depleted.
+            let local = if sites.is_empty() { n } else { n / 2 }.min(home - field[&item]);
+            *field.get_mut(&item).unwrap() += local;
+            if item == "ore" {
+                self.recovery.home_ore += u64::from(local);
+            }
+            let Some(&(weight, _)) = sites.last() else {
+                continue;
+            };
+            let mut left = n - local + bonus;
+            // Bound patch and sensor fan-out independently of batch size.
+            let parcel = left.div_ceil(32).max(20);
+            while left > 0 {
+                let units = left.min(parcel);
+                let key = r.hash((*paid as u32).wrapping_add(left)) % weight;
+                let site = sites[sites.partition_point(|&(end, _)| end <= key)].1;
+                let stock = self
+                    .reserves
+                    .entry(site)
+                    .or_insert_with(|| r.initial_reserve(site));
+                stock[usize::from(item != "ore")] += units;
+                self.changed_sites.insert(site);
+                left -= units;
+            }
+        }
+    }
+    pub(super) fn validate_resources(
+        &self,
+        r: &Rules,
+        items: &Items,
+        now: u64,
+    ) -> anyhow::Result<()> {
+        let valid = |k: &str| items.get(k).is_some_and(|v| !v.manufactured);
+        let mut markers = self.jobs.iter().flat_map(|(&at, jobs)| {
+            jobs.iter()
+                .filter_map(move |j| matches!(j, Job::Renew).then_some(at))
+        });
+        ensure!(
+            markers.by_ref().eq(self.recovery.pending.keys().copied()),
+            "unmatched resource return"
+        );
+        for (&at, pool) in &self.recovery.pending {
+            ensure!(
+                at >= now
+                    && at.is_multiple_of(r.recovery_ms)
+                    && at - now <= 2 * r.recovery_ms
+                    && !pool.is_empty()
+                    && pool.iter().all(|(k, n)| valid(k) && *n > 0),
+                "invalid resource pool"
+            );
+        }
+        ensure!(
+            self.recovery.paid.len() == self.recovery.bonus.len()
+                && self.recovery.paid.iter().all(|(k, &paid)| valid(k)
+                    && self.recovery.bonus.get(k)
+                        == Some(&r.earned(k, items[k].field_stock, paid)))
+                && self.recovery.home_ore <= self.recovery.paid.get("ore").copied().unwrap_or(0),
+            "invalid resource ledger"
+        );
+        ensure!(
+            self.reserves
+                .keys()
+                .all(|&s| s > 0 && s < 3 * r.systems && r.has_belt(s % r.systems)),
+            "invalid reserve site"
+        );
+        Ok(())
+    }
+}
+impl World {
+    pub(crate) fn reserve(&self, site: u32) -> [u32; 2] {
+        self.galaxy()
+            .and_then(|g| g.reserves.get(&site))
+            .copied()
+            .unwrap_or_else(|| {
+                self.catalog
+                    .frontier
+                    .as_ref()
+                    .unwrap()
+                    .initial_reserve(site)
+            })
+    }
+    pub(crate) fn deposit_remaining(&self, site: u32) -> u32 {
+        self.reserve(site).into_iter().sum()
+    }
+    pub(crate) fn mineral_stock(&self, site: u32, item: &str) -> u32 {
+        if site == 0 {
+            return self.field[item];
+        }
+        let r = self.catalog.frontier.as_ref().unwrap();
+        if item != "ore" && item != r.resource(site) {
+            return 0;
+        }
+        self.reserve(site)[usize::from(item != "ore")]
+    }
+    pub(crate) fn extract(&mut self, site: u32, item: &str, n: u32) {
+        let mut stock = self.reserve(site);
+        stock[usize::from(item != "ore")] -= n;
+        let g = self.industry.frontier.as_mut().unwrap();
+        g.reserves.insert(site, stock);
+        g.changed_sites.insert(site);
+    }
+}
+impl Rules {
     pub(super) fn density(&self, s: u32) -> u64 {
         80 + (self.hash(s) >> 32) % 51 + 15 * u64::from(s >= self.core)
     }
-    pub(super) fn interval(&self, s: u32) -> u64 {
-        (30 * self.recovery_ms).div_ceil(u64::from(self.capacity(s)))
-    }
     pub(super) fn deposit(&self, s: u32) -> Value {
-        json!({"size":self.capacity(s),"density_percent":self.density(s),"unit_ms":self.interval(s),"materials":["ore",self.resource(s)]})
+        json!({"size":self.capacity(s),"density_percent":self.density(s),"materials":["ore",self.resource(s)]})
     }
     pub(crate) fn rate(&self, p: &PilotRecord, now: u64, item: &str) -> u64 {
         let strip = p.fitting() == "strip_miner";
@@ -62,7 +256,7 @@ impl World {
         if key == "ore" {
             self.industry.frontier.as_mut().unwrap().regional_ore += u64::from(n);
         }
-        self.extract(s, n);
+        self.extract(s, key, n);
     }
 }
 
@@ -70,25 +264,92 @@ impl World {
 mod tests {
     use super::*;
     #[test]
-    fn depleted_belts_restore_whole_units_without_borrowing_from_neighbors() {
+    fn idle_time_never_refills_a_deposit() {
         let mut w = World::new(vec![Pilot::new(0)]);
-        let s = 110;
-        let cap = w.deposit_remaining(s);
-        let neighbor = w.deposit_remaining(s + 1);
-        let tick = w.catalog.frontier.as_ref().unwrap().interval(s);
-        w.extract(s, cap);
-        w.now = tick - 1;
-        assert_eq!(w.deposit_remaining(s), 0);
-        w.now = tick * 3;
-        assert_eq!(w.deposit_remaining(s), 3);
-        w.extract(s, 2);
-        w.now += tick;
-        assert_eq!(w.deposit_remaining(s), 2);
-        assert_eq!(w.deposit_remaining(s + 1), neighbor);
-        w.now += tick * u64::from(cap);
-        assert_eq!(w.deposit_remaining(s), cap);
+        let site = 100;
+        let specialty = w.catalog.frontier.as_ref().unwrap().resource(site);
+        let other = w.mineral_stock(site, specialty);
+        w.extract(site, "ore", w.mineral_stock(site, "ore"));
+        w.now = 86_400_000;
+        assert_eq!(w.mineral_stock(site, "ore"), 0);
+        assert_eq!(w.mineral_stock(site, specialty), other);
         assert!(w.frontier_due().is_none());
     }
+    #[test]
+    fn fractional_returns_survive_rounds_and_stop_growing_at_the_material_limit() {
+        let mut w = World::new(vec![Pilot::new(0)]);
+        let catalog = w.catalog.clone();
+        let r = catalog.frontier.as_ref().unwrap();
+        let total = |w: &World, k: &str| -> u64 {
+            r.sites(k)
+                .iter()
+                .map(|&(_, site)| u64::from(w.mineral_stock(site, k)))
+                .sum::<u64>()
+                + u64::from(w.field[k])
+        };
+        let start = total(&w, "copper");
+        let iron = total(&w, "ore");
+        let titanium = total(&w, "titanium");
+        // Mine and consume a complete copper inventory repeatedly. There
+        // must be no bonus on the third turn, even in newly seeded pockets.
+        for turn in 1..=3 {
+            for &(_, site) in r.sites("copper") {
+                let n = w.mineral_stock(site, "copper");
+                w.extract(site, "copper", n);
+                w.industry
+                    .frontier
+                    .as_mut()
+                    .unwrap()
+                    .schedule_return(w.now, r, "copper", n);
+            }
+            assert_eq!(total(&w, "copper"), 0);
+            let g = w.galaxy().unwrap();
+            assert_eq!(g.jobs.len(), 1);
+            assert_eq!(g.jobs.values().next().unwrap().len(), 1);
+            assert_eq!(w.frontier_due(), Some(w.now + 120000));
+            assert!(matches!(w.complete_job(), Job::Renew));
+            assert_eq!(
+                total(&w, "copper"),
+                start + if turn == 1 { start / 20 } else { start / 10 }
+            );
+            assert_eq!(total(&w, "ore"), iron);
+            assert_eq!(total(&w, "titanium"), titanium);
+            assert!(w.frontier_due().is_none());
+            assert!(
+                w.galaxy()
+                    .unwrap()
+                    .reserves
+                    .keys()
+                    .all(|&s| r.has_belt(s % r.systems) && r.resource(s) == "copper")
+            );
+            w.validate_frontier().unwrap();
+        }
+    }
+
+    #[test]
+    fn small_orders_accumulate_fractional_credit_only_for_their_material() {
+        let mut w = World::new(vec![Pilot::new(0)]);
+        let catalog = w.catalog.clone();
+        let r = catalog.frontier.as_ref().unwrap();
+        let site = r.sites("titanium")[0].1;
+        w.extract(site, "titanium", 20);
+        for count in 1..=20 {
+            let g = w.industry.frontier.as_mut().unwrap();
+            g.schedule_return(w.now, r, "titanium", 1);
+            w.complete_job();
+            assert_eq!(w.galaxy().unwrap().recovery.bonus["titanium"], count / 20);
+        }
+        let delta: i64 = w
+            .galaxy()
+            .unwrap()
+            .reserves
+            .iter()
+            .map(|(&s, q)| i64::from(q[1]) - i64::from(r.initial_reserve(s)[1]))
+            .sum();
+        assert_eq!(delta, 1);
+        assert!(w.galaxy().unwrap().reserves.len() > 2);
+    }
+
     #[test]
     fn strip_miner_speeds_extraction_without_splitting_ore() {
         let mut w = World::new(vec![Pilot::new(0)]);

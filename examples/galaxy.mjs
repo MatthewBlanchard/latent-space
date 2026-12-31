@@ -126,11 +126,11 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
       capacity,
       specialty,
       densityPercent: deposit?.[0],
-      recoveryMsPerUnit: deposit?.[1],
       get deposits() {
         const extra = discoveries.get(id)?.deposits ?? [];
         return extra.map((v, i) => ({
           ...v, index: i + 1, remaining: intel(id)?.reserves?.[i],
+          stock: intel(id)?.stocks?.[i],
           select: { Frontier: { SelectDeposit: i + 1 } },
         }));
       },
@@ -237,6 +237,24 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
     },
     clock(t) {
       epoch = Math.max(epoch, t ?? 0);
+    },
+    // The sandbox receives reserve deltas even when no pilot moves.
+    // Preserve last-known observations outside sensor coverage.
+    replenish(reserves, field) {
+      if (seen.get(0)?.present) seen.get(0).remaining = field;
+      for (const [site, stock] of Object.entries(reserves ?? {})) {
+        const id = site % chart.rows.length;
+        const v = seen.get(id);
+        if (!v?.present) continue;
+        const vein = Math.floor(site / chart.rows.length);
+        if (!vein) {
+          v.stock = {ore: stock[0], [get(id).specialty]: stock[1]};
+          v.remaining = stock[0] + stock[1];
+        } else if (v.stocks) {
+          v.stocks[vein - 1] = stock;
+          v.reserves[vein - 1] = stock[0] + stock[1];
+        }
+      }
     },
     leaveExcept(ids) {
       for (const [s, v] of seen) if (!ids.has(s)) v.present = false;

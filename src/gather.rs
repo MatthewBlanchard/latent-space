@@ -43,7 +43,11 @@ impl World {
             .frontier
             .as_ref()
             .map_or(system, |r| p.record.site(r));
-        let deposit = self.deposit_remaining(site);
+        let deposit = if site == 0 {
+            u32::MAX
+        } else {
+            self.deposit_remaining(site)
+        };
         if deposit == 0 {
             return Ok(false);
         }
@@ -80,7 +84,7 @@ impl World {
             .catalog
             .items
             .values()
-            .filter(|item| eligible(item, free) && (regional || self.field[&item.id] > 0));
+            .filter(|item| eligible(item, free) && self.mineral_stock(site, &item.id) > 0);
         let Some(first) = choices.next() else {
             return Ok(false);
         };
@@ -90,12 +94,17 @@ impl World {
         };
         let key = &item.id;
         if regional {
+            let available = self.mineral_stock(site, key);
             let units = item
                 .units_per_cycle
-                .min(deposit)
+                .min(available)
                 .min((free / u64::from(item.volume)) as u32);
             let left = free - u64::from(units) * u64::from(item.volume);
-            let more = units < deposit && self.catalog.items.values().any(|i| eligible(i, left));
+            let more = units < deposit
+                && self.catalog.items.values().any(|i| {
+                    eligible(i, left)
+                        && self.mineral_stock(site, &i.id) > if i.id == *key { units } else { 0 }
+                });
             let key = key.clone();
             self.pilots[id].record.last_gather = Some(key.clone());
             self.regional_yield(id, &key, units, moved);

@@ -49,18 +49,26 @@ The default seed generates 2,500 systems. The first 100 are policed. Jump from a
 
 [Frontier rules](data/frontier.json) set the galaxy seed and recovery rate. New Sol has a starter field and training counters alongside its exchange and surveyed deposits.
 
-About three quarters of systems have a belt. Only belts allow mining. Each regional belt has iron (`ore`) and one specialty. Copper is more common in the west, titanium in the southeast and ice in the northeast. Prism requires a resonator or scanner. A deposit shares one reserve across miners and materials. Its size and density come from the world seed.
+About three quarters of systems have a belt. Only belts allow mining. Each regional belt has iron (`ore`) and one specialty. Copper is more common in the west, titanium in the southeast and ice in the northeast. Prism requires a resonator or scanner. Miners compete for the same deposits. Each starts with half its units in iron (rounded up) and the rest in its specialty. Mining one material leaves the other untouched. Size and density come from the world seed.
 
-| Belt | Capacity | Density |
+| Belt | Starting units | Density |
 |---|---:|---:|
 | Regional core | 100–300 | 80–130% |
 | Wild | 200–600 | 95–145% |
 
-The chart exposes `asteroidBelts[0].capacity`, `densityPercent` and `recoveryMsPerUnit`. The last observed remaining stock comes from sensors. Regeneration restores one unit per interval up to capacity, calculated at observation or extraction without scheduling idle timers. Full recovery takes about 30 minutes at the bundled settings.
+The chart exposes starting units in `asteroidBelts[0].capacity` and mining density in `densityPercent`. Check `system.intelligence.stock` for the last observed amounts by material on a regional belt. At New Sol, `system.intelligence.remaining` contains the starter field amounts. A region can run dry or receive more than it started with.
 
 Use `{"GatherTarget":"ore"}`, `copper`, `titanium` or `ice` in a suitable system. Copper and titanium need no special equipment. All iron stacks as `ore`. Mining skill adds one speed point every five levels. Strip miners add 80 speed points. Scanners let pilots survey and target materials. The Excavator has 48 cargo volume and a 4.5-second base cycle. Use the `excavator` recipe and `CommissionHull` with its exact output key. Full wear reduces mining speed by 25%.
 
-Survey a system with a belt while undocked with a scanner to discover two additional deposits for your Org, including in New Sol. Read `system.asteroidBelts[0].deposits` and queue a deposit’s `select` action at the field. Each has independent stock, density and recovery. Use `{"Frontier":{"SelectDeposit":0}}` to return to the public field. Jumping clears the selection.
+Survey a system with a belt while undocked with a scanner to discover two additional deposits for your Org, including in New Sol. Read `system.asteroidBelts[0].deposits` and queue a deposit’s `select` action at the field. Each has independent stock and density. The observed `stock` array follows the order of `materials`. Use `{"Frontier":{"SelectDeposit":0}}` to return to the public field. Jumping clears the selection.
+
+### Galaxy-wide replenishment
+
+Mining moves resources into circulation. Selling, storing and hauling them earn no replacement. When a factory finishes processing raw materials, a district consumes them or a ship loses raw cargo on destruction, those units enter a delayed pool. Finished goods and salvage earn no second payout. Idle deposits stay depleted until a payout reaches them.
+
+The default rules in [frontier.json](data/frontier.json) group consumption into one-minute windows (`recovery_ms`). Each window pays one minute after it closes. The delay is 60–120 seconds of simulation time. Each material earns one extra unit per 20 consumed (`surplus_percent` is 5). Fractions carry between payouts. Across all time the bonus cannot exceed 10% of that material’s starting mineable supply (`growth_limit_percent`), including surveyed sites. Once the bonus runs out, one unit returns per unit consumed.
+
+For example, processing 100 iron returns 105 while the budget allows it. Up to half the base replacement can refill missing starter stock at New Sol. The rest, including all bonus units, goes to public or survey deposits that contain the material, weighted by their initial stock. Each payout can reach up to 32 regional sites per material. A local refinery can replenish a distant belt.
 
 ### Manufacturing
 

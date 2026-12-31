@@ -388,6 +388,11 @@ impl World {
         for (item, q) in &f.inputs {
             if catalog.items.contains_key(item) {
                 *self.raw_mut(f.station, item) -= q;
+                if !catalog.items[item].manufactured
+                    && let (Some(g), Some(r)) = (&mut self.industry.frontier, &catalog.frontier)
+                {
+                    g.schedule_return(at, r, item, *q);
+                }
             }
         }
         for (item, q) in &f.outputs {
@@ -470,7 +475,9 @@ impl World {
         ensure!(
             consumed + u64::from(self.depot["ore"]) + u64::from(self.raw(Site::Proxima, "ore"))
                 <= u64::from(self.catalog.items["ore"].field_stock - self.field["ore"])
-                    + self.galaxy().map_or(0, |g| g.regional_ore),
+                    + self
+                        .galaxy()
+                        .map_or(0, |g| g.regional_ore + g.recovery.home_ore),
             "inconsistent ore balances"
         );
         self.industry.consumed_ore = consumed as u32;

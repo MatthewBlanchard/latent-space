@@ -213,6 +213,19 @@ fn main() -> Result<()> {
         profit[i % 10 / 4] += net;
     }
     ensure!(state["ore_balance"]["consumed"] == 20000);
+    let recovery = &state["frontier"]["recovery"];
+    ensure!(recovery["pending"] == serde_json::json!({}));
+    ensure!(recovery["paid"]["ore"] == 20000 && recovery["bonus"]["ore"] == 1000);
+    let mut remaining = 0i64;
+    for (site, stock) in state["frontier"]["reserves"].as_object().unwrap() {
+        let [iron, specialty] = rules.initial_reserve(site.parse()?);
+        remaining += stock[0].as_i64().unwrap() - i64::from(iron);
+        ensure!(stock[1] == specialty);
+    }
+    ensure!(
+        remaining == -40000 + 21000,
+        "unexpected net ore change {remaining}"
+    );
     println!(
         "PASS 4000 trips, 4000 builds, 2000 hauls, 0 backlog, profit_cents={profit:?} ore={}",
         state["ore_balance"]

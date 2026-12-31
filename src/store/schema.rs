@@ -61,11 +61,22 @@ pub(super) fn checkpoint_industry(
             done.execute([i64::try_from(at)?])?;
         }
     }
+    // A refill or extraction only rewrites the affected sites, even after
+    // most of the galaxy has been explored.
+    if !g.dirty_reserves.is_empty() {
+        let mut save = db.prepare_cached("INSERT OR REPLACE INTO reserves VALUES(?,?,?)")?;
+        for site in std::mem::take(&mut g.dirty_reserves) {
+            let [iron, specialty] = g.reserves[&site];
+            save.execute(params![site, iron, specialty])?;
+        }
+    }
+    let reserves = std::mem::take(&mut g.reserves);
     let depots = std::mem::take(&mut g.depots);
     let books = std::mem::take(&mut g.exchanges);
     let pending = std::mem::take(&mut g.jobs);
     let result = write_industry(db, state);
     let g = state.frontier.as_mut().unwrap();
+    g.reserves = reserves;
     g.depots = depots;
     g.exchanges = books;
     g.jobs = pending;
@@ -204,6 +215,7 @@ pub(super) fn initialize(
         CREATE INDEX cancelled_by_pilot ON queue_cancellations(pilot,start_pos);
         CREATE TABLE storage(location TEXT PRIMARY KEY, stock TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE industry(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);
+        CREATE TABLE reserves(site INTEGER PRIMARY KEY, iron INTEGER NOT NULL, specialty INTEGER NOT NULL);
         CREATE TABLE fuel_depots(system INTEGER PRIMARY KEY,data TEXT NOT NULL);
         CREATE TABLE exchanges(station TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE production_jobs(at_ms INTEGER PRIMARY KEY, data TEXT NOT NULL);
@@ -436,6 +448,11 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
     ensure!(batch.is_none(), "orphaned queue batches");
     ensure!(!w.pilots.is_empty(), "missing pilots");
     if let Some(g) = w.industry.frontier.as_mut() {
+        let mut reserves = db.prepare("SELECT site,iron,specialty FROM reserves")?;
+        let mut rows = reserves.query([])?;
+        while let Some(row) = rows.next()? {
+            g.reserves.insert(row.get(0)?, [row.get(1)?, row.get(2)?]);
+        }
         let mut depots = db.prepare("SELECT system,data FROM fuel_depots")?;
         let mut rows = depots.query([])?;
         while let Some(row) = rows.next()? {

@@ -866,6 +866,29 @@ cargo run --release --example regional
 cargo run --release --example regional -- paced
 ```
 
+### Consumption and replenishment benchmark
+
+The commands above compare the release before galaxy-wide replenishment (`de52254`) with the new rules. These are per-metric medians of three runs per configuration on the same i5-12600K and filesystem, with seed 314159, full durability, 10,000 pilots and 100 Orgs. MB is decimal. Writes are process I/O counters and growth includes SQLite and its WAL. Some trials overlapped other local tests, so small timing differences are inconclusive.
+
+The regional workload uses 8,000 systems and no connections or subscribers. It verifies 4,000 mining trips, 4,000 builds, 2,000 hauls, unchanged profits and zero backlog after restart. In the new build 40,000 iron leaves the ground, 20,000 is processed and 21,000 returns. The test sums every modified deposit and checks the specialty stocks independently. Recovery time advances through the payout.
+
+The exchange uses 2,500 systems, 100 subscribed SDK connections and one reconnect. It verifies 5,000 fills, 5,000 builds and 10,000 loaded plates with zero backlog. This measures scheduling and delivery of trades before payouts mature. Payload is received SDK data excluding transport overhead. Rates below follow the three activities for each workload in the order listed.
+
+| Workload | Rules | Wall s | CPU s | Peak MiB | Writes MB | Growth MB | Payload MB | Admission p95 / p99 ms | Activities per s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Regional burst | Before | 3.963 | 2.69 | 48.6 | 1017.5 | 115.8 | — | 2.1 / 5.0 | 1009 / 1009 / 505 |
+| Regional burst | After | 3.639 | 2.65 | 48.1 | 1010.9 | 113.1 | — | 3.6 / 5.8 | 1099 / 1099 / 550 |
+| Regional paced | Before | 3.777 | 2.72 | 48.9 | 1038.6 | 115.0 | — | 4.3 / 6.6 | 1059 / 1059 / 530 |
+| Regional paced | After | 3.519 | 2.57 | 48.4 | 1010.5 | 112.0 | — | 3.6 / 7.8 | 1137 / 1137 / 568 |
+| Exchange burst | Before | 3.093 | 1.57 | 79.4 | 236.5 | 48.1 | 16.33 | 36.6 / 44.8 | 1617 / 1617 / 3234 |
+| Exchange burst | After | 3.057 | 1.38 | 77.4 | 228.5 | 47.2 | 16.32 | 31.4 / 32.2 | 1636 / 1636 / 3271 |
+| Exchange paced | Before | 3.768 | 1.98 | 77.5 | 284.1 | 47.2 | 16.02 | 53.3 / 89.0 | 1327 / 1327 / 2654 |
+| Exchange paced | After | 3.756 | 1.95 | 76.3 | 302.5 | 47.7 | 16.05 | 28.1 / 62.1 | 1331 / 1331 / 2663 |
+
+The new paced exchange p95 samples were 20.7–55.6 ms, with one of three above the 50 ms target. Two baseline paced runs also missed it. Median paced exchange writes increased about 6%, while median regional writes fell in both modes. These short runs do not measure 24-hour costs, peak traffic during mass payouts or VPS capacity. The payout path coalesces consumption by time window, updates at most 32 regional sites per material, and checkpoints only changed deposits. See [the rules](FRONTIER.md#galaxy-wide-replenishment).
+
+### Earlier measurements
+
 Local reference run on Btrfs, seed 314159, 10,000 active pilots in 100 Orgs. Exchange baseline is commit 7553cde on the same machine and filesystem. Both releases delivered 5,000 player fills, 5,000 builds and 10,000 loaded plates with no pending queues. Each exchange run includes a reconnect, and verifies restart after the timed interval. MB is decimal. Memory is peak process RSS in MiB. Admission measures batch round trips for the exchange and synchronous grouped submissions for regional. Storage writes come from the server process I/O counters. Growth includes the database and WAL.
 
 | Workload | Wall s | CPU s | MiB | Writes MB | Growth MB | SDK inbound MB | Admission p95 / p99 ms | Fills / builds per s |

@@ -231,7 +231,7 @@ impl World {
                     },
                     z,
                     if s != 0 && r.has_belt(s) {
-                        Some([r.density(s), r.interval(s)])
+                        Some([r.density(s)])
                     } else {
                         None
                     }
@@ -282,6 +282,7 @@ impl World {
             "pirates":r.has_belt(s) && s>=r.core && g.and_then(|v|v.pirates.get(&s)).copied().unwrap_or(0)<=self.now});
         if s != 0 && r.has_belt(s) {
             data["deposit"] = r.deposit(s);
+            data["stock"] = json!({"ore":self.mineral_stock(s,"ore"), (r.resource(s)):self.mineral_stock(s,r.resource(s))});
         }
         if let Some(at) = g.and_then(|v| v.combat.get(&s)) {
             data["lastCombat"] = json!(at);
@@ -292,6 +293,7 @@ impl World {
                 return data;
             }
 
+            data["stocks"] = json!([s + r.systems, s + 2 * r.systems].map(|id| self.reserve(id)));
             data["reserves"] = json!([
                 self.deposit_remaining(s + r.systems),
                 self.deposit_remaining(s + 2 * r.systems)
