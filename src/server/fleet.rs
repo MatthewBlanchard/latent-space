@@ -13,9 +13,13 @@ pub(super) const REPLY: u8 = 7;
 pub(super) const REFRESH: u8 = 8;
 pub(super) const CHART_CURRENT: u8 = 9;
 
-// Independent blocks keep reconnect and replay independent of socket history.
+// Ordinary blocks are self-contained. An opted-in socket can also refer to
+// one of the preceding 1024 public or 256 private records in the same feed on this connection.
 // Tags 0 and 1 already identify uncompressed market records.
 fn pack(tag: u8, data: &[u8]) -> Option<Vec<u8>> {
+    compress(tag, data, &[])
+}
+fn compress(tag: u8, data: &[u8], dictionary: &[u8]) -> Option<Vec<u8>> {
     if !(128..=1_048_576).contains(&data.len()) {
         return None;
     }
@@ -23,7 +27,12 @@ fn pack(tag: u8, data: &[u8]) -> Option<Vec<u8>> {
     out.push(tag);
     out.extend_from_slice(&(data.len() as u32).to_le_bytes());
     out.resize(out.capacity(), 0);
-    let n = lz4_flex::block::compress_into(data, &mut out[5..]).ok()?;
+    let n = if dictionary.is_empty() {
+        lz4_flex::block::compress_into(data, &mut out[5..])
+    } else {
+        lz4_flex::block::compress_into_with_dict(data, &mut out[5..], dictionary)
+    }
+    .ok()?;
     if n + 5 >= data.len() {
         return None;
     }
@@ -70,13 +79,30 @@ async fn send(socket: &mut WebSocket, frames: &[Bytes], private: bool) -> Result
     Ok(())
 }
 
+struct Delivery {
+    full: Bytes,
+    relative: Option<(usize, Bytes)>,
+}
+impl Delivery {
+    fn select(&self, baseline: usize) -> Bytes {
+        match &self.relative {
+            Some((base, bytes)) if *base > baseline => bytes.clone(),
+            _ => self.full.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Log {
     public_snapshot: Option<Bytes>,
     version: usize,
     latest: BTreeMap<String, Bytes>,
     stations: Option<Value>,
-    history: VecDeque<Bytes>,
+    history: VecDeque<Delivery>,
+    // Only hot keys have a basis. Evict with the version ring, independent
+    // of how many systems an Org has explored.
+    bases: BTreeMap<String, (usize, Bytes)>,
+    slots: BTreeMap<usize, String>,
 }
 
 fn header(feed: &str, version: usize, snapshot: bool, capacity: usize) -> Vec<u8> {
@@ -105,9 +131,46 @@ fn body(v: &Value) -> Bytes {
     out.into()
 }
 impl Log {
-    fn append(&mut self, key: String, latest: Bytes, frame: Vec<u8>) {
+    fn append(&mut self, key: String, latest: Bytes, frame: Vec<u8>, public: bool) {
+        let window = if public { 1024 } else { 256 };
+        let slot = self.version % window;
+        let mut relative = None;
+        let frame: Bytes = frame.into();
+        let full = if public {
+            pack(if frame[0] == wire::PACKET { 2 } else { 3 }, &frame)
+                .map(Bytes::from)
+                .unwrap_or_else(|| frame.clone())
+        } else {
+            frame.clone()
+        };
+        let eligible = if public {
+            key.starts_with("industry/")
+        } else {
+            key.starts_with("intel/")
+        };
+        if eligible && frame.len() <= 8192 {
+            let tag = if public { 10 } else { 11 };
+            if let Some((version, basis)) = self.bases.get(&key)
+                && self.version - version <= window
+                && let Some(mut bytes) = compress(tag, &frame, basis)
+                && bytes.len() + 1 + usize::from(public) < full.len()
+            {
+                bytes.push(*version as u8);
+                if public {
+                    bytes.push(((version % window) >> 8) as u8);
+                }
+                // Do not retain the compressor's worst-case allocation for each replay entry.
+                relative = Some((*version, bytes.into_boxed_slice().into()));
+            }
+            if let Some(old) = self.slots.insert(slot, key.clone()) {
+                self.bases.remove(&old);
+            }
+            if let Some((previous, _)) = self.bases.insert(key.clone(), (self.version, frame)) {
+                self.slots.remove(&(previous % window));
+            }
+        }
         self.latest.insert(key, latest);
-        self.history.push_back(frame.into());
+        self.history.push_back(Delivery { full, relative });
         if self.history.len() > 1024 {
             self.history.pop_front();
         }
@@ -185,15 +248,7 @@ impl Feed {
                     patch.as_deref().unwrap_or(&latest),
                 )
             });
-            log.append(
-                key,
-                latest,
-                if self.name == "public" {
-                    finish(frame)
-                } else {
-                    frame
-                },
-            );
+            log.append(key, latest, frame, self.name == "public");
         }
         drop(log);
         self.changed.send_replace(market_only);
@@ -203,6 +258,7 @@ impl Feed {
         socket: &mut WebSocket,
         after: &mut Option<usize>,
         reconnect: bool,
+        baseline: &mut usize,
     ) -> Result<()> {
         let frames: Vec<Bytes> = {
             let mut log = self.log.lock().unwrap();
@@ -216,9 +272,12 @@ impl Feed {
                     .history
                     .iter()
                     .skip(log.history.len() - (log.version - v))
-                    .cloned()
+                    .map(|entry| entry.select(*baseline))
                     .collect(),
-                _ => vec![log.snapshot(self.name)],
+                _ => {
+                    *baseline = (*baseline).max(log.version);
+                    vec![log.snapshot(self.name)]
+                }
             };
             *after = Some(log.version);
             frames
@@ -325,7 +384,7 @@ impl Hub {
                 let key = format!("intel/{system}");
                 log.version += 1;
                 let frame = delta("org", log.version, &key, &body);
-                log.append(key, body, frame);
+                log.append(key, body, frame, false);
             }
             drop(log);
             feed.changed.send_replace(false);
@@ -367,7 +426,7 @@ impl Hub {
                 let key = format!("pilot/{p}");
                 log.version += 1;
                 let frame = delta("org", log.version, &key, &packet[1..]);
-                log.append(key, Bytes::from(packet).slice(1..), frame);
+                log.append(key, Bytes::from(packet).slice(1..), frame, false);
             }
             drop(log);
             feed.changed.send_replace(false);
@@ -451,15 +510,30 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
     let org = &hub.orgs[index];
     let mut public_rx = hub.public.changed.subscribe();
     let mut org_rx = org.changed.subscribe();
-    let mut public_pos = serde_json::from_value(hello["public"].clone())?;
-    let mut org_pos = serde_json::from_value(hello["org"].clone())?;
+    let mut public_pos: Option<usize> = serde_json::from_value(hello["public"].clone())?;
+    let mut org_pos: Option<usize> = serde_json::from_value(hello["org"].clone())?;
     if hello["generation"].as_str() != Some(&hub.generation) {
         public_pos = None;
         org_pos = None;
     }
     let batch_books = std::env::var_os("AGENTIC_BATCH_BOOKS").is_some();
-    hub.public.sync(&mut socket, &mut public_pos, true).await?;
-    org.sync(&mut socket, &mut org_pos, true).await?;
+    // Replay always starts independently. A snapshot also resets the basis.
+    let relative = hello["relative_v1"] == true && !shared;
+    let mut public_base = if relative {
+        public_pos.unwrap_or(0)
+    } else {
+        usize::MAX
+    };
+    let mut org_base = if relative {
+        org_pos.unwrap_or(0)
+    } else {
+        usize::MAX
+    };
+    hub.public
+        .sync(&mut socket, &mut public_pos, true, &mut public_base)
+        .await?;
+    org.sync(&mut socket, &mut org_pos, true, &mut org_base)
+        .await?;
     let mut ready = json!({"ready":true,"orgId":index,"generation":hub.generation});
     if shared {
         ready["bridge_v1"] = app.access(|s| Ok(Value::from(s.chart_version())))?;
@@ -482,23 +556,23 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
                 if batch_books && market {
                     flush = Some(tokio::time::Instant::now() + Duration::from_millis(25));
                 } else {
-                    hub.public.sync(&mut socket,&mut public_pos,false).await?;
+                    hub.public.sync(&mut socket,&mut public_pos,false,&mut public_base).await?;
                 }
             }
             _=async { tokio::time::sleep_until(flush.unwrap()).await }, if flush.is_some() => {
                 flush = None;
                 public_rx.borrow_and_update();
-                hub.public.sync(&mut socket,&mut public_pos,false).await?;
+                hub.public.sync(&mut socket,&mut public_pos,false,&mut public_base).await?;
             }
-            _=org_rx.changed()=>org.sync(&mut socket,&mut org_pos,false).await?,
+            _=org_rx.changed()=>org.sync(&mut socket,&mut org_pos,false,&mut org_base).await?,
             message=socket.recv()=>{
                 let Some(Ok(Message::Binary(bytes)))=message else {return Ok(())};
                 if shared && bytes.as_ref() == [REFRESH] {
                     // A late local subscriber needs a new baseline. Leave the
                     // live cursors untouched so current observers miss nothing.
                     socket.send(Message::Binary(vec![REFRESH].into())).await?;
-                    hub.public.sync(&mut socket, &mut None, true).await?;
-                    org.sync(&mut socket, &mut None, true).await?;
+                    hub.public.sync(&mut socket, &mut None, true, &mut public_base).await?;
+                    org.sync(&mut socket, &mut None, true, &mut org_base).await?;
                     continue;
                 }
                 let reply=match serde_json::from_value::<Request>(wire::decode(&bytes)?){
@@ -528,6 +602,42 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+    #[test]
+    fn relative_delivery_requires_a_basis_on_this_connection() {
+        for (public, key, tag) in [(true, "industry/7", 10), (false, "intel/7", 11)] {
+            let mut log = Log::default();
+            let feed = if public { "public" } else { "org" };
+            let mut previous = Vec::new();
+            let window = if public { 1024 } else { 256 };
+            for version in [1, window + 1, 2 * window + 2] {
+                log.version = version;
+                let value = body(&json!({"at":version,"rows":(0..200).collect::<Vec<_>>()}));
+                let frame = delta(feed, version, key, &value);
+                log.append(key.into(), value, frame.clone(), public);
+                let entry = log.history.back().unwrap();
+                assert_eq!(entry.select(usize::MAX), entry.full);
+                if version == window + 1 {
+                    assert_eq!(entry.select(1), entry.full);
+                    let block = entry.select(0);
+                    assert_eq!(block[0], tag);
+                    let end = block.len() - 1 - usize::from(public);
+                    assert_eq!(block[end], 1);
+                    assert_eq!(
+                        lz4_flex::block::decompress_size_prepended_with_dict(
+                            &block[1..end],
+                            &previous
+                        )
+                        .unwrap(),
+                        frame
+                    );
+                } else {
+                    assert!(entry.relative.is_none());
+                }
+                previous = frame;
+            }
+        }
+    }
+
     #[test]
     fn snapshots_are_shared_only_until_the_next_public_commit() {
         let f = Feed::new("public", 16);

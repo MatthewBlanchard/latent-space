@@ -1389,3 +1389,43 @@ At 50 ms, paced payload fell 29–39% and writes fell 11–18% relative to 16 ms
 In separate 500-pilot mixed runs with five subscribers, the largest per-activity p99 upper bound from scheduled time to SDK delivery was 33.44 ms at 16 ms, 82.32 ms at 50 ms and 98.47 ms at 100 ms. Clock uncertainty was 4.2–5.3 ms. Each run had 700 shots, 100 losses, at least 668 civilian results during combat and zero backlog. These timings include processing and delivery. They do not isolate commit-to-subscriber latency.
 
 The real-time shared server now uses 50 ms. It captures most of the measured savings while limiting intentional waiting to 49 ms. At 100 ms the timer alone can consume 99 ms of the 100 ms action-start budget. Queued actions retain their original simulation deadlines. Local and accelerated worlds are unchanged. These short local runs exclude remote transport overhead, allocation counts and sustained VPS costs.
+
+### Fleet delivery bandwidth
+
+Run `WAVES=1 SPREAD_MS=1000 node tests/soak.mjs 10000` and repeat with `SPREAD_MS=0`. Set `AGENTIC_BIN` to each release binary built with `--features fleet-bench`. Parent c2f7862 and relative delivery used the same workstation, filesystem, plans, 100 Orgs, 100 subscribers and 10,000 pilots. Other tests and a long-running parent soak shared this host. Treat single-wave timing differences as noisy. All four runs completed identical action counts, drained the queue and verified 10,000 receipts after restart.
+
+| Run | Wall s | CPU s | Peak MiB | Process writes B | DB + WAL growth B | In B | Out B | Receipt p95 / p99 ms | Backlog |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Paced parent | 81.52 | 12.58 | 111.7 | 858775552 | 97180440 | 2413626 | 90631013 | 19.91 / 26.58 | 0 |
+| Paced relative | 81.51 | 9.86 | 118.4 | 867282944 | 96946440 | 2413626 | 30211954 | 19.27 / 25.48 | 0 |
+| Burst parent | 80.66 | 4.77 | 110.8 | 650903552 | 99090672 | 2413626 | 75690752 | 83.45 / 84.83 | 0 |
+| Burst relative | 80.64 | 5.19 | 115.9 | 652828672 | 99201768 | 2413626 | 27216023 | 81.51 / 82.92 | 0 |
+
+Each activity cell gives completions per second and the p95 and p99 upper bounds in milliseconds from due time to SDK delivery.
+
+| Activity | Paced parent | Paced relative | Burst parent | Burst relative |
+|---|---:|---:|---:|---:|
+| Limit | 49.07 / 58.27 / 77.41 | 49.07 / 57.31 / 70.86 | 49.59 / 86.22 / 100.25 | 49.61 / 501.37 / 531.98 |
+| Build | 49.07 / 60.15 / 78.31 | 49.07 / 59.82 / 78.44 | 49.59 / 79.01 / 93.39 | 49.61 / 311.85 / 337.28 |
+| Undock | 440.59 / 59.37 / 68.51 | 440.62 / 59.92 / 75.93 | 445.29 / 84.57 / 93.52 | 445.41 / 105.11 / 124.96 |
+| WaitForIndustry | 49.07 / 57.8 / 81.4 | 49.07 / 59.65 / 155.6 | 49.59 / 106.5 / 355.48 | 49.61 / 86.21 / 138.66 |
+| Fly | 661.4 / 65.21 / 89.78 | 661.44 / 71.18 / 169.78 | 668.45 / 135.42 / 143.73 | 668.63 / 131.81 / 255.03 |
+| Jump | 2.06 / 54.56 / 70.76 | 2.06 / 56.07 / 67.82 | 2.08 / 109.1 / 110.07 | 2.08 / 88.06 / 90.32 |
+| Gather | 437.5 / 64.53 / 75.71 | 437.53 / 57.97 / 71.07 | 442.16 / 113.33 / 116.94 | 442.28 / 306.23 / 332.91 |
+| Target | 1.03 / 48.05 / 79.8 | 1.03 / 50.7 / 70.18 | 1.04 / 42.22 / 45.78 | 1.04 / 57.64 / 58.44 |
+| weapon | 1.03 / 48.05 / 79.81 | 1.03 / 50.7 / 70.18 | 1.04 / 42.22 / 45.79 | 1.04 / 57.64 / 58.44 |
+| Dock | 440.59 / 69.57 / 88.32 | 440.62 / 54.03 / 65.88 | 445.29 / 145.83 / 193.72 | 445.41 / 184.37 / 189.44 |
+| Deposit | 218.75 / 70.8 / 95.42 | 218.76 / 53.37 / 61.53 | 221.08 / 370.83 / 378.37 | 221.14 / 150.61 / 153.7 |
+| RepairHull | 1.03 / 47.64 / 71.4 | 1.03 / 43.79 / 52.64 | 1.04 / 43 / 44.04 | 1.04 / 59.91 / 62 |
+| Refuel | 110.41 / 74.43 / 87.69 | 110.41 / 61.52 / 73.23 | 111.58 / 453.68 / 467.85 | 111.61 / 289.59 / 299.65 |
+
+Continuous repetition of the paced wave projects to 2.88 TB versus 0.96 TB of application payload per 30 days. This excludes initial sync, reconnects, WebSocket framing, TLS and network overhead. A month of actual egress, allocation counts, client memory and VPS costs remain unmeasured. The SDK bounds dictionary data to 10 MiB per socket. The server shares public dictionaries and retains compact alternatives alongside complete replay records. The desktop relay still uses independent blocks.
+
+For attribution, repeat with `WAVES=2 AGENTIC_BENCH_RATE=10 SPREAD_MS=1000`. Across both accelerated waves, public industry records fell from 114.28 MB to 21.08 MB and sensor-only traffic from 42.04 MB to 6.98 MB. Books used 15.14 MB and 15.20 MB respectively. Grouping varies with commit timing. The meter reconciles payload bytes with the socket total, counts plain batch framing separately and attributes indivisible compressed batches containing several record types to `mixed/org`. Decoded record counts are independent of compression. Accelerated runs exercise replay and attribution only.
+
+In reverse order, synchronized Gather delivery p95 was 319.65 ms with relative delivery and 117.49 ms on the parent. Admission p95 still missed 50 ms on both. These upper bounds include server dispatch and SDK processing. The short runs cannot isolate the cause of the latency variation.
+
+| Repeat | Wall s | CPU s | Peak MiB | Process writes B | DB + WAL growth B | In B | Out B | Receipt p95 / p99 ms | Backlog |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Burst relative | 80.68 | 4.80 | 120.4 | 658198528 | 98592344 | 2413626 | 27226065 | 110.93 / 111.91 | 0 |
+| Burst parent | 80.65 | 4.49 | 110.3 | 650805248 | 98806392 | 2413626 | 76257683 | 78.19 / 78.92 | 0 |

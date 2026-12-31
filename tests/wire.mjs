@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { encode, decode } from "../examples/wire.mjs";
-import { inspectPacket } from "../examples/fleet.mjs";
+import { inspectPacket, packetReader } from "../examples/fleet.mjs";
+import { unpack } from "../examples/block.mjs";
 import { fields } from "../examples/fields.mjs";
 import { server } from "./world.mjs";
 
@@ -45,6 +46,25 @@ assert.throws(() => encode(-(1n<<63n)-1n));
 const batch = Uint8Array.from([6, 2, 5, 9, 2, 5, 10]);
 assert.deepEqual(inspectPacket(batch).map(([v]) => v), [0,1]);
 assert.throws(() => inspectPacket(batch.slice(0,-1)));
+// Copy a complete record from a dictionary with one LZ4 match.
+for (const [feed, key, tag, slot] of [
+  ["public", "industry/7", 10, [1, 1]],
+  ["org", "intel/7", 11, [1]],
+]) {
+  const frame = { feed, key, version: 257, value: { at: 42 } };
+  const full = encode(frame), n = full.length;
+  const patch = Uint8Array.from([tag, n, 0, 0, 0, 15, n, 0, n - 19, ...slot]);
+  const read = packetReader();
+  read(full);
+  assert.deepEqual(read(patch)[0][0], frame);
+  assert.throws(() => packetReader()(patch), /Missing fleet basis/);
+  read(encode({ feed, version: 258, snapshot: {} }));
+  assert.throws(() => read(patch), /Missing fleet basis/);
+}
+// A match can begin in the dictionary and overlap the output.
+assert.deepEqual([...unpack(Uint8Array.of(11, 6,0,0,0, 2,2,0), Uint8Array.of(1,2))],
+  [1,2,1,2,1,2]);
+assert.throws(() => unpack(Uint8Array.of(11, 6,0,0,0, 2,3,0), Uint8Array.of(1,2)));
 const root = mkdtempSync("target/binary-");
 const host = server(root+"/world.sqlite");
 let ws;

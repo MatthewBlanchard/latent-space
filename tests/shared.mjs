@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { once } from "node:events";
-import { fleet, inspectPacket } from "../examples/fleet.mjs";
+import { fleet, packetReader } from "../examples/fleet.mjs";
 import { trip } from "../examples/client.mjs";
 import { server, sample } from "./world.mjs";
 
@@ -75,9 +75,10 @@ try {
   let lost;
   const interrupted = fleet(first,a,{open() {
     const ws = new WebSocket(first);
+    const inspect = packetReader();
     ws.addEventListener("message",event => {
       if (lost || new Uint8Array(event.data)[0] === 4) return;
-      const reply = inspectPacket(event.data).find(([frame]) => frame.results);
+      const reply = inspect(event.data).find(([frame]) => frame.results);
       if (!reply) return;
       lost = reply[0].results;
       event.stopImmediatePropagation();
