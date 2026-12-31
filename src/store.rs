@@ -1,11 +1,12 @@
 //! Single writer. Readers only observe committed state through the server lock.
 use crate::wire;
+mod burst;
 mod controls;
 mod extraction;
 mod schema;
 mod workers;
 pub use controls::{Change, Edit};
-pub const COMMIT_LIMIT: usize = 1024;
+pub const COMMIT_LIMIT: usize = 10_000;
 
 // Small, transaction-local cache for fleets interleaving orders from several
 // systems. Collisions evict a candidate. Full record equality decides reuse.
@@ -73,8 +74,20 @@ pub fn backup(source: &Path, destination: &Path) -> Result<i64> {
         !copy.prepare("PRAGMA foreign_key_check")?.exists([])?,
         "backup contains broken references"
     );
-    let (_, cursor) = schema::load(&copy)?;
+    ensure!(
+        copy.prepare("SELECT 1 FROM clock WHERE id=1")?.exists([])?,
+        "missing backup clock"
+    );
     drop(copy);
+    // The copy may contain a committed burst waiting to be indexed.
+    // Verify the checkpoint before publishing just the database file.
+    let restored = Store::open(tmp.path())?;
+    let cursor = restored.cursor();
+    let busy: i64 = restored
+        .db
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    ensure!(busy == 0, "backup checkpoint blocked");
+    drop(restored);
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(destination)?;
     #[cfg(unix)]
@@ -133,7 +146,7 @@ impl Store {
         )?;
         schema::initialize(&mut db, &[], bundled, None)?;
         let (world, cursor) = schema::load(&db)?;
-        Ok(Self {
+        let mut store = Self {
             chart: Default::default(),
             sensors: Default::default(),
             db,
@@ -142,7 +155,9 @@ impl Store {
             listener: None,
             exchange_listener: None,
             station_listener: None,
-        })
+        };
+        store.recover_burst()?;
+        Ok(store)
     }
     pub fn create_shared(path: &Path, accounts: &[(String, [u8; 32])]) -> Result<()> {
         ensure!(
@@ -469,7 +484,7 @@ impl Store {
                 return Ok(());
             }
             let changed = tx.execute(
-                "UPDATE clock SET now_ms=?,sequence=?,cursor=? WHERE id=1 AND cursor=?",
+                "UPDATE clock SET now_ms=?,sequence=?,cursor=? WHERE id=1 AND cursor=? AND NOT EXISTS(SELECT 1 FROM admission_log)",
                 params![
                     i64::try_from(self.world.now)?,
                     i64::try_from(self.world.sequence)?,
@@ -900,6 +915,14 @@ impl Store {
         );
         ensure!(now >= self.now(), "clock moved backwards");
         self.advance(now)?;
+        self.apply_orders(now, batches, None)
+    }
+    fn apply_orders(
+        &mut self,
+        now: u64,
+        batches: &[Batch],
+        expected: Option<&[u8]>,
+    ) -> Result<Vec<EncodedSubmission>> {
         let mut replies = Vec::with_capacity(batches.len());
         let streaming = self.listener.is_some();
         let mut updates: Vec<CommittedResult> =
@@ -957,6 +980,12 @@ impl Store {
                 }
                 *previous = Some(b.pilot);
             }
+            if let Some(expected) = expected {
+                ensure!(burst::matches(expected, &replies), "admission replay mismatch");
+                let base = *cursor - batches.len() as i64;
+                let cleared = db.execute("DELETE FROM admission_log WHERE base=?", [base])?;
+                ensure!(cleared == 1, "missing admission log");
+            }
             Ok(())
         })?;
         if !updates.is_empty()
@@ -977,11 +1006,8 @@ impl Store {
         if b.pilot >= w.pilots.len() {
             return Ok(Submission::Invalid("unknown pilot"));
         }
-        if b.request_id.trim().is_empty() || b.request_id.len() > 128 {
-            return Ok(Submission::Invalid("request_id must be 1–128 bytes"));
-        }
-        if b.actions.is_empty() || b.actions.len() > 256 {
-            return Ok(Submission::Invalid("send 1–256 actions"));
+        if let Some(reason) = b.invalid_request() {
+            return Ok(Submission::Invalid(reason));
         }
         // Every durable request advances queue_end or edits an existing
         // queue. This high-water mark never drops, even after clearing.
@@ -1054,6 +1080,16 @@ impl Store {
 }
 
 impl Batch {
+    fn invalid_request(&self) -> Option<&'static str> {
+        if self.request_id.trim().is_empty() || self.request_id.len() > 128 {
+            Some("request_id must be 1–128 bytes")
+        } else if self.actions.is_empty() || self.actions.len() > 256 {
+            Some("send 1–256 actions")
+        } else {
+            None
+        }
+    }
+
     // Both paths use the original action bytes, including the original spelling
     // when a retry uses an equivalent action.
     fn acceptance(

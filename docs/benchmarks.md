@@ -1538,3 +1538,59 @@ For a market-only comparison run `node tests/exchange.mjs` and `node tests/excha
 A repeat of the updated burst without the extra market tests sent 15,971,937 bytes in 80.67 seconds, used 5.35 CPU seconds, peaked at 118.4 MiB, wrote 661,929,984 bytes and grew DB plus WAL by 99,173,096 bytes. Gather delivered 442.08 results/s with p95 / p99 upper bounds of 106.30 / 110.86 ms. Admission p95 / p99 was 108.09 / 109.13 ms, still above the 50 ms p95 target. Backlog was zero and restart verification passed. The bandwidth savings repeated. The large variation in Gather timing leaves the latency effect unresolved.
 
 After integration with f15e067 the patrol fixture includes hive setup and a second Target action. A separate paced wave with the updated SDK and server completed in 81.50 s, used 9.92 CPU seconds and peaked at 121.8 MiB. It wrote 732,766,208 bytes, grew the DB and WAL by 73,623,480 bytes, received 2,414,886 bytes and sent 21,812,311 bytes. Admission p95 / p99 was 35.94 / 49.98 ms. Gather completed 437.62/s with delivery p95 / p99 of 58.98 / 73.00 ms. All 10,000 receipts verified after restart with zero backlog. At a constant rate the payload alone projects to 693.45 GB per 30 days.
+
+### Durable fleet bursts and transport overhead
+
+Build both releases with `cargo build --release --locked --features fleet-bench`. Use each release's SDK and the same harness. Run each command from the project root on Linux with Node 24. The TLS run also needs OpenSSL and iproute2.
+
+```sh
+WAVES=2 node tests/soak.mjs 10000 >target/burst.jsonl
+WAVES=1 SPREAD_MS=1000 bash tests/soak-tls.sh 10000 >target/paced-tls.jsonl
+node tests/soak-report.mjs target/burst.jsonl
+node tests/soak-report.mjs target/paced-tls.jsonl
+WAVES=1 node tests/soak.mjs 10000 --crash
+```
+
+The server groups ready orders without splitting requests. Groups of 100 to 499 orders can wait up to 11 ms from the first arrival. At 500 orders that deadline extends to 21 ms from the same arrival. A full group of 10,000 proceeds immediately. A lone smaller submission has no timer. For at least 500 independent, new, valid orders, the writer commits one compressed SQLite log under FULL WAL synchronization before returning receipts. The uncompressed limit is 16 MiB. It holds the store lock through indexing and publication. The same transaction that indexes the orders verifies the exact receipt bytes and removes the log. A failure after acknowledgment stops the writer. Startup and backup recovery replay any pending log. Repeated pilots, retries, invalid requests and oversized logs use the regular transaction.
+
+Compared with 4c113ee on the same shared Linux workstation and filesystem. Each real-time wave had 10,000 pilots, 100 Orgs and 100 subscribed connections. The two consecutive bursts used local WebSockets. The paced run spread connections' submissions over one second through a loopback TLS 1.3 relay. The first updated TLS wave overlapped both burst tests. The repeat ran after those finished. Background soaks and other users shared the workstation throughout. Single waves show short-run costs and timing variability. Each wave completed identical activity counts with zero end backlog. Restart verification checked 20,000 receipts per burst run and 10,000 per paced run. Each burst row gives both waves in order, with totals across the run. CPU includes indexing after receipt delivery. The paced TLS runs use TCP_NODELAY on both relay legs.
+
+| Run | Wall s | Server CPU s | Peak MiB | Process writes B | DB + WAL growth B | Payload in B | Payload out B | Receipt p95 / p99 ms | Backlog |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Burst parent | 161.45 | 8.62 | 127.2 | 1235046400 | 74842632 | 4829772 | 28097417 | 80.13 / 81.8, 118.28 / 119.78 | 0 |
+| Burst updated | 161.33 | 8.00 | 127.8 | 1138708480 | 75391552 | 203460 | 26639595 | 29.37 / 31.01, 39.23 / 42.48 | 0 |
+| Paced TLS parent | 81.57 | 7.96 | 120.2 | 754679808 | 73911760 | 2414886 | 22290917 | 47.64 / 90.37 | 0 |
+| Paced TLS updated | 81.58 | 8.98 | 106.6 | 680058880 | 73874704 | 101730 | 20001144 | 85.34 / 100.76 | 0 |
+| Paced TLS repeat | 81.56 | 8.26 | 104.8 | 685723648 | 73932408 | 101730 | 20211000 | 42.08 / 45.5 | 0 |
+
+Each activity shows completions/s and worst wave p95 / p99 upper bounds in ms from due time to SDK delivery. These include processing before commit.
+
+| Activity | Burst parent | Burst updated | Paced TLS parent | Paced TLS updated | Paced TLS repeat |
+|---|---:|---:|---:|---:|---:|
+| Limit | 49.55 / 125.81 / 475.35 | 49.59 / 189.09 / 203.99 | 49.04 / 67.53 / 89.18 | 49.03 / 72.99 / 203.83 | 49.04 / 69.88 / 100.52 |
+| Build | 49.55 / 128.33 / 415.71 | 49.59 / 331.97 / 341.26 | 49.04 / 68.1 / 92.79 | 49.03 / 79.65 / 269.76 | 49.04 / 72.26 / 100.36 |
+| Undock | 444.91 / 81.41 / 86.6 | 445.25 / 254.07 / 268.33 | 440.29 / 61.75 / 84.28 | 440.25 / 69.98 / 83.4 | 440.35 / 120.46 / 197.2 |
+| WaitForIndustry | 49.55 / 132.37 / 704.64 | 49.59 / 86.66 / 125.6 | 49.04 / 65.03 / 162.79 | 49.03 / 65.33 / 84.9 | 49.04 / 65.32 / 80.24 |
+| Fly | 667.88 / 105.14 / 107.85 | 668.4 / 440.03 / 461.69 | 660.96 / 57.09 / 66.28 | 660.89 / 70.45 / 130.28 | 661.04 / 74.33 / 96.69 |
+| Jump | 2.08 / 69.71 / 73.98 | 2.08 / 56.8 / 57.09 | 2.06 / 53.16 / 59.04 | 2.06 / 57.23 / 63.5 | 2.06 / 61.73 / 68.62 |
+| Gather | 441.78 / 101.99 / 106.49 | 442.13 / 206.88 / 218.98 | 437.21 / 69.92 / 88.41 | 437.16 / 69.89 / 85.49 | 437.26 / 71.85 / 82.93 |
+| Target | 2.08 / 95.66 / 99.39 | 2.08 / 57.54 / 57.91 | 2.06 / 53.18 / 70.43 | 2.06 / 110.53 / 137.41 | 2.06 / 57.57 / 69.72 |
+| weapon | 1.04 / 99.27 / 103.2 | 1.04 / 50.14 / 50.27 | 1.03 / 53.19 / 70.44 | 1.03 / 90.35 / 137.84 | 1.03 / 62.33 / 75.11 |
+| Dock | 444.91 / 86.61 / 89.47 | 445.25 / 191.52 / 223.98 | 440.29 / 55.82 / 67.69 | 440.25 / 70.81 / 85 | 440.35 / 67.58 / 82.24 |
+| Deposit | 220.89 / 279.78 / 283.01 | 221.06 / 176.19 / 182.28 | 218.6 / 57.46 / 73.27 | 218.58 / 64.93 / 71.02 | 218.63 / 66.96 / 79.11 |
+| RepairHull | 1.04 / 50.87 / 51 | 1.04 / 48.9 / 48.97 | 1.03 / 50.39 / 63.95 | 1.03 / 194.86 / 229.74 | 1.03 / 51.52 / 59.92 |
+| Refuel | 111.49 / 75.96 / 80.42 | 111.57 / 201.95 / 205.62 | 110.33 / 51.45 / 53.92 | 110.32 / 75.8 / 90.41 | 110.35 / 56.5 / 71.5 |
+
+Linux TCP counters on the relay's outbound sockets include WebSocket framing, TLS records and retransmitted data. The steady-state sample excludes initial sync, shown separately. The IPv4 budget adds 52 bytes per observed outbound segment including ACKs, plus one such header per 1,448 data bytes to allow for a smaller WAN MTU. This deliberately overcounts some segments. All GB columns extrapolate the wave at a constant rate for 30 days.
+
+| Paced TLS | Initial TCP B | Steady TCP B | TLS and framing B | Segments | Payload GB | TCP data GB | Estimated IPv4 GB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Paced TLS parent | 715110 | 25735782 | 3444865 | 128222 | 708.3 | 817.76 | 1059 |
+| Paced TLS updated | 713766 | 22733618 | 2732474 | 103670 | 635.48 | 722.3 | 919.52 |
+| Paced TLS repeat | 712074 | 22952865 | 2741865 | 104121 | 642.3 | 729.43 | 927.69 |
+
+The relay runs in the controller process and is excluded from game-server CPU and RSS. Allocations, client memory, actual WAN loss and packetization, reconnect frequency, backups and provider billing remain unmeasured. A short wave cannot establish 24-hour capacity or a monthly bill.
+
+Both synchronized waves met the 50 ms receipt target and together used 7% less server CPU. The second wave checked existing receipts. Five additional SIGKILL trials measured p95 of 39.89, 31.40, 43.65, 25.98 and 37.68 ms. In each trial the recovery log was still present after the kill and all 10,000 retried orders returned their original receipts without duplicates.
+
+The paced TLS repeat met the target at 42.08 ms but used 0.30 more CPU seconds than the parent. Under concurrent load the paced wave missed at 85.34 ms. The worst burst Fly due-to-SDK p95 also rose to 440 ms. These timings include contention on the shared machine. The receipt improvement does not establish the separate subscriber delivery target. The first two paced waves of the longer run had receipt p95 of 51.76 and 53.21 ms.

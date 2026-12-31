@@ -208,6 +208,70 @@ impl<'a> Reader<'a> {
         })
     }
 }
+// Compare the fixed fields of server-generated acceptances byte for byte.
+// Other packet layouts always travel in full.
+pub struct Acceptance<'a> {
+    revision_and_type: &'a [u8],
+    time_and_request: &'a [u8],
+    cursor: u64,
+    pilot: u64,
+    pub actions: &'a [u8],
+}
+impl Acceptance<'_> {
+    pub fn follows(&self, prior: &Self) -> bool {
+        self.cursor <= (1 << 53) - 1
+            && prior.cursor.checked_add(1) == Some(self.cursor)
+            && prior.pilot.checked_add(1) == Some(self.pilot)
+            && self.time_and_request == prior.time_and_request
+            && self.revision_and_type == prior.revision_and_type
+            && self.actions == prior.actions
+    }
+}
+pub fn acceptance(packet: &[u8]) -> Option<Acceptance<'_>> {
+    fn integer(r: &mut Reader<'_>, key: &str) -> Option<u64> {
+        if r.number().ok()? != field_id(key) {
+            return None;
+        }
+        match r.byte().ok()? {
+            3 => r.number().ok(),
+            n @ 9.. => Some(u64::from(n - 9)),
+            _ => None,
+        }
+    }
+    fn string(r: &mut Reader<'_>, key: &str) -> Option<()> {
+        if r.number().ok()? != field_id(key) || r.byte().ok()? != 6 {
+            return None;
+        }
+        let len = r.len().ok()?;
+        r.take(len).ok()?;
+        Some(())
+    }
+    let mut r = Reader(packet);
+    if r.take(3).ok()? != [PACKET, 7, 8] {
+        return None;
+    }
+    integer(&mut r, "revision")?;
+    integer(&mut r, "first_id")?;
+    string(&mut r, "type")?;
+    let revision_and_type = &packet[..packet.len() - r.0.len()];
+    let cursor = integer(&mut r, "cursor")?;
+    let start = r.0;
+    integer(&mut r, "at_ms")?;
+    string(&mut r, "request_id")?;
+    let time_and_request = &start[..start.len() - r.0.len()];
+    let pilot = integer(&mut r, "pilot")?;
+    if r.number().ok()? != field_id("actions") || r.0.first() != Some(&8) {
+        return None;
+    }
+    Some(Acceptance {
+        revision_and_type,
+        time_and_request,
+        cursor,
+        pilot,
+        actions: r.0,
+    })
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Value> {
     let mut r = Reader(bytes);
     ensure!(r.byte()? == PACKET, "expected binary gameplay v1");

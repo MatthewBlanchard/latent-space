@@ -234,7 +234,7 @@ These are proposed engineering targets. Measure server overhead separately from 
 
 **Hosting target — 10,000 active pilots, 100 concurrent players, one VPS costing at most US$30/month.** Each player controls 100 pilots through one subscribed WebSocket. Use one Org per player for this benchmark. Run the SDK clients and load generator outside the server.
 
-The [mixed fleet benchmark](benchmarks.md#mixed-fleet-benchmark) runs mining, travel, trading, manufacturing and pirate combat together. Local 500- and 10,000-pilot waves passed the settlement and restart checks. The [live 100 versus 100 battle](benchmarks.md#live-fleet-battle-and-reconnect-surge) also ran with delayed observers and 100 reconnecting controllers. Synchronized submission still missed the 50 ms p95 target.
+The [mixed fleet benchmark](benchmarks.md#mixed-fleet-benchmark) runs mining, travel, trading, manufacturing and pirate combat together. Local 500- and 10,000-pilot waves passed the settlement and restart checks. The [live 100 versus 100 battle](benchmarks.md#live-fleet-battle-and-reconnect-surge) also ran with delayed observers and 100 reconnecting controllers. The [durable burst benchmark](benchmarks.md#durable-fleet-bursts-and-transport-overhead) measures synchronized admissions separately from action delivery and paced TLS traffic.
 
 The [repeated mixed fleet benchmark](benchmarks.md#repeated-mixed-fleet-benchmark) keeps one world and all subscriptions open across waves, audits settlement after restart and reports retained SQLite pages. Two local 10,000-pilot waves passed the settlement audit under both submission schedules.
 

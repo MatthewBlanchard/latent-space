@@ -158,11 +158,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 37;
+const VERSION: i64 = 40;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 38;
-pub(super) const STEAM: i64 = 39;
+pub(super) const SHARED: i64 = 41;
+pub(super) const STEAM: i64 = 42;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -226,6 +226,7 @@ pub(super) fn initialize(
         CREATE TABLE definitions(id INTEGER PRIMARY KEY CHECK(id=1),catalog TEXT NOT NULL);
         CREATE TABLE pilots(id INTEGER PRIMARY KEY,data TEXT NOT NULL,due_ms INTEGER,ordinal INTEGER, CHECK((due_ms IS NULL)=(ordinal IS NULL)));
         CREATE TABLE materials(item TEXT PRIMARY KEY,field INTEGER NOT NULL,depot INTEGER NOT NULL);
+        CREATE TABLE admission_log(id INTEGER PRIMARY KEY CHECK(id=1),base INTEGER NOT NULL,at_ms INTEGER NOT NULL,orders BLOB NOT NULL);
         CREATE TABLE events(id INTEGER PRIMARY KEY,data BLOB NOT NULL);
         CREATE TABLE receipt_plans(id INTEGER PRIMARY KEY,actions BLOB NOT NULL);
         CREATE TABLE receipts(pilot INTEGER NOT NULL,request_id TEXT NOT NULL,

@@ -64,6 +64,21 @@ try {
     assert.deepEqual(records(c), records(a));
   }
   assert.ok(b.bytes < a.bytes);
+  const plans = await connect({ ...hello, plans_v1: true });
+  assert.equal((await plans.read(ready)).rows.at(-1).plans_v1, true);
+  const request = async (client, runs) => {
+    client.ws.send(encode({ runs }));
+    return (await client.read(rows => rows.at(-1)?.error || rows.at(-1)?.results)).rows.at(-1);
+  };
+  const run = (first, count) => [["Undock"], first, count, "plans"];
+  assert.equal((await request(plain, [run(0, 2)])).error, "invalid fleet batch");
+  for (const runs of [[run(99, 2)], [run(0, 0)], [run(0, 100), run(0, 1)]])
+    assert.equal((await request(plans, runs)).error, "invalid fleet batch");
+  const result = await request(plans, [run(0, 2)]);
+  assert.deepEqual(result.results.map(r => r.accepted.pilot), [0, 1]);
+  plain.ws.send(encode({ batches: [0, 1].map(pilot =>
+    ({ pilot, actions: ["Undock"], request_id: "plans" })) }));
+  assert.deepEqual((await plain.read(rows => rows.at(-1)?.results)).rows.at(-1), result);
   console.log("PASS independent, compressed and replayed fleet records agree");
 } finally {
   for (const ws of sockets) ws.close();

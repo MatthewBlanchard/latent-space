@@ -597,6 +597,10 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
     org.sync(&mut socket, &mut org_pos, true, &mut org_base)
         .await?;
     let mut ready = json!({"ready":true,"orgId":index,"generation":hub.generation});
+    let compact = !shared && hello["plans_v1"] == true;
+    if compact {
+        ready["plans_v1"] = true.into();
+    }
     if shared {
         ready["bridge_v1"] = app.access(|s| Ok(Value::from(s.chart_version())))?;
     }
@@ -606,9 +610,18 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
     #[derive(Deserialize)]
     #[serde(untagged, deny_unknown_fields)]
     enum Request {
-        Queue { batches: Vec<Batch> },
-        Inspect { inspect: usize },
-        Edit { edit: agentic_space::store::Edit },
+        Queue {
+            batches: Vec<Batch>,
+        },
+        Runs {
+            runs: Vec<(Vec<agentic_space::Action>, usize, u8, String)>,
+        },
+        Inspect {
+            inspect: usize,
+        },
+        Edit {
+            edit: agentic_space::store::Edit,
+        },
     }
     let mut flush = None;
     loop {
@@ -637,13 +650,28 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
                     org.sync(&mut socket, &mut None, true, &mut org_base).await?;
                     continue;
                 }
-                let reply=match serde_json::from_value::<Request>(wire::decode(&bytes)?){
+                let request = serde_json::from_value::<Request>(wire::decode(&bytes)?);
+                let request = match request {
+                    Ok(Request::Runs { runs }) if compact && bytes.len() <= 65536
+                        && runs.iter().map(|r|usize::from(r.2)).sum::<usize>() <= 100
+                        && runs.iter().all(|(actions, start, count, _)| *count>0 && actions.len()<=256 && start.checked_add(usize::from(*count)).is_some()) => {
+                        let mut batches = Vec::new();
+                        for (actions, first, count, request_id) in runs {
+                            for pilot in first..first+usize::from(count) {
+                                batches.push(Batch {pilot, request_id:request_id.clone(), actions: actions.clone()});
+                            }
+                        }
+                        Ok(Request::Queue { batches })
+                    }
+                    other => other,
+                };
+                let reply=match request {
                     Ok(Request::Queue{batches}) if (1..=100).contains(&batches.len()) && hub.owns(index,batches.iter().map(|b|b.pilot))=>
                         {
                             let mut out=vec![wire::PACKET];
                             wire::object(&mut out,1);
                             wire::key(&mut out,"results");
-                            submissions(out,app.admit(batches).await?)
+                            encode_submissions(out,app.admit(batches).await?,compact)
                         },
                     Ok(Request::Inspect{inspect}) if hub.owns(index,std::iter::once(inspect))=>
                         wire::encode(&json!({"results":app.access(|s|Ok(s.inspect_queue(inspect)))?})),

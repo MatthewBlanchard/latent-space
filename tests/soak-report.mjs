@@ -75,6 +75,19 @@ if (end.tail) {
 }
 const monthly = (bytes) => (bytes * (30 * 86400)) / end.elapsed;
 const durationMet = end.elapsed >= 86400 && start.pilots === 10000;
+// Keep measured TLS/TCP payload separate from modeled WAN packetization.
+// Budget an extra segment per 1448 data bytes beyond observed loopback segments.
+const net = end.network;
+let transport;
+if (net) {
+  assert.equal(net.payload, end.outbound);
+  assert.ok(net.bytes >= net.payload && net.segments > 0);
+  const segments = net.segments + Math.ceil(net.bytes / 1448);
+  transport = {
+    tcpPayloadGB: +(monthly(net.bytes) / 1e9).toFixed(2),
+    estimatedIpv4GB: +(monthly(net.bytes + 52 * segments) / 1e9).toFixed(2),
+  };
+}
 const report = {
   pilots: start.pilots,
   subscribers: start.subscribers,
@@ -94,13 +107,15 @@ const report = {
   inbound: end.inbound,
   outbound: end.outbound,
   outboundByType,
+  network: net,
   projection30Days: {
-    // Payload only. Include measured network overhead and backups separately.
+    ...transport,
     payloadGB: +(monthly(end.outbound) / 1e9).toFixed(2),
     receiptStorageGB: +(monthly(end.pages.receipts + (end.pages.receipt_plans ?? 0)) / 1e9).toFixed(2),
     processWritesGB: +(monthly(end.written) / 1e9).toFixed(2),
     assumptions:
-      "Constant measured rates and combined receipt and plan bytes per order. Event history is capped. Other tables, WAL, maintenance, backup space, framing and TLS are excluded.",
+      "Constant measured rates and combined receipt and plan bytes per order. Event history is capped. Other tables, WAL, maintenance, backup space and initial sync are excluded. " +
+      (net ? "TCP payload includes framing and TLS. IPv4 budget assumes 1500 MTU and 52 header bytes per segment." : "Payload excludes framing and TLS."),
   },
 };
 console.log(JSON.stringify(report, null, 2));
