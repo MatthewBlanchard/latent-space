@@ -1668,3 +1668,17 @@ Five additional real-time `WAVES=1 node tests/soak.mjs 10000 --crash` trials kil
 Synchronized admission met 50 ms in both waves. The overlapping paced TLS comparison missed in all three waves. The separate 24-hour paced TLS run started at 28.59, 26.30 and 33.88 ms p95 with zero end backlog. The parent also showed large spikes in its longer run. This does not establish consistent sub-50 ms latency. Linux wait-channel sampling showed filesystem log commits and writeback waits on the writer during the third short wave. It did not cover the largest spike in the second wave. Peak RSS rose by 12–13 MiB in the comparison.
 
 The 4 KiB and 1 KiB page trials projected 13.39 and 10.07 TB of writes per 30 days, respectively. The latter used 26.05 CPU seconds in three paced waves and missed one synchronized wave at 111.89 ms p95. The chosen 2 KiB configuration used 20.02 CPU seconds at a similar write rate. These were configuration trials with different grouping and checkpoint settings, so they do not isolate page size alone.
+
+### Inspecting an active soak
+
+```sh
+node tests/soak-report.mjs target/soak.jsonl --progress 10
+```
+
+The optional first wave defaults to 1. Record the boundary when the competing workloads stop and exclude the wave already in flight. The progress report reads newline-terminated records only, checks consecutive wave numbers and activity counts, and lists every selected wave whose receipt p95 reached 50 ms. It sums the active intervals only. Peak RSS is the process high-water mark and can include earlier waves. The latency values are the worst individual wave percentiles. The two writer timing bounds cannot be added.
+
+Use the ordinary report without `--progress` for the complete run, including time between waves and the restart audit. An isolated suffix cannot qualify the full run as isolated.
+
+In the paced TLS run of `a0e09ed` with 10,000 pilots and 100 subscribed Orgs, waves 5, 7 and 8 of the first nine reached 50 ms receipt p95 while other benchmarks shared the SSD. After those workloads exited, waves 10–12 measured 64.31 / 83.97, 41.75 / 50.02 and 44.76 / 60.48 ms receipt p95 / p99. All three ended with zero pending batches. Removing the competing benchmarks was insufficient to eliminate misses.
+
+Those three waves used 27.89 CPU seconds over 244.56 active seconds and reached a process high-water mark of 131.6 MiB. Process writes totaled 1,054.15 MB (11.17 TB per 30 days at that rate), with 1.53 MB of database plus WAL growth. Application traffic totaled 0.31 MB in and 52.61 MB out. These observations exclude between-wave overhead, transport framing and the final audit. The later waves use an already populated database, so this is not a controlled comparison with a fresh run.
