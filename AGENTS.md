@@ -14,7 +14,7 @@ Target **10,000 active pilots and 100 concurrent players on one VPS for at most 
 - Measure synchronized bursts separately from paced traffic. Count active pilots, connections and subscribers separately. Keep missed targets visible. Investigate material regressions and document the gameplay benefit of any added cost.
 - Prefer work triggered by events. Keep idle pilots and systems cheap. Check how costs grow with fleet size, queue length and subscriber count.
 
-Use the [release targets](GUIDE.md#speed-and-reliability-at-10000-concurrent-pilots) and [benchmark commands and measurements](PERSISTENCE.md#real-time-pilot-benchmark). The current short trip with one observer is a baseline for that workload only. Sustained mixed activity, fleet combat, economic simulation and broad event delivery need their own evidence.
+Use the [release targets](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) and [benchmark commands and measurements](docs/benchmarks.md#real-time-pilot-benchmark). The current short trip with one observer is a baseline for that workload only. Sustained mixed activity, fleet combat, economic simulation and broad event delivery need their own evidence.
 
 ## Justify serialization on hot paths
 
@@ -22,4 +22,4 @@ Compare repeated JSON or binary encoding against keeping a wire-ready representa
 
 ## The SDK owns synchronization
 
-Keep ordinary gameplay code focused on decisions and commands. The SDK handles shared subscriptions, snapshots, deduplication, local state, reconnects and recovery. Avoid hidden network calls in property reads. Expose freshness and meaningful failures without requiring polling. Verify the [shared fleet state acceptance test](GUIDE.md#shared-fleet-state) when implementing SDKs.
+Keep ordinary gameplay code focused on decisions and commands. The SDK handles shared subscriptions, snapshots, deduplication, local state, reconnects and recovery. Avoid hidden network calls in property reads. Expose freshness and meaningful failures without requiring polling. Verify the [shared fleet state acceptance test](docs/design.md#shared-fleet-state) when implementing SDKs.

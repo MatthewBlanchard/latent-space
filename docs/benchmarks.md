@@ -1,8 +1,12 @@
-# Storage and recovery
+# Storage, recovery and benchmark history
+
+[Backups](#backup) · [Pilot load](#real-time-pilot-benchmark) · [Shared fleets](#shared-fleet-benchmark) · [Regional economy](#regional-economy)
+
+Each result applies to the build and workload described in its section. Earlier measurements include development revisions that predate the public repository.
 
 The server uses one SQLite writer in WAL mode with synchronous FULL. Automatic checkpoints start at 4,096 WAL pages (about 16 MiB at the default page size). This reduces checkpoint frequency while increasing transient disk use. Every acknowledged write still waits for its durable commit. Set `AGENTIC_DB` to choose the save. Keep the database on local durable storage. Only one server should own a world.
 
-Queue batches, retry receipts and event history use [binary gameplay records](GUIDE.md#binary-gameplay-v1) in SQLite BLOBs. The server embeds committed bytes directly in replies and replay. A retry rebuilds the exact acceptance bytes from immutable actions and the original receipt fields. Edits retain the entire reply including the original pilot state. Pilot checkpoints, world definitions and industry state still use JSON on disk.
+Queue batches, retry receipts and event history use [binary gameplay records](guide.md#binary-gameplay-v1) in SQLite BLOBs. The server embeds committed bytes directly in replies and replay. A retry rebuilds the exact acceptance bytes from immutable actions and the original receipt fields. Edits retain the entire reply including the original pilot state. Pilot checkpoints, world definitions and industry state still use JSON on disk.
 
 ## What survives a restart
 
@@ -55,7 +59,7 @@ node tests/load.mjs 1
 node tests/load.mjs 100
 ```
 
-The [100-Org acceptance test](GUIDE.md#shared-fleet-state) requires 100 independent subscriptions and permission checks. The current harness tests command load with one shared observer only.
+The [100-Org acceptance test](design.md#shared-fleet-state) requires 100 independent subscriptions and permission checks. The current harness tests command load with one shared observer only.
 
 The first uses 10,000 separate command sockets. The second sends 100 batches per socket over 100 sockets. Both use one additional observer. Each pilot submits six actions that produce seven results, including two gathering cycles. The harness expands stock and demand to allow all pilots to sell. It checks every outcome, cursor, final balance and queue. The SQLite save is temporary under target on the project filesystem.
 
@@ -885,7 +889,7 @@ The exchange uses 2,500 systems, 100 subscribed SDK connections and one reconnec
 | Exchange paced | Before | 3.768 | 1.98 | 77.5 | 284.1 | 47.2 | 16.02 | 53.3 / 89.0 | 1327 / 1327 / 2654 |
 | Exchange paced | After | 3.756 | 1.95 | 76.3 | 302.5 | 47.7 | 16.05 | 28.1 / 62.1 | 1331 / 1331 / 2663 |
 
-The new paced exchange p95 samples were 20.7–55.6 ms, with one of three above the 50 ms target. Two baseline paced runs also missed it. Median paced exchange writes increased about 6%, while median regional writes fell in both modes. These short runs do not measure 24-hour costs, peak traffic during mass payouts or VPS capacity. The payout path coalesces consumption by time window, updates at most 32 regional sites per material, and checkpoints only changed deposits. See [the rules](FRONTIER.md#galaxy-wide-replenishment).
+The new paced exchange p95 samples were 20.7–55.6 ms, with one of three above the 50 ms target. Two baseline paced runs also missed it. Median paced exchange writes increased about 6%, while median regional writes fell in both modes. These short runs do not measure 24-hour costs, peak traffic during mass payouts or VPS capacity. The payout path coalesces consumption by time window, updates at most 32 regional sites per material, and checkpoints only changed deposits. See [the rules](frontier.md#galaxy-wide-replenishment).
 
 ### Earlier measurements
 
@@ -924,7 +928,7 @@ The 10,000 regional pilots with zero subscribers mined 40,000 iron split into st
 
 Practice dates, wear, funding and production history add persistence and delivery costs. Omitting duplicate effective levels for protected skills reduced regional burst database growth from 294 to 233 MB in development. It barely changed exchange inbound payload (19.32 to 19.11 MB). Binary order updates were still 6.58 MB in the burst. The remaining growth includes pilot and public industry updates. Burst admission p99 rose from 77 to 112 ms. These short runs omit transport overhead, any sustained population of automated lines, broad civilian review bursts, long-term storage, VPS costs and actual action-start latency.
 
-Run `node tests/workshops.mjs` against the release fleet fixture to exercise two connected Orgs sharing a rented line. It checks private accounts, idempotent retries, active jobs across restart, funded trading and service. Run `cargo test --all-features failed_automated_completion` for rollback during the transition between two batches. The [civilian demand fixture](GOVERNMENT.md#local-settlement-experiment) isolates stock pressure.
+Run `node tests/workshops.mjs` against the release fleet fixture to exercise two connected Orgs sharing a rented line. It checks private accounts, idempotent retries, active jobs across restart, funded trading and service. Run `cargo test --all-features failed_automated_completion` for rollback during the transition between two batches. The [civilian demand fixture](economy.md#local-settlement-experiment) isolates stock pressure.
 
 ### Single-stack economy
 
@@ -982,7 +986,7 @@ Each trip completed one deposit, withdrawal, sale and refuel, two mining cycles 
 
 The same regional fixture as above ran with no connections, subscribers or network traffic. Burst / paced elapsed was 4.46 / 5.02 s, CPU 3.40 / 3.69 s, peak RSS 48.6 / 48.8 MiB, writes 1,417 / 1,421 MB and growth 204.1 / 203.5 MB. Admission p95 and p99 were 4.3 and 21.3 ms burst, 5.6 and 19.9 ms paced. Trips, builds and hauls per second were 897, 897 and 449 burst, 797, 797 and 398 paced. Output, profit and zero backlog matched the prior fixture after restart.
 
-The route and restart tests in [fuel logistics](FRONTIER.md#fuel-logistics) cover player ownership and multi-system sales. The 10,000-pilot fixture measures a shared public pump. Sustained player-run distribution, client uploads, wire framing, action-start latency and 24-hour VPS costs remain unmeasured.
+The route and restart tests in [fuel logistics](frontier.md#fuel-logistics) cover player ownership and multi-system sales. The 10,000-pilot fixture measures a shared public pump. Sustained player-run distribution, client uploads, wire framing, action-start latency and 24-hour VPS costs remain unmeasured.
 
 ### Longer ranges and decimal fuel prices
 

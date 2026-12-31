@@ -63,7 +63,7 @@ One yard supports roughly one continuously working starter miner while funding l
 
 ## Galactic equilibrium
 
-The current [resource pool](FRONTIER.md#galaxy-wide-replenishment) pays out after consumption or loss. The following proposals explore more adaptive distribution. A player can still corner a regional market, blockade a route or profit from hauling. Existing stockpiles and discovered deposits remain intact.
+The current [resource pool](frontier.md#galaxy-wide-replenishment) pays out after consumption or loss. The following proposals explore more adaptive distribution. A player can still corner a regional market, blockade a route or profit from hauling. Existing stockpiles and discovered deposits remain intact.
 
 ### How much to spawn
 
@@ -102,7 +102,7 @@ The budget formula, time windows, cooldowns and regional weights remain tuning d
 
 ## Local settlement experiment
 
-Stations use [local procurement and projects](FRONTIER.md#civilian-demand). The current experiment uses integer credits, independent deposit recovery and activity-triggered station reviews. Galaxy-wide adaptive spawning remains a design proposal.
+Stations use [local procurement and projects](frontier.md#civilian-demand). The current experiment uses integer credits, independent deposit recovery and activity-triggered station reviews. Galaxy-wide adaptive spawning remains a design proposal.
 
 Run `cargo test --lib paced_and_glut_peacetime -- --nocapture`. The fixture offers iron at one credit every 61 simulated seconds for 1,440 deliveries to system 50’s station. It supplies goods directly to isolate the demand side and drains all remaining jobs. Both cases reconcile treasury plus bid commitments to starting funds, taxes, sales, issuance and price improvements.
 

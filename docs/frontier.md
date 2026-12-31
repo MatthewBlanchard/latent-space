@@ -4,7 +4,7 @@ Run `./play frontier` with Node 24 and Rust. One submission mines ten ore, sells
 
 ## One client, one stream
 
-Use [the JavaScript example](examples/frontier.mjs) as a starting point. Subscribe before submitting so the SDK has the initial state. All commands below are ordinary queued actions wrapped in `Frontier`. You can combine them with existing flight, docking, gathering and fuel actions. A rejected action pauses the pilot. Inspect and edit its queue to recover. Use a different request ID for a new batch and reuse the same ID and actions for retries.
+Use [the JavaScript example](../examples/frontier.mjs) as a starting point. Subscribe before submitting so the SDK has the initial state. All commands below are ordinary queued actions wrapped in `Frontier`. You can combine them with existing flight, docking, gathering and fuel actions. A rejected action pauses the pilot. Inspect and edit its queue to recover. Use a different request ID for a new batch and reuse the same ID and actions for retries.
 
 ```js
 import { connect } from "./examples/client.mjs";
@@ -24,7 +24,7 @@ The subscription updates `game.pilot(id)`, `game.exchange(system, place)`, `game
 
 ## Markets and cargo
 
-Each station has one exchange. Outposts only offer storage and local handoffs. All command amounts are [integer hundredths of a credit](GUIDE.md#credits-and-exact-amounts). Limit prices are per unit. NPCs seed finite bids for raw materials and asks for equipment and hulls. They can run out. Regional specialties sell for less at the source. New Sol and Proxima also run lot-based `Sell`, `Trade` and `Buy` counters.
+Each station has one exchange. Outposts only offer storage and local handoffs. All command amounts are [integer hundredths of a credit](guide.md#credits-and-exact-amounts). Limit prices are per unit. NPCs seed finite bids for raw materials and asks for equipment and hulls. They can run out. Regional specialties sell for less at the source. New Sol and Proxima also run lot-based `Sell`, `Trade` and `Buy` counters.
 
 - `{"Unload":{"item":"ore","units":10}}` moves cargo into this pilot's local exchange account. `Load` performs the reverse. Exchange materials, personal storage and Org storage have separate balances. Cargo and fabricated freight share ship volume.
 - `{"Limit":{"item":"ore","buy":false,"units":5,"price":800}}` reserves goods. Set `buy` to true to reserve the full limit cost. Best price wins, then oldest order, at the resting price. Partial fills leave the remainder open. Own orders do not match. Books retain the last 128 executions with simulation time, quantity and price.
@@ -33,7 +33,7 @@ Each station has one exchange. Outposts only offer storage and local handoffs. A
 
 ## Production and progression
 
-[frontier.json](data/frontier.json) pins the generator, facility capacity, freight volumes and recipes. A recipe specifies its facility, inputs, outputs, fee and duration. Every station starts with two slots per facility type. Jobs reserve inputs and credits when installed and use the first available slot. You can leave while manufacturing continues. Finished goods stay at that station. Jobs survive restarts and pilot queue cancellation.
+[frontier.json](../data/frontier.json) pins the generator, facility capacity, freight volumes and recipes. A recipe specifies its facility, inputs, outputs, fee and duration. Every station starts with two slots per facility type. Jobs reserve inputs and credits when installed and use the first available slot. You can leave while manufacturing continues. Finished goods stay at that station. Jobs survive restarts and pilot queue cancellation.
 
 - `{"Build":"refine"}` turns five ore and one credit into two plates. Combine plates with ice to make circuits. Use circuits for maintenance kits, modules, Atlas hulls or habitats. Kits also work in the home station supply chain.
 - `"WaitForIndustry"` schedules one wake at the last outstanding completion for this pilot at the current station. Follow with a load, fit or further build in the same queue.
@@ -47,7 +47,7 @@ The default seed generates 2,500 systems. The first 100 are policed. Jump from a
 
 ### Regional belts
 
-[Frontier rules](data/frontier.json) set the galaxy seed and recovery rate. New Sol has a starter field and training counters alongside its exchange and surveyed deposits.
+[Frontier rules](../data/frontier.json) set the galaxy seed and recovery rate. New Sol has a starter field and training counters alongside its exchange and surveyed deposits.
 
 About three quarters of systems have a belt. Only belts allow mining. Each regional belt has iron (`ore`) and one specialty. Copper is more common in the west, titanium in the southeast and ice in the northeast. Prism requires a resonator or scanner. Miners compete for the same deposits. Each starts with half its units in iron (rounded up) and the rest in its specialty. Mining one material leaves the other untouched. Size and density come from the world seed.
 
@@ -66,7 +66,7 @@ Survey a system with a belt while undocked with a scanner to discover two additi
 
 Mining moves resources into circulation. Selling, storing and hauling them earn no replacement. When a factory finishes processing raw materials, a district consumes them or a ship loses raw cargo on destruction, those units enter a delayed pool. Finished goods and salvage earn no second payout. Idle deposits stay depleted until a payout reaches them.
 
-The default rules in [frontier.json](data/frontier.json) group consumption into one-minute windows (`recovery_ms`). Each window pays one minute after it closes. The delay is 60–120 seconds of simulation time. Each material earns one extra unit per 20 consumed (`surplus_percent` is 5). Fractions carry between payouts. Across all time the bonus cannot exceed 10% of that material’s starting mineable supply (`growth_limit_percent`), including surveyed sites. Once the bonus runs out, one unit returns per unit consumed.
+The default rules in [frontier.json](../data/frontier.json) group consumption into one-minute windows (`recovery_ms`). Each window pays one minute after it closes. The delay is 60–120 seconds of simulation time. Each material earns one extra unit per 20 consumed (`surplus_percent` is 5). Fractions carry between payouts. Across all time the bonus cannot exceed 10% of that material’s starting mineable supply (`growth_limit_percent`), including surveyed sites. Once the bonus runs out, one unit returns per unit consumed.
 
 For example, processing 100 iron returns 105 while the budget allows it. Up to half the base replacement can refill missing starter stock at New Sol. The rest, including all bonus units, goes to public or survey deposits that contain the material, weighted by their initial stock. Each payout can reach up to 32 regional sites per material. A local refinery can replenish a distant belt.
 
@@ -151,7 +151,7 @@ Each review bids 0.90 credits per finished part toward one review of demand, sta
 
 When fewer than six parts remain, the station tries to buy two plates above its four-plate repair reserve. Iron bids fall from three credits to two and then one as parts accumulate. New procurement reserves its full bid and returns price improvements to the treasury. When essential stock is low a crew first tries to move five units from an active station one jump away in ten seconds. If a belt exists and parts and iron are scarce, a mining trip can bring back five iron in 30 seconds. Both spend fuel and remove real stock. Activity drives reviews, so empty systems need no periodic simulation. Read `station.district` for cash (`treasury`), pending work (`project_progress`), completed projects, consumption and shipments. Procurement is measured in hundredths. The cumulative `procurement` amount equals funds currently held for civic orders (`reserved`), payments already made (`spent`) and returned price improvements (`savings`) added together. Opening bids and repair-funded orders use separate funding even when prices match.
 
-Run the [regional workload](PERSISTENCE.md#regional-economy) for a repeatable comparison. Prices and recovery are starting values. Finite opening orders can run out, and a single profitable trip does not establish long-run balance.
+Run the [regional workload](benchmarks.md#regional-economy) for a repeatable comparison. Prices and recovery are starting values. Finite opening orders can run out, and a single profitable trip does not establish long-run balance.
 
 ### Combat orders
 
@@ -166,7 +166,7 @@ This is a local simulation. Order matching scans a bounded book. NPC opening quo
 
 ## Shared Org feed
 
-The [shared world server](GUIDE.md#play-with-separate-orgs) and the fleet benchmark both publish real exchange activity. With [the fleet SDK](examples/fleet.mjs), await `fleet.ready` and use `fleet.fresh` to detect a reconnect. Read `fleet.exchange(system, "Port")` for public orders and executions and `fleet.account(system, "Port", pilot)` for local goods, outstanding order IDs, proceeds and production readiness. These reads use the cache. An unseen exchange or an account outside the Org returns `undefined`. Public orders omit pilot identities. The server groups changes by durable commit, routes private changes by pilot ownership and supplies fresh snapshots when a restart invalidates replay positions. Fixture keys are for local tests only.
+The [shared world server](guide.md#play-with-separate-orgs) and the fleet benchmark both publish real exchange activity. With [the fleet SDK](../examples/fleet.mjs), await `fleet.ready` and use `fleet.fresh` to detect a reconnect. Read `fleet.exchange(system, "Port")` for public orders and executions and `fleet.account(system, "Port", pilot)` for local goods, outstanding order IDs, proceeds and production readiness. These reads use the cache. An unseen exchange or an account outside the Org returns `undefined`. Public orders omit pilot identities. The server groups changes by durable commit, routes private changes by pilot ownership and supplies fresh snapshots when a restart invalidates replay positions. Fixture keys are for local tests only.
 
 Ore reports track raw iron. Regional NPC purchases of iron remain in circulation until processing completes. Processed goods have their own inventory. Delayed replenishment increases available field stock without erasing historical consumption. Gathering that replacement counts as new extraction.
 
@@ -174,7 +174,7 @@ The fleet SDK keeps the same `exchange()` interface for snapshots and incrementa
 
 ### Market transport
 
-The [binary gameplay protocol](GUIDE.md#binary-gameplay-v1) carries the chart, commands, replies, snapshots, settlements and deltas. Every connected Org receives every public book. Reading `exchange()` remains synchronous and local.
+The [binary gameplay protocol](guide.md#binary-gameplay-v1) carries the chart, commands, replies, snapshots, settlements and deltas. Every connected Org receives every public book. Reading `exchange()` remains synchronous and local.
 
 Market v1 uses unsigned base-128 integers, UTF-8 strings with byte lengths, and one dictionary per record. A record contains the baseline flag, public version, book key, counted order rows and counted trades. Order flags mark presence, buy side and NPC status. A removal carries just zero flags and the order ID. An item reference of zero adds a string to the dictionary. Later references start at one. Each record is independent, so a reconnect can resume inside a previous batch. The SDK rejects truncated messages before applying them and requests fresh binary snapshots on decoder failure.
 
@@ -198,7 +198,7 @@ await game.queue(0, "lunar-trip", [
 ]);
 ```
 
-[Geography data](data/geography.json) supplies star types, generated and named systems, orbital layouts, station and belt labels and wormhole frequency. Layout zero describes home. Moon parents are zero-based planet indices in the same layout. New worlds pin the data with their catalog.
+[Geography data](../data/geography.json) supplies star types, generated and named systems, orbital layouts, station and belt labels and wormhole frequency. Layout zero describes home. Moon parents are zero-based planet indices in the same layout. New worlds pin the data with their catalog.
 
 The world seed determines where stars are common or scarce across a broad disk. The chance of finding a star fades near the rim. The generator samples four winding bands with irregular edges and scattered stars between them. A placement must keep stars at least 115 map units apart and leave each star with at most eight neighbours within 280 units. Systems are numbered outward from New Sol, with the nearest systems forming the policed core. The server generates candidate lanes between nearby stars and bridges isolated regions across their shortest gaps. The seed marks about one system in seven as a potential junction. These junctions can connect across bends so a through route can skip nearby stars. The server builds local routes first, favoring junction spokes and shorter links with some variation. The inner fifth of the disk connects freely. Outside it, a lane between different arms is kept only if the existing route takes more than 24 jumps or the two sides are disconnected. Within an arm or through the center, it drops a redundant spoke only if a route of at most three jumps already exists. Other links allow up to five jumps. Chart coordinates are signed map units. Jump costs follow lanes, independent of their drawn length. The server builds the network once per world and uses it for both chart data and jump validation. Run `cargo test --lib topology -- --nocapture` to check spacing, repeatability, crossings, reciprocal links and connectivity.
 

@@ -26,7 +26,7 @@ The server limits concurrent ticket checks to 16. An unavailable service, exhaus
 
 ## Release licensing
 
-Follow the [project licensing terms](README.md#licensing). For each release, make the matching source and build scripts available at no extra charge alongside the binary download and verify the link as a player. For modified network deployments, show the source offer to remote users and check that it matches the deployed revision.
+Follow the [project licensing terms](../README.md#licensing). For each release, make the matching source and build scripts available at no extra charge alongside the binary download and verify the link as a player. For modified network deployments, show the source offer to remote users and check that it matches the deployed revision.
 
 The Steam client embeds Valve’s proprietary redistributable. Before distributing that build, review the Steamworks terms and AGPL compatibility, including whether a linking exception from the copyright holders is needed. This project grants no such exception at present. Keep Valve’s SDK and credentials out of the public source archive.
 
