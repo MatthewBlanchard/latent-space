@@ -1356,6 +1356,31 @@ mod tests {
     }
 
     #[test]
+    fn weighted_field_overflow_survives_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("weighted.sqlite");
+        let mut s = Store::open(&path)?;
+        let initial = s.world.field["ore"];
+        // Model consumption of regional ore without mining the home field.
+        let w = &mut s.world;
+        let r = w.catalog.frontier.as_ref().unwrap();
+        let g = w.industry.frontier.as_mut().unwrap();
+        for tick in 0..500 {
+            g.regional_ore += 1000;
+            g.schedule_return(tick * r.recovery_ms, r, "ore", 1000);
+        }
+        s.advance(502 * 60000)?;
+        let stock = s.world.field["ore"];
+        assert!(stock > initial && stock < initial + 2000);
+        assert_eq!(s.world.ore_balance().gathered, 500000);
+        drop(s);
+        let reopened = Store::open(path)?;
+        assert_eq!(reopened.world.field["ore"], stock);
+        assert_eq!(reopened.world.ore_balance().gathered, 500000);
+        Ok(())
+    }
+
+    #[test]
     fn yard_replays_once_after_rollback_and_downtime() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("depot.sqlite");
@@ -1397,7 +1422,7 @@ mod tests {
         s.advance(900000)?;
         assert_eq!(s.submit(900000, trip())?, ack);
         let paid = s.state();
-        assert_eq!(paid["field_ore"], 995);
+        assert_eq!(paid["field_ore"], 990);
         assert_eq!(paid["frontier"]["recovery"]["paid"]["ore"], 10);
         assert_eq!(paid["frontier"]["reserves"].as_object().unwrap().len(), 1);
         assert_eq!(s.due(), None);

@@ -22,7 +22,7 @@ pub(crate) struct Recovery {
     pending: BTreeMap<u64, Stock>,
     paid: BTreeMap<String, u64>,
     bonus: BTreeMap<String, u64>,
-    pub home_ore: u64,
+    pub field_returns: BTreeMap<String, u64>,
     #[serde(skip)]
     pub dirty: bool,
 }
@@ -65,9 +65,7 @@ impl Rules {
             .map_or(&[], Vec::as_slice)
     }
     fn earned(&self, item: &str, home: u32, paid: u64) -> u64 {
-        let Some(&(total, _)) = self.sites(item).last() else {
-            return 0;
-        };
+        let total = self.sites(item).last().map_or(0, |p| p.0);
         let cap = (total + u64::from(home)) * u64::from(self.growth_limit_percent) / 100;
         (paid.saturating_mul(u64::from(self.surplus_percent)) / 100).min(cap)
     }
@@ -109,21 +107,22 @@ impl Galaxy {
                 .insert(item.clone(), earned)
                 .unwrap_or(0);
             let bonus = (earned - previous) as u32;
-            // Give the starter field up to half the principal while depleted.
-            let local = if sites.is_empty() { n } else { n / 2 }.min(home - field[&item]);
-            *field.get_mut(&item).unwrap() += local;
-            if item == "ore" {
-                self.recovery.home_ore += u64::from(local);
-            }
-            let Some(&(weight, _)) = sites.last() else {
-                continue;
-            };
-            let mut left = n - local + bonus;
+            // The field uses separate storage but participates in the same weighted draw.
+            let regional = sites.last().map_or(0, |p| p.0);
+            let weight = regional + u64::from(home);
+            let mut left = n + bonus;
             // Bound patch and sensor fan-out independently of batch size.
             let parcel = left.div_ceil(32).max(20);
             while left > 0 {
                 let units = left.min(parcel);
                 let key = r.hash((*paid as u32).wrapping_add(left)) % weight;
+                if key >= regional {
+                    *field.get_mut(&item).unwrap() += units;
+                    *self.recovery.field_returns.entry(item.clone()).or_default() +=
+                        u64::from(units);
+                    left -= units;
+                    continue;
+                }
                 let site = sites[sites.partition_point(|&(end, _)| end <= key)].1;
                 let stock = self
                     .reserves
@@ -165,7 +164,13 @@ impl Galaxy {
                 && self.recovery.paid.iter().all(|(k, &paid)| valid(k)
                     && self.recovery.bonus.get(k)
                         == Some(&r.earned(k, items[k].field_stock, paid)))
-                && self.recovery.home_ore <= self.recovery.paid.get("ore").copied().unwrap_or(0),
+                && self.recovery.field_returns.iter().all(|(k, &n)| valid(k)
+                    && items[k].field_stock > 0
+                    && self
+                        .recovery
+                        .paid
+                        .get(k)
+                        .is_some_and(|&paid| n <= paid + self.recovery.bonus[k])),
             "invalid resource ledger"
         );
         ensure!(
@@ -213,7 +218,15 @@ impl World {
 }
 impl Rules {
     pub(super) fn density(&self, s: u32) -> u64 {
-        80 + (self.hash(s) >> 32) % 51 + 15 * u64::from(s >= self.core)
+        let roll = self.hash(s) >> 32;
+        if s % self.systems < self.core {
+            // Keep existing core survey sites unchanged.
+            80 + roll % 51 + 15 * u64::from(s >= self.systems)
+        } else if self.rich(s) {
+            300 + roll % 101
+        } else {
+            130 + roll % 121
+        }
     }
     pub(super) fn deposit(&self, s: u32) -> Value {
         json!({"size":self.capacity(s),"density_percent":self.density(s),"materials":["ore",self.resource(s)]})
@@ -263,6 +276,75 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mining_economics() {
+        let c = Catalog::bundled();
+        let r = c.frontier.as_ref().unwrap();
+        let mut counts = [0; 4];
+        let mut iron = [0u64; 4];
+        let mut eligible = 0;
+        for &(_, site) in r.sites("ore") {
+            let system = site % r.systems;
+            let tier = if system < r.core {
+                usize::from(site >= r.systems)
+            } else {
+                eligible += usize::from(r.network().deep[system as usize]);
+                if r.rich(site) {
+                    assert!(r.network().deep[system as usize]);
+                    3
+                } else {
+                    2
+                }
+            };
+            let (capacity, density) = [
+                (100..=300, 80..=130),
+                (200..=600, 95..=145),
+                (200..=600, 130..=250),
+                (1000..=3000, 300..=400),
+            ][tier]
+                .clone();
+            assert!(capacity.contains(&r.capacity(site)));
+            assert!(density.contains(&r.density(site)));
+            counts[tier] += 1;
+            iron[tier] += u64::from(r.initial_reserve(site)[0]);
+        }
+        assert!(counts[3] > eligible / 40 && counts[3] < eligible / 10);
+        println!(
+            "Public core, surveyed core, wild, rich: {counts:?} sites, {iron:?} iron. Deep candidates: {eligible}. Home: {}",
+            c.items["ore"].field_stock
+        );
+        // Model a full load at a fixed 2 credits per ore, including docking
+        // and sale. Constant skill, no wear, refueling time or market slippage.
+        let ore = &c.items["ore"];
+        for ship in ["kestrel", "excavator", "atlas"] {
+            let hull = &c.ships[ship];
+            let travel = hull.travel();
+            let units = hull.cargo_volume / ore.volume;
+            let cycles = units.div_ceil(ore.units_per_cycle);
+            for (density, jumps) in [
+                (100, 0),
+                (105, 0),
+                (120, 1),
+                (190, 1),
+                (250, 1),
+                (190, 0),
+                (350, 0),
+                (350, 1),
+                (400, 0),
+            ] {
+                let ms = 2250
+                    + travel.flight_ms * (2 + 6 * jumps)
+                    + cycles * (hull.gather_ms * 100).div_ceil(density);
+                let fuel = 2 * (travel.fuel_cost + jumps * travel.jump_fuel);
+                let net = units * 200 - fuel * c.fuel_price;
+                println!(
+                    "{ship} density={density} jumps={jumps} trip={ms}ms fuel={fuel} net/hr={:.0}",
+                    f64::from(net) * 36000.0 / f64::from(ms)
+                );
+            }
+        }
+    }
+
     #[test]
     fn idle_time_never_refills_a_deposit() {
         let mut w = World::new(vec![Pilot::new(0)]);

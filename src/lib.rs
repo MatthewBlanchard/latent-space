@@ -349,11 +349,19 @@ impl World {
     pub fn delivered(&self) -> u32 {
         self.depot["ore"] + self.industry.port.get("ore").copied().unwrap_or(0) + self.consumed()
     }
+    fn field_returns(&self, item: &str) -> u64 {
+        self.galaxy()
+            .and_then(|g| g.recovery.field_returns.get(item))
+            .copied()
+            .unwrap_or(0)
+    }
+    fn gathered_ore(&self) -> u64 {
+        u64::from(self.catalog.items["ore"].field_stock) + self.field_returns("ore")
+            - u64::from(self.field["ore"])
+            + self.galaxy().map_or(0, |g| g.regional_ore)
+    }
     pub fn ore_balance(&self) -> OreBalance {
-        let gathered = u64::from(self.catalog.items["ore"].field_stock - self.field["ore"])
-            + self
-                .galaxy()
-                .map_or(0, |g| g.regional_ore + g.recovery.home_ore);
+        let gathered = self.gathered_ore();
         let consumed = self
             .galaxy()
             .map_or_else(|| u64::from(self.consumed()), |g| g.recovery.ore_consumed());

@@ -302,7 +302,8 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
         let stock: u32 = row.get(1)?;
         let delivered: u32 = row.get(2)?;
         ensure!(
-            stock <= def.field_stock && delivered <= def.depot_demand,
+            u64::from(stock) <= u64::from(def.field_stock) + w.field_returns(&item)
+                && delivered <= def.depot_demand,
             "invalid stock for {item}"
         );
         w.field.insert(item.clone(), stock);

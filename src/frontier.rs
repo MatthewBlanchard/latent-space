@@ -164,7 +164,20 @@ impl Rules {
         json!({"id":s,"name":self.name(s),"lanes":self.lanes(s),"core":s<self.core,"specialty":self.resource(s),"capacity":self.capacity(s),"layout":self.layout(s)})
     }
     fn capacity(&self, s: u32) -> u32 {
-        (100 + (self.hash(s) >> 16) as u32 % 201) * (1 + u32::from(s >= self.core))
+        let scale = if self.rich(s) {
+            10
+        } else if s >= self.core {
+            2
+        } else {
+            1
+        };
+        (100 + (self.hash(s) >> 16) as u32 % 201) * scale
+    }
+    fn rich(&self, site: u32) -> bool {
+        let system = site % self.systems;
+        system >= self.core
+            && self.hash(site ^ 0x8000_0000).is_multiple_of(20)
+            && self.network().deep[system as usize]
     }
 }
 
@@ -668,6 +681,7 @@ impl World {
             return Ok(());
         };
         r.validate(&self.catalog)?;
+        let gathered = self.gathered_ore();
         let g = self.industry.frontier.as_mut().unwrap();
         ensure!(
             g.depots
@@ -676,9 +690,6 @@ impl World {
             "invalid fuel depot"
         );
         g.validate_resources(r, &self.catalog.items, self.now)?;
-        let gathered = u64::from(self.catalog.items["ore"].field_stock - self.field["ore"])
-            + g.recovery.home_ore
-            + g.regional_ore;
         ensure!(
             (u64::from(self.industry.consumed_ore)..=gathered).contains(&g.recovery.ore_consumed()),
             "ore scheduled twice"
@@ -1953,7 +1964,7 @@ mod tests {
             after["frontier"]["exchanges"]["0/Port"]["accounts"]["1"]["goods"]["plate"],
             2
         );
-        assert_eq!(after["field_ore"], 990);
+        assert_eq!(after["field_ore"], 980);
         assert_eq!(after["frontier"]["recovery"]["paid"]["ore"], 20);
         assert_eq!(after["frontier"]["recovery"]["bonus"]["ore"], 1);
         assert_eq!(after["next_due_ms"], Value::Null);

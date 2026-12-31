@@ -8,6 +8,7 @@ type Point = (i32, i32);
 pub(super) struct Network {
     pub positions: Vec<Point>,
     pub lanes: Vec<Vec<u32>>,
+    pub deep: Vec<bool>,
 }
 impl Rules {
     pub(super) fn network(&self) -> &Network {
@@ -183,6 +184,7 @@ impl Network {
         let positions = scatter(r);
         let mut chart = Self {
             lanes: vec![vec![]; positions.len()],
+            deep: vec![true; positions.len()],
             positions,
         };
         chart.connect(r, 360);
@@ -193,6 +195,17 @@ impl Network {
     fn generate(r: &Rules) -> Self {
         let mut chart = Self::candidates(r);
         chart.thin_lanes(r);
+        // Mark the inner 19 jumps once, using final lanes and ignoring wormholes.
+        chart.deep[0] = false;
+        let mut queue = std::collections::VecDeque::from([(0, 0)]);
+        while let Some((i, distance)) = queue.pop_front() {
+            for &next in &chart.lanes[i] {
+                let j = next as usize;
+                if std::mem::replace(&mut chart.deep[j], false) && distance + 1 < 19 {
+                    queue.push_back((j, distance + 1));
+                }
+            }
+        }
         chart
     }
     // Greedy graph spanner. Prioritize hub spokes, then favor shorter links. A lane may be
@@ -502,6 +515,9 @@ mod tests {
                 }
             }
             assert!(!depth.contains(&usize::MAX));
+            for (i, &jumps) in depth.iter().enumerate() {
+                assert_eq!(graph.deep[i], jumps >= 20);
+            }
             // Spatial buckets bound the separation check even on large charts.
             let mut buckets: HashMap<_, Vec<Point>> = HashMap::new();
             for &p in &graph.positions {

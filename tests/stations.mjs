@@ -50,7 +50,7 @@ try {
   assert.equal(last.ore_balance.consumed, 20);
   assert.equal(last.ore_balance.circulating, 0);
   const payout = await returned.promise;
-  assert.equal(payout.field.ore, 990);
+  assert.equal(payout.field.ore, 980);
   assert.equal(payout.ore_balance.gathered, 20);
   assert.equal(payout.ore_balance.consumed, 20);
   assert.equal(client.frontier().recovery.bonus.ore, 1);
