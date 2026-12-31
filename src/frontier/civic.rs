@@ -463,7 +463,10 @@ mod tests {
     #[test]
     fn real_freight_precedes_new_extraction() {
         let mut w = World::new(vec![Pilot::new(0)]);
-        for system in [25, 35] {
+        let r = w.catalog.frontier.as_ref().unwrap();
+        let source = *r.lanes(25).iter().find(|&&n| n < r.core && n != 0).unwrap();
+        let port = format!("{source}/Port");
+        for system in [25, source] {
             w.pilots[0].record.profile_mut().system = system;
             w.frontier_action(0, &Collect).unwrap();
         }
@@ -474,7 +477,7 @@ mod tests {
             .supplies
             .remove("parts");
         g.exchanges
-            .get_mut("35/Port")
+            .get_mut(&port)
             .unwrap()
             .supplies
             .insert("parts".into(), 25);
@@ -486,12 +489,12 @@ mod tests {
         g.activate("25/Port", 0);
         w.complete_job();
         let g = w.galaxy().unwrap();
-        assert_eq!(g.exchanges["35/Port"].supplies["parts"], 20);
-        assert_eq!(g.exchanges["35/Port"].supplies["fuel"], 3100);
+        assert_eq!(g.exchanges[&port].supplies["parts"], 20);
+        assert_eq!(g.exchanges[&port].supplies["fuel"], 3100);
         assert_eq!(g.regional_ore, 0);
         assert!(matches!(w.complete_job(),Job::Freight{ref item,..} if item=="parts"));
         let g = w.industry.frontier.as_mut().unwrap();
-        let x = g.exchanges.get_mut("35/Port").unwrap();
+        let x = g.exchanges.get_mut(&port).unwrap();
         x.supplies.remove("parts");
         let dest = g.exchanges.get_mut("25/Port").unwrap();
         dest.supplies.remove("parts");

@@ -169,6 +169,51 @@ export function createMap(canvas, select) {
     const limit = Math.max(1, Math.hypot(x, y) / 1.45);
     origin = { x: x / limit, y: y / limit };
   }
+  // Paint once per camera change on the cached grid layer. The shadow
+  // stays round while the accretion disk tilts with the galactic plane.
+  function blackHole(c, center, radius, angle) {
+    c.save();
+    c.translate(center.x, center.y);
+    c.scale(radius, radius);
+    const halo = c.createRadialGradient(0, 0, 0.25, 0, 0, 1.4);
+    halo.addColorStop(0, "#ffb95294");
+    halo.addColorStop(0.42, "#e55c202c");
+    halo.addColorStop(1, "#ef661100");
+    c.fillStyle = halo;
+    c.fillRect(-1.4, -1.4, 2.8, 2.8);
+    const tilt = Math.sin(angle);
+    const shadow = Math.min(0.38, tilt * 0.79);
+    c.save();
+    c.scale(1, tilt);
+    const disk = c.createRadialGradient(0, 0, shadow, 0, 0, 1);
+    disk.addColorStop(0, "#fffbd8");
+    disk.addColorStop(0.12, "#ffcb72");
+    disk.addColorStop(0.4, "#f4772ead");
+    disk.addColorStop(1, "#d6481400");
+    c.fillStyle = disk;
+    c.fillRect(-1, -1, 2, 2);
+    for (let i = 0; i < 60; i++) {
+      const r = 0.4 + i * 0.01, start = i * 2.4;
+      c.beginPath();
+      c.arc(0, 0, r, start, start + 1.8 + Math.sin(i));
+      c.lineWidth = 0.009;
+      c.globalAlpha = (1 - r) * 0.9;
+      c.strokeStyle = i % 3 ? "#ffeebd" : "#5f1d10";
+      c.stroke();
+    }
+    c.restore();
+    const rim = c.createRadialGradient(0, 0, shadow, 0, 0, shadow * 1.55);
+    rim.addColorStop(0, "#fffde7");
+    rim.addColorStop(0.16, "#ffd48a");
+    rim.addColorStop(1, "#ff863200");
+    c.fillStyle = rim;
+    c.fillRect(-1, -1, 2, 2);
+    c.beginPath();
+    c.arc(0, 0, shadow, 0, tau);
+    c.fillStyle = "#010208";
+    c.fill();
+    c.restore();
+  }
   function galaxyView(chart) {
     const { stars, extent } = chart;
     const { radius, angle, project, range } = camera();
@@ -210,6 +255,10 @@ export function createMap(canvas, select) {
     }
     c.stroke();
     c.restore();
+    const center = project(0, 0);
+    const disk = radius * center.depth * chart.inner / extent * 0.79;
+    blackHole(c, center, disk, angle);
+    chart.hole = { ...center, r: disk * 0.5, value: {}, label: "Central black hole · no passage" };
     const points = stars.map((sys) => ({
       sys,
       ...project(sys.x / extent, sys.y / extent, sys.z / extent),
@@ -287,12 +336,14 @@ export function createMap(canvas, select) {
           prev,
           hops,
           extent: extent * 1.045,
+          inner: Math.hypot(stars[0].x, stars[0].y),
           height,
           ranks,
         };
       }
       const { prev, hops } = chart;
       const points = galaxyView(chart);
+      targets.push(chart.hole);
       const detail = Math.min(1, Math.max(0, (scale - 1) / 1.25));
       const { groups, degree } = chart.ranks;
       for (const level of [2, 1, 0]) {
@@ -737,7 +788,7 @@ export function createMap(canvas, select) {
     }
     parking.hold(pt?.value.pilot !== undefined);
     label.hidden = !pt;
-    canvas.style.cursor = pt ? "pointer" : "grab";
+    canvas.style.cursor = pt === chart?.hole && pt ? "help" : pt ? "pointer" : "grab";
     if (pt) {
       label.textContent = pt.label;
       label.style.left =
@@ -772,7 +823,7 @@ export function createMap(canvas, select) {
     drag = null;
     if (click) {
       const pt = hit(e);
-      if (pt) select(pt.value);
+      if (pt && pt !== chart?.hole) select(pt.value);
     }
   };
   document.querySelector("#projection").onclick = () => {
