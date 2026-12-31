@@ -1,4 +1,12 @@
-# Agentic Space
+# Latent Space
+
+## Pull requests
+
+- GitHub `MatthewBlanchard/latent-space` is authoritative. Fetch its `main` before editing. The shared checkout calls the remote `github`. A fresh clone normally uses `origin`.
+- Keep one focused branch per change in the assigned worktree. Check status, existing PRs and the merge base first. Preserve other threads’ edits. If a checkout has unrelated history, start from the fetched public base and apply only reviewed changes. Never publish private ancestry, saves, secrets or personal addresses.
+- Push the feature branch explicitly and open a GitHub PR. Register it in T3 when available. Use a draft for incomplete work. Update the same PR for follow-ups. Use the parent PR branch as base for dependent changes and retarget after the parent merges.
+- Include the user-visible change, tests run, limitations and relevant performance evidence. Review the diff against the intended base and resolve conflicts and review comments before merging. Merge through GitHub, then fetch and fast-forward clean local main. Never push to main directly or merge local work into the shared main checkout.
+- See [Contributing](CONTRIBUTING.md) for commands.
 
 ## Pre-release saves are disposable
 

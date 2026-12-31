@@ -273,6 +273,9 @@ impl World {
         json!({"homeDepot":fuel::Depot::npc(0,self.catalog.fuel_price).public(),"openingDepot":fuel::Depot::npc(1,self.catalog.fuel_price).public(),"positions":positions,"homeSupplies":Exchange::home_supplies(),"openingSupplies":Exchange::initial_supplies(),"quotes":quotes,"rows":rows,"core":r.core,"layouts":g.layouts,"stationName":g.station_name,"belt":g.belt_name,"fees":fees,"slots":r.slots,"home":home})
     }
     pub(crate) fn observation(&self, s: u32, org: usize) -> Value {
+        self.sensor_view(s, self.surveyed(org, s))
+    }
+    fn sensor_view(&self, s: u32, surveyed: bool) -> Value {
         let Some(r) = self.catalog.frontier.as_ref() else {
             return Value::Null;
         };
@@ -291,7 +294,7 @@ impl World {
         if let Some(at) = g.and_then(|v| v.combat.get(&s)) {
             data["lastCombat"] = json!(at);
         }
-        if self.surveyed(org, s) {
+        if surveyed {
             data["discovery"] = self.discovery(s);
             if !r.has_belt(s) {
                 return data;
@@ -361,69 +364,186 @@ impl World {
 // Only undocked ships contribute to a system's sensor picture. Rebuild on
 // recovery from committed pilot records. Never scan the whole fleet per action.
 #[derive(Default)]
+struct Presence {
+    pilots: BTreeSet<usize>,
+    orgs: BTreeMap<usize, usize>,
+    // Encoded array only. Resource changes can reuse it without walking pilots.
+    contacts: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
 pub(crate) struct Sensors {
     positions: BTreeMap<usize, u32>,
-    here: BTreeMap<u32, BTreeMap<usize, usize>>,
+    here: BTreeMap<u32, Presence>,
 }
 impl Sensors {
     pub fn refresh(
         &mut self,
         w: &World,
-        ids: impl IntoIterator<Item = usize>,
+        moved: impl IntoIterator<Item = usize>,
         mut dirty: BTreeSet<u32>,
-        out: &mut Vec<crate::store::ExchangeUpdate>,
-    ) {
+    ) -> Vec<crate::store::SensorUpdate> {
+        let mut updates = Vec::new();
         if w.catalog.frontier.is_none() {
-            return;
+            return updates;
         }
         let mut departed = BTreeSet::new();
-        for id in ids {
+        for id in moved {
             let p = &w.pilots[id].record;
             if let Some(old) = self.positions.remove(&id) {
-                self.here.get_mut(&old).unwrap().remove(&id);
-                departed.insert((old, p.org));
+                let cell = self.here.get_mut(&old).unwrap();
+                cell.pilots.remove(&id);
+                let count = cell.orgs.get_mut(&p.org).unwrap();
+                *count -= 1;
+                if *count == 0 {
+                    cell.orgs.remove(&p.org);
+                    departed.insert((old, p.org));
+                }
+                cell.contacts = None;
                 dirty.insert(old);
             }
             if !p.docked {
-                self.positions.insert(id, p.system());
-                self.here.entry(p.system()).or_default().insert(id, p.org);
-                dirty.insert(p.system());
+                let s = p.system();
+                self.positions.insert(id, s);
+                let cell = self.here.entry(s).or_default();
+                cell.pilots.insert(id);
+                *cell.orgs.entry(p.org).or_default() += 1;
+                departed.remove(&(s, p.org));
+                cell.contacts = None;
+                dirty.insert(s);
             }
         }
         for s in dirty {
-            let Some(here) = self.here.get(&s) else {
+            let Some(cell) = self.here.get_mut(&s) else {
                 continue;
             };
-            if here.is_empty() {
+            if cell.pilots.is_empty() {
                 self.here.remove(&s);
                 continue;
             }
-            let orgs = here.values().copied().collect::<BTreeSet<_>>();
-            let contacts = here
-                .keys()
-                .take(32)
-                .map(|&id| {
-                    let p = &w.pilots[id].record;
-                    (id, p.place, &p.ship)
-                })
-                .collect::<Vec<_>>();
-            for org in orgs {
-                departed.remove(&(s, org));
-                let mut v = w.observation(s, org);
-                v["contacts"] = json!(contacts);
-                v["count"] = json!(here.len());
-                out.push((Some(org), format!("intel/{s}"), v, None));
+            let contacts = cell.contacts.get_or_insert_with(|| {
+                let rows = cell
+                    .pilots
+                    .iter()
+                    .take(32)
+                    .map(|&id| {
+                        let p = &w.pilots[id].record;
+                        (id, p.place, &p.ship)
+                    })
+                    .collect::<Vec<_>>();
+                let mut out = Vec::new();
+                crate::wire::write(&mut out, &json!(rows));
+                out
+            });
+            // Survey access is the sole private dimension of observation().
+            // Never retain audience-specific data between commits.
+            let mut views: [Option<axum::body::Bytes>; 2] = [None, None];
+            for &org in cell.orgs.keys() {
+                let surveyed = w.surveyed(org, s);
+                let body = views[usize::from(surveyed)].get_or_insert_with(|| {
+                    let v = w.sensor_view(s, surveyed);
+                    let mut record = crate::wire::Record::new();
+                    for (k, v) in v.as_object().unwrap() {
+                        record.field(k, v);
+                    }
+                    record.encoded("contacts", contacts);
+                    record.field("count", &json!(cell.pilots.len()));
+                    axum::body::Bytes::from(record.finish()).slice(1..)
+                });
+                updates.push((org, s, body.clone()));
             }
         }
         for (s, org) in departed {
-            out.push((Some(org), format!("intel/{s}"), json!({"lost":true}), None));
+            let mut body = Vec::new();
+            crate::wire::write(&mut body, &json!({"lost":true}));
+            updates.push((org, s, body.into()));
         }
+        updates
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sensor_groups_share_only_matching_surveys_and_reuse_contacts() {
+        let mut w = World::new(vec![Pilot::new(0); 4]);
+        for (id, p) in w.pilots.iter_mut().enumerate() {
+            p.record.docked = false;
+            p.record.org = id;
+        }
+        w.industry
+            .frontier
+            .as_mut()
+            .unwrap()
+            .surveys
+            .entry(2)
+            .or_default()
+            .insert(0);
+        let mut sensors = Sensors::default();
+        let first = sensors.refresh(&w, 0..4, BTreeSet::new());
+        let unpack = |v: &axum::body::Bytes| {
+            crate::wire::decode(&[&[crate::wire::PACKET], v.as_ref()].concat()).unwrap()
+        };
+        assert_eq!(first.len(), 4);
+        assert_eq!(first[0].2.as_ptr(), first[3].2.as_ptr());
+        assert!(unpack(&first[0].2).get("discovery").is_none());
+        assert!(unpack(&first[2].2).get("discovery").is_some());
+        let before = sensors.here[&0].contacts.as_ref().unwrap().as_ptr();
+        *w.field.get_mut("ore").unwrap() -= 1;
+        let next = sensors.refresh(&w, [], BTreeSet::from([0]));
+        assert_eq!(before, sensors.here[&0].contacts.as_ref().unwrap().as_ptr());
+        assert_ne!(
+            unpack(&first[0].2)["remaining"],
+            unpack(&next[0].2)["remaining"]
+        );
+        assert!(sensors.refresh(&w, [], BTreeSet::new()).is_empty());
+        w.pilots[0].record.docked = true;
+        w.pilots[1].record.place = Place::Field;
+        let next = sensors.refresh(&w, [0, 1], BTreeSet::new());
+        assert_eq!(
+            unpack(&next.iter().find(|u| u.0 == 0).unwrap().2),
+            json!({"lost":true})
+        );
+        let view = unpack(&next[0].2);
+        assert_eq!(view["count"], 3);
+        assert_eq!(view["contacts"][0][1], "Field");
+        for p in &mut w.pilots {
+            p.record.docked = true;
+        }
+        assert_eq!(sensors.refresh(&w, 1..4, BTreeSet::new()).len(), 3);
+        assert!(sensors.here.is_empty());
+    }
+
+    #[test]
+    #[ignore = "release sensor benchmark"]
+    fn sensor_fanout() {
+        use std::{hint::black_box, time::Instant};
+        let mut w = World::new(vec![Pilot::new(0); 10_000]);
+        for (id, p) in w.pilots.iter_mut().enumerate() {
+            p.record.docked = false;
+            p.record.org = id / 100;
+        }
+        for count in [0, 1, 100] {
+            let mut sensors = Sensors::default();
+            sensors.refresh(&w, 0..count * 100, BTreeSet::new());
+            let start = Instant::now();
+            for tick in 0..1000 {
+                w.now = tick;
+                let rows = sensors.refresh(&w, [], BTreeSet::from([0]));
+                assert_eq!(rows.len(), count);
+                black_box(rows);
+            }
+            let bytes = sensors
+                .here
+                .get(&0)
+                .map_or(0, |p| p.contacts.as_ref().unwrap().capacity());
+            println!(
+                "orgs={count} refreshes=1000 contact_capacity={bytes} elapsed_us={}",
+                start.elapsed().as_micros()
+            );
+        }
+    }
+
     #[test]
     fn invalid_orbits_and_unsurveyed_passages_are_atomic() {
         let mut w = World::new(vec![Pilot::new(0)]);
