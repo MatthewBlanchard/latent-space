@@ -40,9 +40,49 @@ fn compress(tag: u8, data: &[u8], dictionary: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+// Same-width updates often change only the version, timestamp and stock.
+// One little-endian word holds a 13-bit offset and a run of 1..=8 bytes.
+// Stop early on denser edits and let LZ4 handle shifts and repeated bytes.
+fn sparse(tag: u8, data: &[u8], basis: &[u8]) -> Option<Vec<u8>> {
+    if data.len() != basis.len() || data.len() > 8192 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(32);
+    out.push(tag + 2);
+    let mut pos = 0;
+    while pos < data.len() {
+        if data[pos] == basis[pos] {
+            pos += 1;
+            continue;
+        }
+        let start = pos;
+        pos += 1;
+        while pos < data.len() && pos - start < 8 && data[pos] != basis[pos] {
+            pos += 1;
+        }
+        if out.len() + 2 + pos - start > 32 {
+            return None;
+        }
+        let header = start | ((pos - start - 1) << 13);
+        out.extend_from_slice(&(header as u16).to_le_bytes());
+        out.extend_from_slice(&data[start..pos]);
+    }
+    Some(out)
+}
+
 fn finish(data: Vec<u8>) -> Vec<u8> {
     let tag = if data[0] == wire::PACKET { 2 } else { 3 };
     pack(tag, &data).unwrap_or(data)
+}
+
+fn batch(frames: &[Bytes], size: usize) -> Bytes {
+    let mut bytes = Vec::with_capacity(size + 1 + 3 * frames.len());
+    bytes.push(wire::BATCH);
+    for frame in frames {
+        wire::number(&mut bytes, frame.len() as u64);
+        bytes.extend_from_slice(frame);
+    }
+    bytes.into()
 }
 
 async fn send(socket: &mut WebSocket, frames: &[Bytes], private: bool) -> Result<()> {
@@ -57,13 +97,7 @@ async fn send(socket: &mut WebSocket, frames: &[Bytes], private: bool) -> Result
         let bytes: Bytes = if end == start + 1 {
             frames[start].clone()
         } else {
-            let mut bytes = Vec::with_capacity(size + 1 + 3 * (end - start));
-            bytes.push(wire::BATCH);
-            for frame in &frames[start..end] {
-                wire::number(&mut bytes, frame.len() as u64);
-                bytes.extend_from_slice(frame);
-            }
-            bytes.into()
+            batch(&frames[start..end], size)
         };
         // A private replay can begin at any record. Compress the selected
         // records together once, keeping different Orgs in separate blocks.
@@ -95,6 +129,8 @@ impl Delivery {
 #[derive(Default)]
 struct Log {
     public_snapshot: Option<Bytes>,
+    // Last public range, shared across subscribers with the same replay cursor.
+    public_batch: Option<(usize, usize, Bytes)>,
     version: usize,
     latest: BTreeMap<String, Bytes>,
     stations: Option<Value>,
@@ -152,7 +188,8 @@ impl Log {
             let tag = if public { 10 } else { 11 };
             if let Some((version, basis)) = self.bases.get(&key)
                 && self.version - version <= window
-                && let Some(mut bytes) = compress(tag, &frame, basis)
+                && let Some(mut bytes) =
+                    sparse(tag, &frame, basis).or_else(|| compress(tag, &frame, basis))
                 && bytes.len() + 1 + usize::from(public) < full.len()
             {
                 bytes.push(*version as u8);
@@ -170,10 +207,38 @@ impl Log {
             }
         }
         self.latest.insert(key, latest);
+        self.public_batch = None;
         self.history.push_back(Delivery { full, relative });
         if self.history.len() > 1024 {
             self.history.pop_front();
         }
+    }
+    fn replay(&mut self, after: usize, baseline: usize, public: bool) -> Vec<Bytes> {
+        if let Some((cursor, oldest, packet)) = &self.public_batch
+            && *cursor == after
+            && baseline < *oldest
+        {
+            return vec![packet.clone()];
+        }
+        let count = self.version - after;
+        let entries = self.history.iter().skip(self.history.len() - count);
+        let frames: Vec<_> = entries.clone().map(|e| e.select(baseline)).collect();
+        if public && count > 1 && baseline != usize::MAX {
+            // Cache only a single bounded batch with every available delta.
+            // A late reader without a required basis gets independent records.
+            let oldest = entries
+                .filter_map(|e| e.relative.as_ref().map(|r| r.0))
+                .min()
+                .unwrap_or(usize::MAX);
+            let size = frames.iter().map(Bytes::len).sum::<usize>();
+            if baseline < oldest && size < 65536 {
+                let raw = batch(&frames, size);
+                let packet = pack(2, &raw).map(Bytes::from).unwrap_or(raw);
+                self.public_batch = Some((after, oldest, packet.clone()));
+                return vec![packet];
+            }
+        }
+        frames
     }
     fn snapshot(&mut self, feed: &str) -> Bytes {
         if let Some(frame) = &self.public_snapshot {
@@ -268,12 +333,9 @@ impl Feed {
                 log.history.len()
             };
             let frames = match *after {
-                Some(v) if (log.version - available..=log.version).contains(&v) => log
-                    .history
-                    .iter()
-                    .skip(log.history.len() - (log.version - v))
-                    .map(|entry| entry.select(*baseline))
-                    .collect(),
+                Some(v) if (log.version - available..=log.version).contains(&v) => {
+                    log.replay(v, *baseline, self.name == "public")
+                }
                 _ => {
                     *baseline = (*baseline).max(log.version);
                     vec![log.snapshot(self.name)]
@@ -518,7 +580,7 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
     }
     let batch_books = std::env::var_os("AGENTIC_BATCH_BOOKS").is_some();
     // Replay always starts independently. A snapshot also resets the basis.
-    let relative = hello["relative_v1"] == true && !shared;
+    let relative = hello["relative_v2"] == true && !shared;
     let mut public_base = if relative {
         public_pos.unwrap_or(0)
     } else {
@@ -602,6 +664,48 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+    #[test]
+    fn public_batch_checks_cursor_and_all_dictionary_bases() {
+        let feed = Feed::new("public", 16);
+        let publish = |n| {
+            feed.publish(std::iter::once((
+                "industry/7".into(),
+                json!({"at":n,"rows":[1,2,3,4,5]}),
+            )))
+        };
+        for n in 1..=3 {
+            publish(n);
+        }
+        {
+            let mut log = feed.log.lock().unwrap();
+            let packet = log.replay(1, 0, true);
+            assert_eq!(packet.len(), 1);
+            assert_eq!(packet[0].as_ptr(), log.replay(1, 0, true)[0].as_ptr());
+            // A new connection at version 1 needs a full record at 2.
+            let late = log.replay(1, 1, true);
+            assert_eq!(late.len(), 2);
+            assert_eq!(late[0], log.history[1].full);
+            assert_eq!(late[1][0], 12);
+            assert_eq!(log.replay(2, 0, true)[0], late[1]);
+            assert_eq!(log.replay(1, usize::MAX, true)[1], log.history[2].full);
+        }
+        publish(4);
+        assert!(feed.log.lock().unwrap().public_batch.is_none());
+    }
+
+    #[test]
+    fn sparse_runs_cover_the_last_byte_and_fall_back_for_dense_changes() {
+        let basis = vec![0; 8192];
+        let mut next = basis.clone();
+        next[8184..].fill(1);
+        let patch = sparse(11, &next, &basis).unwrap();
+        assert_eq!(&patch[..3], &[13, 248, 255]);
+        assert_eq!(&patch[3..], &[1; 8]);
+        assert!(sparse(11, &next[..8191], &basis).is_none());
+        next.fill(1);
+        assert!(sparse(11, &next, &basis).is_none());
+    }
+
     #[test]
     fn relative_delivery_requires_a_basis_on_this_connection() {
         for (public, key, tag) in [(true, "industry/7", 10), (false, "intel/7", 11)] {

@@ -1390,7 +1390,7 @@ In separate 500-pilot mixed runs with five subscribers, the largest per-activity
 
 The real-time shared server now uses 50 ms. It captures most of the measured savings while limiting intentional waiting to 49 ms. At 100 ms the timer alone can consume 99 ms of the 100 ms action-start budget. Queued actions retain their original simulation deadlines. Local and accelerated worlds are unchanged. These short local runs exclude remote transport overhead, allocation counts and sustained VPS costs.
 
-### Fleet delivery bandwidth
+### Fleet delivery bandwidth at 80651b1
 
 Run `WAVES=1 SPREAD_MS=1000 node tests/soak.mjs 10000` and repeat with `SPREAD_MS=0`. Set `AGENTIC_BIN` to each release binary built with `--features fleet-bench`. Parent c2f7862 and relative delivery used the same workstation, filesystem, plans, 100 Orgs, 100 subscribers and 10,000 pilots. Other tests and a long-running parent soak shared this host. Treat single-wave timing differences as noisy. All four runs completed identical action counts, drained the queue and verified 10,000 receipts after restart.
 
@@ -1421,7 +1421,7 @@ Each activity cell gives completions per second and the p95 and p99 upper bounds
 
 Continuous repetition of the paced wave projects to 2.88 TB versus 0.96 TB of application payload per 30 days. This excludes initial sync, reconnects, WebSocket framing, TLS and network overhead. A month of actual egress, allocation counts, client memory and VPS costs remain unmeasured. The SDK bounds dictionary data to 10 MiB per socket. The server shares public dictionaries and retains compact alternatives alongside complete replay records. The desktop relay still uses independent blocks.
 
-For attribution, repeat with `WAVES=2 AGENTIC_BENCH_RATE=10 SPREAD_MS=1000`. Across both accelerated waves, public industry records fell from 114.28 MB to 21.08 MB and sensor-only traffic from 42.04 MB to 6.98 MB. Books used 15.14 MB and 15.20 MB respectively. Grouping varies with commit timing. The meter reconciles payload bytes with the socket total, counts plain batch framing separately and attributes indivisible compressed batches containing several record types to `mixed/org`. Decoded record counts are independent of compression. Accelerated runs exercise replay and attribution only.
+For attribution, repeat with `WAVES=2 AGENTIC_BENCH_RATE=10 SPREAD_MS=1000`. Across both accelerated waves, public industry records fell from 114.28 MB to 21.08 MB and sensor-only traffic from 42.04 MB to 6.98 MB. Books used 15.14 MB and 15.20 MB respectively. Grouping varies with commit timing. The meter reconciles payload bytes with the socket total, counts plain batch framing separately and attributes indivisible compressed batches containing several record types to `mixed/org` or `mixed/public`. Decoded record counts are independent of compression. Accelerated runs exercise replay and attribution only.
 
 In reverse order, synchronized Gather delivery p95 was 319.65 ms with relative delivery and 117.49 ms on the parent. Admission p95 still missed 50 ms on both. These upper bounds include server dispatch and SDK processing. The short runs cannot isolate the cause of the latency variation.
 
@@ -1429,3 +1429,45 @@ In reverse order, synchronized Gather delivery p95 was 319.65 ms with relative d
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Burst relative | 80.68 | 4.80 | 120.4 | 658198528 | 98592344 | 2413626 | 27226065 | 110.93 / 111.91 | 0 |
 | Burst parent | 80.65 | 4.49 | 110.3 | 650805248 | 98806392 | 2413626 | 76257683 | 78.19 / 78.92 | 0 |
+
+### Shared public batches and sparse changes
+
+Repeat the one-wave commands above with 80651b1 and the new build, using the matching SDK for each binary. Both use the same release settings, 10,000 pilots and 100 subscribed Orgs. Relative delivery now copies short runs of changed bytes when record lengths match. Larger edits still use LZ4 or the full record. The public feed caches one batch for readers with the same cursor and a sufficient dictionary. Appending a record invalidates that batch. Sockets that reuse the batch share its encoded bytes. Private records never enter that cache.
+
+The four waves passed restart verification with the same action totals and zero backlog. Runs overlapped other local tests and two soaks on this workstation. In particular, the paced baseline overlapped release compilation and the updated paced run overlapped another burst. Timing and write counts are noisy. The harness measures WebSocket payload before framing, transport and TLS. Allocations, SDK memory and billed egress remain unmeasured.
+
+| Run | Wall s | CPU s | Peak MiB | Process writes B | DB + WAL growth B | In B | Out B | Receipt p95 / p99 ms | Backlog |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Paced 80651b1 | 81.53 | 7.74 | 112.6 | 833552384 | 97435568 | 2413626 | 29758767 | 34.92 / 42.23 | 0 |
+| Paced updated | 81.70 | 8.83 | 118.1 | 863379456 | 97353672 | 2413626 | 22178095 | 29.81 / 39.65 | 0 |
+| Burst 80651b1 | 80.68 | 4.63 | 109.7 | 646250496 | 98410848 | 2413626 | 27187761 | 90.06 / 91.27 | 0 |
+| Burst updated | 80.67 | 4.68 | 116.1 | 652464128 | 99395576 | 2413626 | 15791747 | 132.17 / 132.89 | 0 |
+
+Each activity cell gives completions per second and the p95 and p99 upper bounds in milliseconds from due time to SDK delivery.
+
+| Activity | Paced 80651b1 | Paced updated | Burst 80651b1 | Burst updated |
+|---|---:|---:|---:|---:|
+| Limit | 49.06 / 64.11 / 263.2 | 48.96 / 88.27 / 241.3 | 49.58 / 115.4 / 148.25 | 49.59 / 131.18 / 885.49 |
+| Build | 49.06 / 65.08 / 203.48 | 48.96 / 92.43 / 234.16 | 49.58 / 198.49 / 312.63 | 49.59 / 220.95 / 659.13 |
+| Undock | 440.51 / 589.16 / 713.98 | 439.6 / 70.21 / 146.93 | 445.15 / 62.95 / 78.88 | 445.23 / 52.71 / 54.87 |
+| WaitForIndustry | 49.06 / 452.45 / 858.58 | 48.96 / 134.59 / 534.36 | 49.58 / 81.3 / 106.59 | 49.59 / 73.33 / 233.51 |
+| Fly | 661.28 / 62.66 / 110.26 | 659.92 / 53.48 / 62.83 | 668.24 / 79.19 / 93.06 | 668.37 / 93.61 / 108.76 |
+| Jump | 2.06 / 48.65 / 65.97 | 2.06 / 145.13 / 208.1 | 2.08 / 52.39 / 53.3 | 2.08 / 139.57 / 143.76 |
+| Gather | 437.42 / 58.82 / 103.59 | 436.52 / 61.49 / 104.96 | 442.02 / 325.72 / 330.27 | 442.11 / 482.28 / 483.81 |
+| Target | 1.03 / 51.13 / 56.32 | 1.03 / 57.12 / 71.95 | 1.04 / 49.31 / 49.57 | 1.04 / 46.81 / 51.67 |
+| weapon | 1.03 / 51.14 / 56.33 | 1.03 / 57.13 / 71.96 | 1.04 / 49.31 / 49.58 | 1.04 / 46.95 / 51.69 |
+| Dock | 440.51 / 826.29 / 901.18 | 439.6 / 61.18 / 73.06 | 445.15 / 143.59 / 146.12 | 445.23 / 99.71 / 103.97 |
+| Deposit | 218.71 / 587.02 / 638.69 | 218.26 / 57.36 / 66.79 | 221.01 / 105.77 / 110.13 | 221.05 / 113.33 / 115.77 |
+| RepairHull | 1.03 / 120.18 / 155.61 | 1.03 / 48.05 / 51.05 | 1.04 / 50.89 / 51.39 | 1.04 / 42.87 / 47.3 |
+| Refuel | 110.38 / 904.67 / 906.51 | 110.16 / 59.7 / 71.55 | 111.55 / 355.67 / 367.14 | 111.57 / 282.86 / 284.46 |
+
+For a market-only comparison run `node tests/exchange.mjs` and `node tests/exchange.mjs paced` on each checkout. Each run has 10,000 pilots and 100 subscribed Orgs and verifies fills, private settlements, production, reconnect and restart. Use `node tests/fleet-delivery.mjs` for a direct check of identical decoded records with and without compression and on replay.
+
+| Market | Wall s | CPU s | Peak MiB | Writes B | Growth B | Out B | Admission p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| burst 80651b1 | 4 | 1.23 | 91.29 | 206675968 | 48393232 | 11488511 | 34.83 / 39.43 |
+| burst updated | 3.19 | 1.31 | 92.55 | 191385600 | 46709728 | 5830335 | 26.59 / 28.96 |
+| paced 80651b1 | 3.81 | 1.33 | 90.75 | 241631232 | 48391368 | 11425706 | 31.17 / 34.99 |
+| paced updated | 3.81 | 1.61 | 90.32 | 235442176 | 47972848 | 7313165 | 44.31 / 63.14 |
+
+A repeat of the updated burst without the extra market tests sent 15,971,937 bytes in 80.67 seconds, used 5.35 CPU seconds, peaked at 118.4 MiB, wrote 661,929,984 bytes and grew DB plus WAL by 99,173,096 bytes. Gather delivered 442.08 results/s with p95 / p99 upper bounds of 106.30 / 110.86 ms. Admission p95 / p99 was 108.09 / 109.13 ms, still above the 50 ms p95 target. Backlog was zero and restart verification passed. The bandwidth savings repeated. The large variation in Gather timing leaves the latency effect unresolved.

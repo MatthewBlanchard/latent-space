@@ -206,7 +206,7 @@ Market v1 uses unsigned base-128 integers, UTF-8 strings with byte lengths, and 
 
 The optional 25 ms server timer groups public changes without delaying private receipts or queue acknowledgments on purpose. Use the SDK's `onWire` hook to count actual WebSocket messages and bytes. `onFrame` receives individual decoded events, which can share one message.
 
-The server encodes public records once per change. The [fleet SDK](guide.md) can reuse an earlier industry or sensor record for compression within one feed on one connection. The server keeps the complete record for reconnects, snapshots, the desktop relay and readers that omit `relative_v1`. The server groups private updates already waiting for one Org and compresses the group when it saves bytes. Credentials travel only in the uncompressed handshake.
+The server encodes public records once per change. The [fleet SDK](guide.md) can reuse an earlier industry or sensor record for compression within one feed on one connection. The server keeps the complete record for reconnects, snapshots, the desktop relay and readers that omit `relative_v2`. Small edits to a record of the same length can travel as byte ranges. The server also shares one compressed public batch among readers at the same cursor when all its dictionary entries are available to them. It discards that batch on the next public update. The server groups private updates already waiting for one Org and compresses the group when it saves bytes. Credentials travel only in the uncompressed handshake.
 
 ## Chart and observations
 
