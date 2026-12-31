@@ -165,8 +165,10 @@ impl Rules {
     }
     fn capacity(&self, s: u32) -> u32 {
         let scale = if self.rich(s) {
-            10
-        } else if s >= self.core {
+            15
+        } else if s % self.systems >= self.core {
+            3
+        } else if s >= self.systems {
             2
         } else {
             1

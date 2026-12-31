@@ -218,15 +218,8 @@ impl World {
 }
 impl Rules {
     pub(super) fn density(&self, s: u32) -> u64 {
-        let roll = self.hash(s) >> 32;
-        if s % self.systems < self.core {
-            // Keep existing core survey sites unchanged.
-            80 + roll % 51 + 15 * u64::from(s >= self.systems)
-        } else if self.rich(s) {
-            300 + roll % 101
-        } else {
-            130 + roll % 121
-        }
+        // Richness changes reserves only. Keep the original speed roll for every site.
+        80 + (self.hash(s) >> 32) % 51 + 15 * u64::from(s >= self.core)
     }
     pub(super) fn deposit(&self, s: u32) -> Value {
         json!({"size":self.capacity(s),"density_percent":self.density(s),"materials":["ore",self.resource(s)]})
@@ -299,12 +292,15 @@ mod tests {
             let (capacity, density) = [
                 (100..=300, 80..=130),
                 (200..=600, 95..=145),
-                (200..=600, 130..=250),
-                (1000..=3000, 300..=400),
+                (300..=900, 95..=145),
+                (1500..=4500, 95..=145),
             ][tier]
                 .clone();
             assert!(capacity.contains(&r.capacity(site)));
             assert!(density.contains(&r.density(site)));
+            // Compare with the pre-richness seed for both public and surveyed sites.
+            let old_density = if site < r.core { 80 } else { 95 } + (r.hash(site) >> 32) % 51;
+            assert_eq!(r.density(site), old_density);
             counts[tier] += 1;
             iron[tier] += u64::from(r.initial_reserve(site)[0]);
         }
@@ -321,17 +317,7 @@ mod tests {
             let travel = hull.travel();
             let units = hull.cargo_volume / ore.volume;
             let cycles = units.div_ceil(ore.units_per_cycle);
-            for (density, jumps) in [
-                (100, 0),
-                (105, 0),
-                (120, 1),
-                (190, 1),
-                (250, 1),
-                (190, 0),
-                (350, 0),
-                (350, 1),
-                (400, 0),
-            ] {
+            for (density, jumps) in [(100, 0), (105, 0), (120, 1), (145, 1), (120, 0), (145, 0)] {
                 let ms = 2250
                     + travel.flight_ms * (2 + 6 * jumps)
                     + cycles * (hull.gather_ms * 100).div_ceil(density);

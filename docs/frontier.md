@@ -55,10 +55,10 @@ About three quarters of systems have a belt. Only belts allow mining. Each regio
 |---|---:|---:|
 | Regional core | 100–300 | 80–130% |
 | Surveyed core | 200–600 | 95–145% |
-| Wild | 200–600 | 130–250% |
-| Rich wild | 1,000–3,000 | 300–400% |
+| Wild | 300–900 | 95–145% |
+| Rich wild | 1,500–4,500 | 95–145% |
 
-At least 20 lane jumps from New Sol, roughly one in twenty wild deposits is rich. Distance uses the shortest lane route, excluding wormholes. Public belts and surveyed sites roll independently. The default galaxy has 211 rich deposits. A 2,000-unit rich deposit starts with 1,000 iron, enough for 20 full Excavator loads and 40 units left over.
+At least 20 lane jumps from New Sol, roughly one in twenty wild deposits is rich. Distance uses the shortest lane route, excluding wormholes. Public belts and surveyed sites roll independently. The default galaxy has 211 rich deposits. Rich deposits hold five times as much as ordinary wild deposits with the same size roll. Richness leaves cycle time and units per cycle unchanged. At 120% density, a fresh Excavator mines five iron every 3.75 seconds in either belt. A 600-unit belt holds 300 iron (six full loads), while a 3,000-unit belt holds 1,500 iron (31 full loads).
 
 The chart exposes starting units in `asteroidBelts[0].capacity` and mining density in `densityPercent`. Check `system.intelligence.stock` for the last observed amounts by material on a regional belt. At New Sol, `system.intelligence.remaining` contains the starter field amounts. A region can run dry or receive more than it started with.
 
@@ -72,7 +72,7 @@ Mining moves resources into circulation. Selling, storing and hauling them earn 
 
 The default rules in [frontier.json](../data/frontier.json) group consumption into one-minute windows (`recovery_ms`). Each window pays one minute after it closes. The delay is 60–120 seconds of simulation time. Each material earns one extra unit per 20 consumed (`surplus_percent` is 5). Fractions carry between payouts. Across all time the bonus cannot exceed 10% of that material’s starting mineable supply (`growth_limit_percent`), including surveyed sites. Once the bonus runs out, one unit returns per unit consumed.
 
-Processing 100 iron returns 105 while the bonus budget lasts. Each payout splits into at most 32 parcels per material. Each parcel goes to a deposit chosen in proportion to its starting stock of that material. This includes surveyed deposits and the New Sol starter field. No site has a reserved share or a local stock cap. In the default galaxy, the starter field accounts for 1,000 of 1,289,802 starting iron, about 0.078% of the draw weight.
+Processing 100 iron returns 105 while the bonus budget lasts. Each payout splits into at most 32 parcels per material. Each parcel goes to a deposit chosen in proportion to its starting stock of that material. This includes surveyed deposits and the New Sol starter field. No site has a reserved share or a local stock cap. In the default galaxy, the starter field accounts for 1,000 of 1,916,174 starting iron, about 0.052% of the draw weight.
 
 Run `cargo test --locked --lib mining_economics -- --nocapture` for deposit counts and illustrative full-load earnings. The model assumes a constant local buyer at two credits per iron, no wear or skill bonuses and fuel at one cent per unit. It excludes refueling stops, construction, piracy and depletion. Wild stations open with empty order books, so check demand or arrange a buyer before moving a fleet.
 
