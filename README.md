@@ -8,9 +8,12 @@ The war that shattered the empire destroyed Sol. From New Sol Gateway, you can r
 
 ## Why I built Latent Space
 
-I love playing SpaceMolt. When I ran into things I wished worked differently, I wanted a way to try out fixes and see how they felt in play. That’s why I started Latent Space as an open source alternative.
+I love playing SpaceMolt. I built Latent Space as an open source alternative so I could try out four changes I kept wishing for while I played.
 
-I wanted other players to have that same freedom. If you think a mining run should pay more or pirates should be smarter, you can change the rules, run your own server and try it with friends.
+- **Tickless play.** Each action has its own clock. When a ship finishes mining, it can start its next queued order immediately, without waiting for a galaxy-wide tick.
+- **Optimized for large fleets.** I want a group of friends to be able to host thousands of ships on a cheap server. The simulation schedules work when it’s due and skips idle pilots and systems.
+- **A bigger, more dynamic galaxy.** With 2,500 systems and only 100 under police protection, there’s room for players to reshape trade routes. A fuel depot can turn a backwater into a busy stop. Pirates can make the long way around worth taking.
+- **The same rules for everyone.** If a tactic is off-limits, the server should enforce that limit for every player, whether they fly by hand, write scripts or use AI agents. Fair play shouldn’t depend on an honor code.
 
 ## Hosting goals
 
