@@ -56,8 +56,10 @@ try {
   ]}]);
   await until(()=>b.pilot(1).profile.clones===1);
   await a.queueMany([{pilot:0,request_id:"salvage",actions:[
-    scoop("wreck"),{Fly:"Field"},action({Target:"Pirates"}),action("Salvage"),
+    scoop("wreck"),{Fly:"Field"},action({Target:"Pirates"}),
   ]}]);
+  await a.waitFor(()=>site.intelligence?.hive?.phase==="cleared",25000);
+  await a.queueMany([{pilot:0,request_id:"recover",actions:[action("Salvage")]}]);
   await until(()=>a.pilot(2));
   await assert.rejects(b.inspectQueue(2),/invalid fleet/);
   await a.queueMany([{pilot:2,request_id:"travel",actions:["Undock",action({Jump:destination}),"Dock"]}]);
@@ -72,6 +74,7 @@ try {
     assert.equal(b.pilot(1).profile.system,0);
     assert.equal(b.pilot(1).fuel,0);
     assert.equal(b.pilot(1).credits,10000);
+    assert.equal(a.galaxy.systems.get(100).intelligence.hive.phase,"cleared");
     assert.equal(a.pilot(0).profile.skills.combat,0);
     assert.ok(a.pilot(0).profile.practice.gunnery.work_ms > 0);
     assert.equal(a.pilot(0).profile.freight.plate,1);

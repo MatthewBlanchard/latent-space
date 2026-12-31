@@ -6,6 +6,10 @@ const COOLDOWN_MS: u64 = 3_000;
 #[derive(schemars::JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Aim {
     Pirates,
+    Scout,
+    Bots,
+    Devourers,
+    Seeder,
     #[serde(untagged)]
     Pilot(usize),
 }
@@ -53,14 +57,7 @@ impl World {
                             && p.place == q.record.place
                     })
             }
-            Aim::Pirates => {
-                p.place == Place::Field
-                    && p.system() >= self.catalog.frontier.as_ref().unwrap().core
-                    && self
-                        .galaxy()
-                        .and_then(|g| g.pirates.get(&p.system()))
-                        .is_none_or(|at| *at <= self.now)
-            }
+            aim => self.hive_target(id, aim).is_some(),
         }
     }
 
@@ -118,19 +115,16 @@ impl World {
                         self.weapons.insert(weapon_key(p.weapon_ready_ms, id));
                     }
                 }
-                Aim::Pirates => {
-                    g.pirates.insert(s, at + rules.recovery_ms);
+                aim => {
                     p.work(at, "combat", "gunnery", 45, COOLDOWN_MS);
-
                     p.wear_by_use();
-
-                    shot.damage = power;
-                    shot.return_damage = 90 - power;
-                    if !self.hit(id, shot.return_damage) {
-                        let p = &mut self.pilots[id].record;
-                        p.credits = p.credits.saturating_add(1200);
-                        let g = self.industry.frontier.as_mut().unwrap();
-                        *g.wrecks.entry(s).or_default() += 1;
+                    let (dealt, incoming, alive) = self.shoot_hive(id, aim, power);
+                    shot.damage = dealt;
+                    shot.return_damage = incoming;
+                    if !self.hit(id, incoming) && alive {
+                        let p = self.pilots[id].record.profile_mut();
+                        p.target = Some(aim);
+                        self.weapons.insert(weapon_key(p.weapon_ready_ms, id));
                     }
                 }
             }
@@ -139,6 +133,7 @@ impl World {
             Err(Failure::Frontier("target lost".into()))
         };
         Receipt {
+            encounter: None,
             pilot: id,
             at_ms: at,
             weapon: Some(shot),

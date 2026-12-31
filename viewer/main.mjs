@@ -219,6 +219,29 @@ function places(s) {
         ) +
         (s.discovery ? stat("Anomaly", s.discovery.anomaly) : ""),
     );
+  if (obs?.hive) {
+    const h = obs.hive;
+    const name = {Bots:"Old Bots", Pirates:"Pirate outpost", Devourers:"Devourer hive"}[h.target];
+    html += section(name + (obs.live ? "" : " · last seen"),
+      stat("Status", title(h.phase)) +
+      (h.hp ? stat("Field · hull", h.hp) : "") +
+      (h.target === "Bots" && h.hp ? stat("Awakening", h.mined + " / 25 mined") +
+        note(h.mined >= 20 ? "Sentries fire on miners." : "Stop mining to halt activation.") : "") +
+      (h.target === "Pirates" && h.hp ? stat("Lasers", h.arms) : "") +
+      (h.target === "Devourers" && h.hp ? stat("Biomass", h.biomass) : "") +
+      (h.seeder ? stat("Seeder at gate", h.seeder + " HP") : "") +
+      (h.route != null ? stat("Route", game.galaxy.systems.get(h.route)?.name) : "") +
+      (h.deadline ? stat("Next event", time(h.deadline)) : ""));
+  }
+  if (obs?.scout) {
+    const scout = obs.scout;
+    html += section("Pirates at gate" + (obs.live ? "" : " · last seen"),
+      stat("Outpost", game.galaxy.systems.get(scout.base)?.name) +
+      stat("Scout", scout.hp + " HP") +
+      (scout.phase === "returning" ? stat("Loot reaches base",time(scout.deadline)) :
+        stat("Ambush from",time(scout.armedAt))) +
+      Object.entries(scout.loot).map(([k,n]) => stat(title(k),n)).join(""));
+  }
   for (const bin of obs?.containers ?? []) {
     const location = s.pois.find(p => fmt(p.place) === fmt(bin.place));
     if (point && point !== location) continue;
@@ -333,8 +356,8 @@ function shipPanel() {
         (p.profile?.target != null
           ? stat(
               "Weapon target",
-              p.profile.target === "Pirates"
-                ? "Pirates"
+              typeof p.profile.target === "string"
+                ? p.profile.target
                 : "Pilot " + p.profile.target,
             )
           : "") +
@@ -376,6 +399,19 @@ function ids(p) {
   }
   return result;
 }
+function describeReceipt(r) {
+  if (r.weapon) {
+    const {target, damage, return_damage} = r.weapon;
+    if (r.outcome.Err) return "Target lost";
+    return "Fired on " + (typeof target === "number" ? "Pilot " + target : target) +
+      " · " + damage + " dealt · " + return_damage + " taken";
+  }
+  const e = r.encounter;
+  if (e) return e.kind + (e.phase ? " · " + title(e.phase) : "") +
+    (e.damage ? " · " + e.damage + " damage" : "") +
+    (e.stolen ? " · Stolen " + fmt(e.stolen) : "");
+  return action(r.action) + (r.outcome?.Err ? " · " + fmt(r.outcome.Err) : "");
+}
 function event(d) {
   let r = d.receipt,
     n = r?.pilot ?? d.pilot,
@@ -391,19 +427,9 @@ function event(d) {
       d.actions.length +
       (d.actions.length === 1 ? " action" : " actions");
   }
-  if (r?.weapon) {
-    const t = r.weapon.target;
-    desc = r.outcome.Err
-      ? "Target lost"
-      : "Weapon fired · " +
-        (typeof t === "number" ? "Pilot " + t : t) +
-        (r.weapon.damage ? " · " + r.weapon.damage + " dealt" : "") +
-        (r.weapon.return_damage
-          ? " · " + r.weapon.return_damage + " taken"
-          : "");
-  } else if (r) {
-    desc = action(r.action) + (r.outcome.Err ? " · " + fmt(r.outcome.Err) : "");
-    if (!r.continuing && !r.outcome.Err) {
+  if (r) {
+    desc = describeReceipt(r);
+    if (!r.weapon && !r.continuing && !r.outcome.Err) {
       queues.get(n)?.shift();
       queueIds.get(n)?.shift();
     }
@@ -658,7 +684,7 @@ function changed(fresh, changes, closed) {
       queues.delete(id);
     }
     const r = value.receipt;
-    const desc = r ? action(r.action) + (r.outcome?.Err ? " · " + fmt(r.outcome.Err) : "")
+    const desc = r ? describeReceipt(r)
       : value.edit ? "Queue edited" : "Queue updated";
     log.unshift([time(r?.at_ms ?? value.at_ms), "Pilot " + n + " · " + desc]);
   }

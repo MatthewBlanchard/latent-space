@@ -5,6 +5,7 @@ mod containers;
 pub use containers::Source;
 pub(crate) mod combat;
 mod fuel;
+mod hives;
 
 pub(crate) mod geography;
 mod lines;
@@ -374,6 +375,7 @@ pub(crate) enum Job {
         recipe: String,
     },
     Renew,
+    Hive(u32),
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Galaxy {
@@ -410,7 +412,8 @@ pub(crate) struct Galaxy {
     #[serde(default)]
     surveys: BTreeMap<usize, std::collections::BTreeSet<u32>>,
     wrecks: BTreeMap<u32, u32>,
-    pirates: BTreeMap<u32, u64>,
+    #[serde(skip)]
+    pub hives: hives::Hives,
     caps: BTreeMap<usize, usize>,
     pub destroyed: BTreeMap<String, u64>,
     #[serde(default)]
@@ -420,6 +423,7 @@ impl Galaxy {
     pub(crate) fn manufactured_balance(&self, id: &str) -> i128 {
         let mut balance = i128::from(self.crafted.get(id).copied().unwrap_or(0))
             - i128::from(self.destroyed.get(id).copied().unwrap_or(0));
+        balance -= self.hives.carried(id);
         for bin in self.containers.values().flat_map(|bins| bins.values()) {
             balance -= i128::from(bin.get(id).copied().unwrap_or(0));
         }
@@ -700,6 +704,7 @@ impl World {
                 .all(|(&s, d)| d.validate(s, r, self.pilots.len())),
             "invalid fuel depot"
         );
+        g.hives.validate(r, g)?;
         g.validate_resources(r, &self.catalog.items, self.now)?;
         ensure!(
             (u64::from(self.industry.consumed_ore)..=gathered).contains(&g.recovery.ore_consumed()),
@@ -766,6 +771,7 @@ impl World {
                             && matches!(recipe.as_str(), "fuel" | "refine" | "parts"),
                         "invalid supply job"
                     ),
+                    Job::Hive(s) => ensure!(*s >= r.core && *s < r.systems, "invalid hive system"),
                     Job::Renew => {}
                 }
             }
@@ -801,7 +807,7 @@ impl World {
     // Send each job once, even when thousands share a deadline. A null job pops the FIFO.
     pub(crate) fn frontier_patch(&mut self) -> Value {
         let g = self.industry.frontier.as_mut().unwrap();
-        let mut patch = json!({"serial":g.serial,"regional_ore":g.regional_ore,"wrecks":g.wrecks,"pirates":g.pirates,"caps":g.caps,"destroyed":g.destroyed,"crafted":g.crafted});
+        let mut patch = json!({"serial":g.serial,"regional_ore":g.regional_ore,"wrecks":g.wrecks,"caps":g.caps,"destroyed":g.destroyed,"crafted":g.crafted});
         if let Some(s) = g.changed_depot.take() {
             g.dirty_depots.insert(s);
             patch["depot"] = json!([s, g.depots[&s]]);
@@ -882,6 +888,10 @@ impl World {
         }
         let rules = self.catalog.frontier.as_ref().unwrap();
         match &job {
+            Job::Hive(s) => {
+                self.hive_job(*s);
+                return job;
+            }
             Job::Review { station } => {
                 self.civic_review(station);
                 return job;
@@ -1972,7 +1982,7 @@ mod tests {
         p.docked = false;
         p.place = Place::Field;
         p.profile_mut().system = 100;
-        p.profile_mut().damage = 60;
+        p.profile_mut().damage = 90;
         let before = p.credits;
         w.frontier_action(0, &Target(Some(Aim::Pirates))).unwrap();
         w.step().unwrap().outcome.unwrap();
@@ -2021,8 +2031,11 @@ mod tests {
         assert!(w.pilots[1].paused());
         assert_eq!(w.next_due_ms(), None);
         assert!(w.frontier_action(0, &Salvage).is_err());
+        w.pilots[0].record.profile_mut().system = 100;
         w.frontier_action(0, &Target(Some(Aim::Pirates))).unwrap();
-        w.step().unwrap();
+        for _ in 0..2 {
+            w.step().unwrap().outcome.unwrap();
+        }
         assert!(w.frontier_action(0, &Target(Some(Aim::Pirates))).is_err());
         w.frontier_action(0, &Salvage).unwrap();
         assert!(w.frontier_action(0, &Salvage).is_err());

@@ -24,7 +24,7 @@ const expected = {
   Limit: 4 * (buyer + seller),
   Build: 4 * (buyer + seller),
   WaitForIndustry: 4 * (buyer + seller),
-  Target: patrol,
+  Target: 2 * patrol,
   weapon: patrol,
   RepairHull: patrol,
   Jump: 2 * patrol,

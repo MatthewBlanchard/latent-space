@@ -183,12 +183,40 @@ Run the [regional workload](benchmarks.md#regional-economy) for a repeatable com
 
 - `{"Frontier":{"Target":1}}` selects pilot 1. Both ships must be undocked at the same location in the same system. The order takes 250 ms. A ready gun fires immediately when the order completes, then every 3,000 ms while the target stays valid. The current hulls have one weapon. A laser fitting increases damage.
 - `{"Frontier":{"Target":null}}` clears the target. Switching, clearing and reacquiring targets never shortens a cooldown. Changing location or docking clears your own lock. Range is checked again before every shot. Pilot orders resolve before shots at the same timestamp.
-- `{"Frontier":{"Target":"Pirates"}}` selects the pirates at a wild field. The same weapon timer applies. The encounter resolves in one exchange. Survive return fire to earn 12 credits and leave a pirate wreck. Pirates return after a cooldown.
+- `{"Frontier":{"Target":"Pirates"}}` locks a pirate outpost at the field. All hive targets use the same weapon timer and return fire on each exchange when armed.
 - Firing continues while the pilot queue is empty, paused or busy. Use the target order to cease fire. The SDK exposes `profile.target` while locked and `profile.weapon_ready_ms` in simulation milliseconds. A `receipt.weapon` reports the target, damage and return damage. It has no queue action or action ID. A lost target produces a failed weapon receipt and clears the lock without pausing the pilot.
 - Core police destroy the aggressor on firing. On death you lose all onboard fuel, fittings and cargo. You keep your credits, skills and station holdings. You wake up docked at New Sol with a starter or your recovered Atlas. Pending commands pause for review.
 - `"Salvage"` recovers one plate from one wreck at a field. Wrecks are consumed once. Only uninsured Atlas and Excavator losses at wild fields leave player wrecks. Free hulls, police kills and recovered ships leave no scrap.
 
 This is a local simulation. Order matching scans a bounded book. NPC opening quotes, combat, skill gains and prices are initial balance values. No public server authentication, multi-machine migration or automated regional logistics controller is included.
+
+### Wild hives
+
+Each wild belt can host one hive. Clearing it permanently secures that site against recolonization. A neighboring pirate scout can still visit its Port. The core is safe from all three factions.
+
+Check `system.intelligence.live` before relying on a sighting. The viewer shows threats in Places. The SDK exposes `hive` at home and `scout` at a threatened gate. Read `phase`, `hp`, the destination in `route` or source in `base`, and simulation timestamps `armedAt` and `deadline` in milliseconds. A zero deadline means no scheduled event. Check `receipt.encounter` on movement and mining for warnings, damage and stolen goods.
+
+**Pirates.** A valuable arrival at a neighboring wild Port draws a scout for two minutes. The first ten seconds are safe. After that, the next qualifying arrival takes 15 damage plus three per laser and loses up to ten units from one stack. Pirates pick the most valuable haul at reference prices and ignore hauls under 5 cr. Target `"Scout"` at that Port to prevent the robbery or recover stolen goods during the 30-second return trip. Destroying a scout buys a minute before that outpost can send another.
+
+On return the outpost receives 60% of the volume-weighted galactic price from the last 128 fills per station, capped at twice reference before the discount. Untraded items use reference prices. Each 35 cr buys a laser and 10 HP, up to eight lasers. Another 140 cr can establish an outpost in an adjacent vacant wild belt. Clearing the base drops half its lasers rounded up. Any cargo still in transit drops at the affected Port.
+
+**Old bots.** Survey with a scanner to find a buried core early. All miners and veins in a belt share the count. At 5 units an anomaly appears, at 10 power returns, at 15 drones repair 5 HP per mining cycle, at 20 sentries activate and at 25 the network comes online. Stop mining to halt escalation. There is a ten-second grace period from the anomaly even if a fleet crosses several thresholds at once. Subsequent mining cycles take 12 damage from sentries or 30 from the online network. Online fields also deal 15 on entry. Destroy `"Bots"` at the field for two circuits.
+
+**Devourers.** Arrival or mining awakens a dormant spore. It eats up to ten units of local ore per minute, including while unobserved. From 20 biomass it deals 18 damage per mining cycle. At 60 it can spend 40 to send one Seeder toward the highest-capacity adjacent vacant wild belt. Target `"Seeder"` at the **source Port** within one minute to stop it. A successful landing starts a new feeding cycle. Spread stops after three generations. Destroy `"Devourers"` at the field for two parts.
+
+All three bases leave a salvageable field wreck and pay no cash bounty. The gun keeps firing after the target order finishes, so wait for a live report of the kill before salvaging. For example, with a pilot already at the field and the outpost in range, use the fleet SDK as follows.
+
+```js
+const site = game.galaxy.systems.get(systemId);
+await game.queueMany([{pilot, request_id: attackId, actions: [
+  {Frontier: {Target: "Pirates"}}
+]}]);
+await game.waitFor(() => site.intelligence?.live &&
+  site.intelligence.hive?.phase === "cleared", 60000);
+await game.queueMany([{pilot, request_id: salvageId, actions: [{Frontier: "Salvage"}]}]);
+```
+
+Use `{"Scoop":{"source":"wreck","item":"laser","units":1}}` for loose equipment if present. Anyone at the location can recover it.
 
 ## Shared Org feed
 
@@ -243,6 +271,6 @@ Clients negotiate a versioned LZ4 chart on the existing socket. The SDK caches t
 
 The Org is the default scope for all intel. Share every observation and discovery automatically through the Org stream, including future deep surveys. No building, proximity, relay, separate subscription or matching scanner is required to receive or use another pilot’s intel.
 
-An undocked ship provides system-wide coverage for its Org. Read `system.intelligence` or `system.asteroidBelts[0].resources`. Before observation the value is undefined. Reports include remaining local extraction allowance (home shows stock by item), pirates, wrecks, last combat when known, contact count and up to 32 contacts in pilot ID order. Each contact contains pilot ID, place and hull. Reports update on relevant simulation events. Check `live`, `lastObserved` (simulation milliseconds) and `age` (milliseconds since receipt). The SDK keeps a stale reading after coverage ends. Passive readings are session-local. The operator endpoint sees every pilot and remains trusted. The keyed fleet endpoint isolates Org observations.
+An undocked ship provides system-wide coverage for its Org. Read `system.intelligence` or `system.asteroidBelts[0].resources`. Before observation the value is undefined. Reports include remaining local extraction allowance (home shows stock by item), visible hives and scouts, wrecks, last combat when known, contact count and up to 32 contacts in pilot ID order. Each contact contains pilot ID, place and hull. Reports update on relevant simulation events. Check `live`, `lastObserved` (simulation milliseconds) and `age` (milliseconds since receipt). The SDK keeps a stale reading after coverage ends. Passive readings are session-local. The operator endpoint sees every pilot and remains trusted. The keyed fleet endpoint isolates Org observations.
 
 Queue `{Frontier:"Survey"}` while undocked with a fitted scanner. The discovery contains an anomaly, an orbit index and a possible wormhole destination. Surveys belong to the Org and survive restart. Queue `{Frontier:"Traverse"}` from an undocked Port after surveying a wormhole. Transit takes jump time and fuel. Survey the opposite end for the return. These first wormholes are stable. Anomaly descriptions have no gameplay effects yet.

@@ -80,7 +80,7 @@ export async function connect(url, onEvent, onDisconnect = () => {}) {
       pilots.set(Number(d.inventory.key.slice(6)), d.inventory.value.state);
     map.clock(d?.receipt?.at_ms ?? d?.at_ms);
     if (d?.discoveries) for(const [id,value] of Object.entries(d.discoveries)) map.observe("discovery/"+id,value);
-    if(d?.pilots || d?.pilot_state){
+    if(d?.pilots || d?.pilot_state || d?.observations){
       const active=new Map();
       for (const [id,p] of pilots) if(!p.docked) {
         const system=p.profile?.system??0;

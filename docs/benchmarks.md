@@ -163,7 +163,7 @@ The driver keeps the same world, connections, pilot IDs, clocks and queues throu
 
 - Each miner makes two round trips and deposits 20 ore into Org storage, refuels at the depot and returns to port.
 - At each station five pilots sell ore to five buyers from another Org. All ten submit four refinery jobs each. They wait for the actual factory slots and retain the plates in station accounts. The two-slot limit and blueprint duration come from normal game rules.
-- Each patrol takes a real lane from a core system to a wild belt, engages pirates, jumps back, uses repair plates at the shipyard and refuels. The generated chart has 17 distinct eligible wild belts. Patrols return to their original stations before the next wave.
+- Each patrol takes a real lane from a core system to a wild belt, fires once at a fortified pirate outpost, clears its lock, jumps back, uses repair plates at the shipyard and refuels. The generated chart has 17 distinct eligible wild belts. Patrols return to their original stations before the next wave.
 - The opening fixture sizes credits, station accounts, field ore, fuel depots and repair plates for a finite run. Raw ore moved to trading accounts is accounted for separately from field stock. Player orders provide demand. This exercises ongoing work without depending on a self-sustaining NPC economy.
 
 The client checks action IDs, result order, fuel purchases, damage, shots, account goods, outstanding orders, wallets and Org stock. Each wave must drain all queue rows. After the timed interval a server restart and fresh subscriptions must recover balances, queues and receipt counts. SQLite page usage is measured after restart. A separate accelerated correctness run with `AGENTIC_BENCH_RATE=100 WAVES=12 node tests/soak.mjs 500` reached the 100,000-event retention limit and recovered 6,000 receipts. The report tool rejects accelerated or truncated logs.
@@ -205,6 +205,35 @@ With compact receipts, the same paced workload took 163.08 s and 32.25 server CP
 
 These samples do not verify sustained latency, 24-hour growth, exact action-start and post-commit latency, or the monthly VPS budget. Record the candidate plan, region, included disk, transfer allowances, backup requirements, overage rates and observed provider usage alongside the day report.
 
+### Hive patrol comparison
+
+Run `WAVES=1 AGENTIC_BENCH_RATE=5 node tests/soak.mjs 10000` with the release fleet build described above. Add `SPREAD_MS=1000` for paced traffic. Compared local commit `b5216fc` with hives on the same machine and filesystem. Each run used the default seed, 10,000 pilots, 100 Orgs and 100 subscribed connections. The 17 patrols still fire one shot each. Each now explicitly ceases fire and earns no cash. Only the opening fixture fortifies the bases so they survive repeated waves. The first burst ran baseline first, the repeat ran hives first.
+
+| Run | Wall s | Server CPU s | Peak MiB | Written B | DB growth B | In B | Out B | Admission ms p50 / p95 / p99 / max |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Base burst | 16.19 | 4.62 | 94.79 | 609,447,936 | 76,341,264 | 2,416,392 | 75,459,777 | 108.73 / 237.32 / 256.67 / 258.81 |
+| Hives burst | 16.23 | 4.92 | 94.95 | 594,124,800 | 73,490,136 | 2,416,647 | 75,579,440 | 118.1 / 317.17 / 321.75 / 325.17 |
+| Base repeat | 16.22 | 4.85 | 96.50 | 610,848,768 | 76,345,240 | 2,416,392 | 75,494,399 | 101.96 / 221.8 / 230.67 / 234.2 |
+| Hives repeat | 16.20 | 4.76 | 94.13 | 599,064,576 | 73,514,976 | 2,416,647 | 75,808,002 | 109.76 / 263.64 / 274.95 / 275.52 |
+| Base paced | 17.09 | 11.17 | 107.78 | 912,863,232 | 76,061,272 | 2,416,392 | 99,157,266 | 8.12 / 42.75 / 53.37 / 53.83 |
+| Hives paced | 17.10 | 10.36 | 106.80 | 931,483,648 | 73,325,888 | 2,416,647 | 98,938,593 | 7.99 / 27.85 / 60.09 / 64.84 |
+
+Results per second over each run. Grouped activities each have the listed rate.
+
+| Activity | Base burst | Hives burst | Base repeat | Hives repeat | Base paced | Hives paced |
+|---|---:|---:|---:|---:|---:|---:|
+| Limit, Build, WaitForIndustry | 246.83 | 246.27 | 246.40 | 246.60 | 233.72 | 233.14 |
+| Undock, Dock | 2220.44 | 2215.40 | 2216.56 | 2218.31 | 2102.49 | 2097.25 |
+| Fly | 3331.19 | 3323.63 | 3325.36 | 3328.00 | 3154.23 | 3146.37 |
+| Jump | 2.10 | 2.09 | 2.09 | 2.10 | 1.99 | 1.98 |
+| Gather | 2217.29 | 2212.26 | 2213.42 | 2215.17 | 2099.51 | 2094.28 |
+| Target | 1.05 | 2.09 | 1.05 | 2.10 | 0.99 | 1.98 |
+| weapon, RepairHull | 1.05 | 1.05 | 1.05 | 1.05 | 0.99 | 0.99 |
+| Deposit | 1108.65 | 1106.13 | 1106.71 | 1107.59 | 1049.75 | 1047.14 |
+| Refuel | 555.37 | 554.11 | 554.40 | 554.84 | 525.87 | 524.56 |
+
+All six runs drained the queue and passed restart verification. Synchronized admissions missed the 50 ms p95 goal. Paced p95 passed. Admission occurs before patrols reach the belts. These short accelerated samples cannot isolate the cause of burst variance or establish 24-hour capacity. They do not measure sustained wild mining, heavy raid traffic, allocation counts or VPS storage and transfer charges. For the bot and Devourer lifecycle with a subscribed client and restart, run `node tests/hives.mjs` against the fleet build.
+
 ### Mixed fleet benchmark
 
 Run the 500-pilot smoke test before the full burst and paced waves. Each command creates and removes its own temporary world. Use Linux, Node 24 and a release server. `AGENTIC_BIN` overrides the executable.
@@ -222,7 +251,7 @@ The fixture uses the bundled galaxy seed, real-time clock, SQLite WAL with FULL 
 
 * 79 miners fly out, gather twice, return and deposit 790 ore in Org storage.
 * Ten sellers unload five ore each. Ten buyers from another Org trade on that station, refine ten batches and load 20 plates. The fixture transfers opening ore from the field and seeds pilot credits. Recipe durations and station slot counts are unchanged.
-* One patrol flies into a separate wild belt, fires at pirates, takes damage and salvages one plate.
+* One patrol flies into a separate wild belt, finishes a damaged pirate outpost, takes damage and salvages one plate.
 
 The driver checks the sequence and outcomes of pilot actions, weapon hits, final ship state, storage, trade history, account credits, receipts and empty queues. Normal runs require every expected private result over the wire. Time begins after initial sync and ends at the last result. CPU covers the server process. Peak RSS includes startup. Writes use Linux process counters and growth measures the database plus WAL. Network counts are binary payload bytes, excluding WebSocket framing and transport overhead. The already cached chart makes initial sync smaller than a cold launch.
 
