@@ -305,7 +305,7 @@ The local sandbox protocol has no user authentication or Org permissions. Shared
 
 ### Binary gameplay v1
 
-All gameplay WebSockets use binary frames. Use the SDK for normal play. To inspect a packet, pass the bytes to `decode` in [wire.mjs](../examples/wire.mjs) or call `inspectPacket` in [fleet.mjs](../examples/fleet.mjs) on a fleet delivery. The SDK handles the chart separately. The [Rust codec](../src/wire.rs) and [Python example codec](../examples/wire.py) use the same field IDs. Run `python3 tools/wire_fields.py` to regenerate the field tables. Field order determines IDs. Append fields to keep IDs stable.
+All gameplay WebSockets use binary frames. Use the SDK for normal play. To inspect a packet, pass the bytes to `decode` in [wire.mjs](../examples/wire.mjs) or create one `packetReader()` from [fleet.mjs](../examples/fleet.mjs) per fleet socket and pass each delivery to it in order. Use `inspectPacket` for independent deliveries. The SDK handles the chart separately. The [Rust codec](../src/wire.rs) and [Python example codec](../examples/wire.py) use the same field IDs. Run `python3 tools/wire_fields.py` to regenerate the field tables. Field order determines IDs. Append fields to keep IDs stable.
 
 The first byte selects the record format.
 
@@ -317,6 +317,10 @@ The first byte selects the record format.
 | 4 | LZ4 static chart |
 | 5 | One gameplay value |
 | 6 | A sequence of length-prefixed records |
+| 10 | Public industry LZ4 block with a two-byte dictionary index |
+| 11 | Private sensor LZ4 block with a one-byte dictionary index |
+
+The SDK requests `relative_v1: true` in the hello. For tags 10 and 11 the index follows the compressed data, little-endian. Use the decoded tag-5 record at that index as the LZ4 external dictionary. Store each complete industry or sensor record up to 8192 bytes at its version modulo 1024 (public) or 256 (Org), after decoding. A snapshot clears the corresponding history. Start both histories empty on every connection. Missing dictionaries invalidate the delivery and the SDK reconnects for a fresh snapshot.
 
 Commands start with tag 5. Each LZ4 block starts with a four-byte little-endian decoded length, capped at 1 MiB for feed records and 32 MiB for the chart. The chart has its own cache key. Batch lengths and counts use unsigned base-128 integers with the low seven bits first. Each batch member includes its own tag. The fleet SDK decodes the whole batch before applying any change.
 

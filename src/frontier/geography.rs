@@ -190,7 +190,7 @@ impl Rules {
     }
 }
 impl World {
-    pub(super) fn surveyed(&self, org: usize, s: u32) -> bool {
+    pub(crate) fn surveyed(&self, org: usize, s: u32) -> bool {
         self.galaxy()
             .and_then(|g| g.surveys.get(&org))
             .is_some_and(|set| set.contains(&s))
@@ -390,6 +390,13 @@ impl Sensors {
         let mut departed = BTreeSet::new();
         for id in moved {
             let p = &w.pilots[id].record;
+            // A local flight changes contacts, never presence or audience.
+            if !p.docked && self.positions.get(&id) == Some(&p.system()) {
+                let cell = self.here.get_mut(&p.system()).unwrap();
+                cell.contacts = None;
+                dirty.insert(p.system());
+                continue;
+            }
             if let Some(old) = self.positions.remove(&id) {
                 let cell = self.here.get_mut(&old).unwrap();
                 cell.pilots.remove(&id);

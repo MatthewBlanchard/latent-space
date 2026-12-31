@@ -89,6 +89,11 @@ impl Record {
         out.extend_from_slice(&[PACKET, 7, 0]);
         Self(out)
     }
+    pub(crate) fn append_fields(&mut self, fields: &Self) {
+        assert!(self.0[2] + fields.0[2] < 128);
+        self.0[2] += fields.0[2];
+        self.0.extend_from_slice(&fields.0[3..]);
+    }
     fn start(&mut self, name: &str) {
         assert!(self.0[2] < 127);
         self.0[2] += 1;
