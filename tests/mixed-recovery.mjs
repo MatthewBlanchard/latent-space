@@ -2,7 +2,7 @@
 // only to the test oracle. The SDK sees a pending request until the server dies.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { inspectPacket } from "../examples/fleet.mjs";
+import { packetReader } from "../examples/fleet.mjs";
 import { decode } from "../examples/wire.mjs";
 
 export function recovery() {
@@ -10,9 +10,10 @@ export function recovery() {
   const settling = Promise.withResolvers();
   return {
     intercept(ws) {
+      const inspect = packetReader();
       ws.addEventListener("message", (event) => {
         if (lost || new Uint8Array(event.data)[0] === 4) return;
-        const response = inspectPacket(event.data).find(([m]) => m.results);
+        const response = inspect(event.data).find(([m]) => m.results);
         if (response) {
           lost = response[0].results;
           event.stopImmediatePropagation();

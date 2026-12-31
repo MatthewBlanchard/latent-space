@@ -158,11 +158,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 28;
+const VERSION: i64 = 37;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 29;
-pub(super) const STEAM: i64 = 30;
+pub(super) const SHARED: i64 = 38;
+pub(super) const STEAM: i64 = 39;
 
 pub(super) fn initialize(
     db: &mut Connection,

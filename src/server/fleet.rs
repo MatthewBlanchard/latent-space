@@ -8,16 +8,18 @@ use std::collections::{BTreeMap, VecDeque};
 
 mod market;
 
-type Frame = [u8];
-
 // Opt-in desktop link only. Ordinary fleet sockets keep their existing wire format.
 pub(super) const REPLY: u8 = 7;
 pub(super) const REFRESH: u8 = 8;
 pub(super) const CHART_CURRENT: u8 = 9;
 
-// Independent blocks keep reconnect and replay independent of socket history.
+// Ordinary blocks are self-contained. An opted-in socket can also refer to
+// one of the preceding 1024 public or 256 private records in the same feed on this connection.
 // Tags 0 and 1 already identify uncompressed market records.
 fn pack(tag: u8, data: &[u8]) -> Option<Vec<u8>> {
+    compress(tag, data, &[])
+}
+fn compress(tag: u8, data: &[u8], dictionary: &[u8]) -> Option<Vec<u8>> {
     if !(128..=1_048_576).contains(&data.len()) {
         return None;
     }
@@ -25,7 +27,12 @@ fn pack(tag: u8, data: &[u8]) -> Option<Vec<u8>> {
     out.push(tag);
     out.extend_from_slice(&(data.len() as u32).to_le_bytes());
     out.resize(out.capacity(), 0);
-    let n = lz4_flex::block::compress_into(data, &mut out[5..]).ok()?;
+    let n = if dictionary.is_empty() {
+        lz4_flex::block::compress_into(data, &mut out[5..])
+    } else {
+        lz4_flex::block::compress_into_with_dict(data, &mut out[5..], dictionary)
+    }
+    .ok()?;
     if n + 5 >= data.len() {
         return None;
     }
@@ -38,7 +45,7 @@ fn finish(data: Vec<u8>) -> Vec<u8> {
     pack(tag, &data).unwrap_or(data)
 }
 
-async fn send(socket: &mut WebSocket, frames: &[Arc<Frame>], private: bool) -> Result<()> {
+async fn send(socket: &mut WebSocket, frames: &[Bytes], private: bool) -> Result<()> {
     let mut start = 0;
     while start < frames.len() {
         let mut end = start + 1;
@@ -47,9 +54,8 @@ async fn send(socket: &mut WebSocket, frames: &[Arc<Frame>], private: bool) -> R
             size += frames[end].len();
             end += 1;
         }
-        // Axum 0.7 takes ownership of the final socket buffer.
-        let bytes = if end == start + 1 {
-            frames[start].to_vec()
+        let bytes: Bytes = if end == start + 1 {
+            frames[start].clone()
         } else {
             let mut bytes = Vec::with_capacity(size + 1 + 3 * (end - start));
             bytes.push(wire::BATCH);
@@ -57,12 +63,12 @@ async fn send(socket: &mut WebSocket, frames: &[Arc<Frame>], private: bool) -> R
                 wire::number(&mut bytes, frame.len() as u64);
                 bytes.extend_from_slice(frame);
             }
-            bytes
+            bytes.into()
         };
         // A private replay can begin at any record. Compress the selected
         // records together once, keeping different Orgs in separate blocks.
         let bytes = if private && matches!(bytes[0], wire::BATCH | wire::PACKET) {
-            pack(2, &bytes).unwrap_or(bytes)
+            pack(2, &bytes).map(Bytes::from).unwrap_or(bytes)
         } else {
             bytes
         };
@@ -73,13 +79,30 @@ async fn send(socket: &mut WebSocket, frames: &[Arc<Frame>], private: bool) -> R
     Ok(())
 }
 
+struct Delivery {
+    full: Bytes,
+    relative: Option<(usize, Bytes)>,
+}
+impl Delivery {
+    fn select(&self, baseline: usize) -> Bytes {
+        match &self.relative {
+            Some((base, bytes)) if *base > baseline => bytes.clone(),
+            _ => self.full.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Log {
-    public_snapshot: Option<Arc<Frame>>,
+    public_snapshot: Option<Bytes>,
     version: usize,
-    latest: BTreeMap<String, Box<[u8]>>,
+    latest: BTreeMap<String, Bytes>,
     stations: Option<Value>,
-    history: VecDeque<Arc<Frame>>,
+    history: VecDeque<Delivery>,
+    // Only hot keys have a basis. Evict with the version ring, independent
+    // of how many systems an Org has explored.
+    bases: BTreeMap<String, (usize, Bytes)>,
+    slots: BTreeMap<usize, String>,
 }
 
 fn header(feed: &str, version: usize, snapshot: bool, capacity: usize) -> Vec<u8> {
@@ -102,22 +125,59 @@ fn delta(feed: &str, version: usize, key: &str, value: &[u8]) -> Vec<u8> {
     out.extend_from_slice(value);
     out
 }
-fn body(v: &Value) -> Box<[u8]> {
+fn body(v: &Value) -> Bytes {
     let mut out = Vec::new();
     wire::write(&mut out, v);
-    out.into_boxed_slice()
+    out.into()
 }
 impl Log {
-    fn append(&mut self, key: String, latest: Box<[u8]>, frame: Vec<u8>) {
+    fn append(&mut self, key: String, latest: Bytes, frame: Vec<u8>, public: bool) {
+        let window = if public { 1024 } else { 256 };
+        let slot = self.version % window;
+        let mut relative = None;
+        let frame: Bytes = frame.into();
+        let full = if public {
+            pack(if frame[0] == wire::PACKET { 2 } else { 3 }, &frame)
+                .map(Bytes::from)
+                .unwrap_or_else(|| frame.clone())
+        } else {
+            frame.clone()
+        };
+        let eligible = if public {
+            key.starts_with("industry/")
+        } else {
+            key.starts_with("intel/")
+        };
+        if eligible && frame.len() <= 8192 {
+            let tag = if public { 10 } else { 11 };
+            if let Some((version, basis)) = self.bases.get(&key)
+                && self.version - version <= window
+                && let Some(mut bytes) = compress(tag, &frame, basis)
+                && bytes.len() + 1 + usize::from(public) < full.len()
+            {
+                bytes.push(*version as u8);
+                if public {
+                    bytes.push(((version % window) >> 8) as u8);
+                }
+                // Do not retain the compressor's worst-case allocation for each replay entry.
+                relative = Some((*version, bytes.into_boxed_slice().into()));
+            }
+            if let Some(old) = self.slots.insert(slot, key.clone()) {
+                self.bases.remove(&old);
+            }
+            if let Some((previous, _)) = self.bases.insert(key.clone(), (self.version, frame)) {
+                self.slots.remove(&(previous % window));
+            }
+        }
         self.latest.insert(key, latest);
-        self.history.push_back(frame.into());
+        self.history.push_back(Delivery { full, relative });
         if self.history.len() > 1024 {
             self.history.pop_front();
         }
     }
-    fn snapshot(&mut self, feed: &str) -> Arc<Frame> {
+    fn snapshot(&mut self, feed: &str) -> Bytes {
         if let Some(frame) = &self.public_snapshot {
-            return Arc::clone(frame);
+            return frame.clone();
         }
         let mut out = header(feed, self.version, true, 64);
         wire::key(&mut out, "snapshot");
@@ -126,7 +186,7 @@ impl Log {
             wire::key(&mut out, k);
             out.extend_from_slice(v);
         }
-        let frame: Arc<Frame> = finish(out).into();
+        let frame: Bytes = finish(out).into_boxed_slice().into();
         if feed == "public" {
             self.public_snapshot = Some(frame.clone());
         }
@@ -188,15 +248,7 @@ impl Feed {
                     patch.as_deref().unwrap_or(&latest),
                 )
             });
-            log.append(
-                key,
-                latest,
-                if self.name == "public" {
-                    finish(frame)
-                } else {
-                    frame
-                },
-            );
+            log.append(key, latest, frame, self.name == "public");
         }
         drop(log);
         self.changed.send_replace(market_only);
@@ -206,8 +258,9 @@ impl Feed {
         socket: &mut WebSocket,
         after: &mut Option<usize>,
         reconnect: bool,
+        baseline: &mut usize,
     ) -> Result<()> {
-        let frames: Vec<Arc<Frame>> = {
+        let frames: Vec<Bytes> = {
             let mut log = self.log.lock().unwrap();
             let available = if reconnect {
                 log.history.len().min(self.replay_limit)
@@ -219,9 +272,12 @@ impl Feed {
                     .history
                     .iter()
                     .skip(log.history.len() - (log.version - v))
-                    .cloned()
+                    .map(|entry| entry.select(*baseline))
                     .collect(),
-                _ => vec![log.snapshot(self.name)],
+                _ => {
+                    *baseline = (*baseline).max(log.version);
+                    vec![log.snapshot(self.name)]
+                }
             };
             *after = Some(log.version);
             frames
@@ -312,7 +368,27 @@ impl Hub {
             .latest
             .insert(key, body(&value));
     }
-    pub(super) fn exchange(&self, mut updates: Vec<agentic_space::store::ExchangeUpdate>) {
+    pub(super) fn exchange(
+        &self,
+        mut updates: Vec<agentic_space::store::ExchangeUpdate>,
+        mut intel: Vec<agentic_space::store::SensorUpdate>,
+    ) {
+        // An Org can observe many systems. Preserve every frame and its order
+        // within the feed, but wake the socket only once per committed group.
+        intel.sort_by_key(|event| event.0);
+        let mut sensors = intel.into_iter().peekable();
+        while let Some(&(org, _, _)) = sensors.peek() {
+            let feed = &self.orgs[org];
+            let mut log = feed.log.lock().unwrap();
+            while let Some((_, system, body)) = sensors.next_if(|e| e.0 == org) {
+                let key = format!("intel/{system}");
+                log.version += 1;
+                let frame = delta("org", log.version, &key, &body);
+                log.append(key, body, frame, false);
+            }
+            drop(log);
+            feed.changed.send_replace(false);
+        }
         // One lock and one wake per affected feed, preserving commit order.
         updates.sort_by_key(|event| event.0);
         let mut iter = updates.into_iter().peekable();
@@ -350,7 +426,7 @@ impl Hub {
                 let key = format!("pilot/{p}");
                 log.version += 1;
                 let frame = delta("org", log.version, &key, &packet[1..]);
-                log.append(key, packet[1..].into(), frame);
+                log.append(key, Bytes::from(packet).slice(1..), frame, false);
             }
             drop(log);
             feed.changed.send_replace(false);
@@ -361,7 +437,8 @@ pub(super) fn router(app: App, hub: Arc<Hub>) -> Router {
     Router::new().route(
         "/ws",
         get(move |ws: WebSocketUpgrade| async move {
-            ws.max_message_size(65536)
+            ws.read_buffer_size(8192)
+                .max_message_size(65536)
                 .on_upgrade(move |socket| async move {
                     if let Err(err) = session(socket, app, hub).await {
                         eprintln!("fleet: {err:#}");
@@ -390,16 +467,16 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
     };
     let Some(index) = account else {
         socket
-            .send(Message::Binary(wire::encode(
-                &json!({"error":"unauthorized"}),
-            )))
+            .send(Message::Binary(
+                wire::encode(&json!({"error":"unauthorized"})).into(),
+            ))
             .await?;
         return Ok(());
     };
     #[cfg(feature = "fleet-bench")]
     if index == 100 {
         socket
-            .send(Message::Binary(wire::encode(&json!({}))))
+            .send(Message::Binary(wire::encode(&json!({})).into()))
             .await?;
         while let Some(Ok(Message::Binary(bytes))) = socket.recv().await {
             let mut m: Value = wire::decode(&bytes)?;
@@ -425,26 +502,45 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
         if let Some(asset) = app.access(|s| Ok(s.chart(key)))? {
             socket.send(Message::Binary(asset)).await?;
         } else if shared {
-            socket.send(Message::Binary(vec![CHART_CURRENT])).await?;
+            socket
+                .send(Message::Binary(vec![CHART_CURRENT].into()))
+                .await?;
         }
     }
     let org = &hub.orgs[index];
     let mut public_rx = hub.public.changed.subscribe();
     let mut org_rx = org.changed.subscribe();
-    let mut public_pos = serde_json::from_value(hello["public"].clone())?;
-    let mut org_pos = serde_json::from_value(hello["org"].clone())?;
+    let mut public_pos: Option<usize> = serde_json::from_value(hello["public"].clone())?;
+    let mut org_pos: Option<usize> = serde_json::from_value(hello["org"].clone())?;
     if hello["generation"].as_str() != Some(&hub.generation) {
         public_pos = None;
         org_pos = None;
     }
     let batch_books = std::env::var_os("AGENTIC_BATCH_BOOKS").is_some();
-    hub.public.sync(&mut socket, &mut public_pos, true).await?;
-    org.sync(&mut socket, &mut org_pos, true).await?;
+    // Replay always starts independently. A snapshot also resets the basis.
+    let relative = hello["relative_v1"] == true && !shared;
+    let mut public_base = if relative {
+        public_pos.unwrap_or(0)
+    } else {
+        usize::MAX
+    };
+    let mut org_base = if relative {
+        org_pos.unwrap_or(0)
+    } else {
+        usize::MAX
+    };
+    hub.public
+        .sync(&mut socket, &mut public_pos, true, &mut public_base)
+        .await?;
+    org.sync(&mut socket, &mut org_pos, true, &mut org_base)
+        .await?;
     let mut ready = json!({"ready":true,"orgId":index,"generation":hub.generation});
     if shared {
         ready["bridge_v1"] = app.access(|s| Ok(Value::from(s.chart_version())))?;
     }
-    socket.send(Message::Binary(wire::encode(&ready))).await?;
+    socket
+        .send(Message::Binary(wire::encode(&ready).into()))
+        .await?;
     #[derive(Deserialize)]
     #[serde(untagged, deny_unknown_fields)]
     enum Request {
@@ -460,23 +556,23 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
                 if batch_books && market {
                     flush = Some(tokio::time::Instant::now() + Duration::from_millis(25));
                 } else {
-                    hub.public.sync(&mut socket,&mut public_pos,false).await?;
+                    hub.public.sync(&mut socket,&mut public_pos,false,&mut public_base).await?;
                 }
             }
             _=async { tokio::time::sleep_until(flush.unwrap()).await }, if flush.is_some() => {
                 flush = None;
                 public_rx.borrow_and_update();
-                hub.public.sync(&mut socket,&mut public_pos,false).await?;
+                hub.public.sync(&mut socket,&mut public_pos,false,&mut public_base).await?;
             }
-            _=org_rx.changed()=>org.sync(&mut socket,&mut org_pos,false).await?,
+            _=org_rx.changed()=>org.sync(&mut socket,&mut org_pos,false,&mut org_base).await?,
             message=socket.recv()=>{
                 let Some(Ok(Message::Binary(bytes)))=message else {return Ok(())};
-                if shared && bytes == [REFRESH] {
+                if shared && bytes.as_ref() == [REFRESH] {
                     // A late local subscriber needs a new baseline. Leave the
                     // live cursors untouched so current observers miss nothing.
-                    socket.send(Message::Binary(vec![REFRESH])).await?;
-                    hub.public.sync(&mut socket, &mut None, true).await?;
-                    org.sync(&mut socket, &mut None, true).await?;
+                    socket.send(Message::Binary(vec![REFRESH].into())).await?;
+                    hub.public.sync(&mut socket, &mut None, true, &mut public_base).await?;
+                    org.sync(&mut socket, &mut None, true, &mut org_base).await?;
                     continue;
                 }
                 let reply=match serde_json::from_value::<Request>(wire::decode(&bytes)?){
@@ -497,7 +593,7 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
                 if shared {
                     packet.insert(0, REPLY);
                 }
-                socket.send(Message::Binary(packet)).await?;
+                socket.send(Message::Binary(packet.into())).await?;
             }
         }
     }
@@ -507,6 +603,42 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
 mod snapshot_tests {
     use super::*;
     #[test]
+    fn relative_delivery_requires_a_basis_on_this_connection() {
+        for (public, key, tag) in [(true, "industry/7", 10), (false, "intel/7", 11)] {
+            let mut log = Log::default();
+            let feed = if public { "public" } else { "org" };
+            let mut previous = Vec::new();
+            let window = if public { 1024 } else { 256 };
+            for version in [1, window + 1, 2 * window + 2] {
+                log.version = version;
+                let value = body(&json!({"at":version,"rows":(0..200).collect::<Vec<_>>()}));
+                let frame = delta(feed, version, key, &value);
+                log.append(key.into(), value, frame.clone(), public);
+                let entry = log.history.back().unwrap();
+                assert_eq!(entry.select(usize::MAX), entry.full);
+                if version == window + 1 {
+                    assert_eq!(entry.select(1), entry.full);
+                    let block = entry.select(0);
+                    assert_eq!(block[0], tag);
+                    let end = block.len() - 1 - usize::from(public);
+                    assert_eq!(block[end], 1);
+                    assert_eq!(
+                        lz4_flex::block::decompress_size_prepended_with_dict(
+                            &block[1..end],
+                            &previous
+                        )
+                        .unwrap(),
+                        frame
+                    );
+                } else {
+                    assert!(entry.relative.is_none());
+                }
+                previous = frame;
+            }
+        }
+    }
+
+    #[test]
     fn snapshots_are_shared_only_until_the_next_public_commit() {
         let f = Feed::new("public", 16);
         let publish = |n: u64| f.publish(std::iter::once(("station".into(), json!(n))));
@@ -515,13 +647,13 @@ mod snapshot_tests {
             let mut log = f.log.lock().unwrap();
             assert!(log.public_snapshot.is_none());
             let a = log.snapshot("public");
-            assert!(Arc::ptr_eq(&a, &log.snapshot("public")));
+            assert!(a.as_ptr() == log.snapshot("public").as_ptr());
             a
         };
         publish(1);
         let next = f.log.lock().unwrap().snapshot("public");
-        assert!(!Arc::ptr_eq(&old, &next));
-        let read = |frame: &Frame| {
+        assert!(old.as_ptr() != next.as_ptr());
+        let read = |frame: &Bytes| {
             wire::decode(frame).unwrap()["snapshot"]["station"]
                 .as_u64()
                 .unwrap()
@@ -558,7 +690,7 @@ mod snapshot_tests {
                         }
                         let frame = log.snapshot("public");
                         retained = frame.len();
-                        black_box(frame.to_vec());
+                        black_box(frame.clone());
                     }
                 }
                 println!(

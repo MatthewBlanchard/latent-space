@@ -62,6 +62,17 @@ for (const [k, v] of Object.entries(worst)) {
   assert.equal(v.count, end.counters[k]);
   v.perSecond = +(v.count / end.elapsed).toFixed(2);
 }
+// Include verification traffic between waves and after the final wave.
+// Older reports have aggregate counters only.
+let outboundByType;
+if (end.tail) {
+  outboundByType = {};
+  for (const part of [...lines.flatMap(w => [w.between, w.traffic]), end.tail]) {
+    for (const [key, n] of Object.entries(part.bytes))
+      outboundByType[key] = (outboundByType[key] ?? 0) + n;
+  }
+  assert.equal(Object.values(outboundByType).reduce((a,b) => a+b, 0), end.outbound);
+}
 const monthly = (bytes) => (bytes * (30 * 86400)) / end.elapsed;
 const durationMet = end.elapsed >= 86400 && start.pilots === 10000;
 const report = {
@@ -82,6 +93,7 @@ const report = {
   retainedPagesBytes: end.pages,
   inbound: end.inbound,
   outbound: end.outbound,
+  outboundByType,
   projection30Days: {
     // Payload only. Include measured network overhead and backups separately.
     payloadGB: +(monthly(end.outbound) / 1e9).toFixed(2),

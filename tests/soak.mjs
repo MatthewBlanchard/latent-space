@@ -7,6 +7,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fleet } from "../examples/fleet.mjs";
 import { server, sample } from "./world.mjs";
 import { routes, prepare, verify } from "./soak-plans.mjs";
+import { bandwidth } from "./bandwidth.mjs";
+const meter = bandwidth();
+let accounted = 0;
 
 const pilots = Number(process.argv[2] ?? 500),
   orgs = pilots / 100;
@@ -74,9 +77,11 @@ function connect(url, i) {
       return socket;
     },
     onWire(data) {
+      meter.packet(data);
       outbound += data.byteLength;
     },
     onFrame(frame) {
+      meter.frame(frame);
       // Report callback failures through the wave so finally can stop its server.
       try {
         observe(i, frame);
@@ -160,6 +165,7 @@ async function runWave(wave) {
   });
   const before = measure(),
     receipt = [];
+  const between = meter.take(before.outbound - accounted);
   let lower = -Infinity,
     upper = Infinity;
   const sent = clients.map(async (c, org) => {
@@ -203,6 +209,8 @@ async function runWave(wave) {
   }
   const end = measure(),
     wall = end.t - before.t;
+  const traffic = meter.take(end.outbound - before.outbound);
+  accounted = end.outbound;
   assert.ok(lower <= upper + 1 / rate);
   assert.equal(w.pending, 0);
   assert.equal(w.admitted, pilots);
@@ -234,6 +242,8 @@ async function runWave(wave) {
       size: end.size,
       inbound: end.inbound - before.inbound,
       outbound: end.outbound - before.outbound,
+      traffic,
+      between,
       backlog,
       receiptMs: percentiles(receipt),
       clockUncertaintyMs: upper - lower + 1 / rate,
@@ -264,6 +274,7 @@ try {
       reserve,
       hours,
       syncBytes: start.outbound,
+      traffic: meter.take(start.outbound),
       initialBytes: start.size,
       roles: plans.reduce((counts, { role }) => {
         counts[role] = (counts[role] ?? 0) + 1;
@@ -271,12 +282,14 @@ try {
       }, {}),
     }),
   );
+  accounted = start.outbound;
   let wave = 0;
   do {
     assert.ok(wave < reserve, "opening reserve exhausted");
     await runWave(++wave);
   } while (hours ? clock() / 1000 - start.t < hours * 3600 : wave < waves);
   const end = measure();
+  const tail = meter.take(end.outbound - accounted);
   await close();
   host = server(path, env);
   await open();
@@ -303,6 +316,7 @@ try {
   console.log(
     JSON.stringify({
       verifiedAfterRestart: true,
+      tail,
       history,
       pages,
       counters,

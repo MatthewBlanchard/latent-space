@@ -499,6 +499,147 @@ The same release fleet test as above still performs 10,000 undocks, 20,000 fligh
 
 Against the prior burst the server used 0.15 more CPU seconds, 5.3 MiB more peak RSS and 12.1 MB more database plus WAL growth. Each action's material maps now include the kit item. Sales also persist a fill and the changed manager state for replay. The SDK receives only changed station fields after startup. The benchmark measures synthetic price delivery latency and admission. It does not measure sustained cross-station hauling, network framing, client CPU or production completion fanout. Run `node tests/market.mjs` after a debug build to exercise real kit trading and restart recovery. Use `cargo run --locked --example maintenance` for the supply and hauling comparison.
 
+### Shared-world navigation workers
+
+The normal server groups consecutive independent navigation orders at the same exact deadline. It keeps the global deadline index, single world clock, pilot IDs, Org inventories and one SQLite writer. A worker borrows the due pilots' queues and reads the galaxy. No worker owns a database or advances its own clock. This lets one busy system use several cores and lets a fleet spread across systems share one connection.
+
+The server looks for at least 32 pilot deadlines at the same time before preparing a group. It stops at the transaction limit, the next timestamp, a target lock or the first action outside Undock, Fly and Dock. It sorts the work by system, then uses up to four threads for groups of 192 or more. Small groups run inline. Queue ordinals, per-pilot events and new deadlines are assigned in the original order. Jumps, combat, extraction, facilities and transfers still resolve on the writer. No time dilation or simulated time is added.
+
+One event prefix and one observation per system and survey visibility are encoded per group. Each pilot has a separate private projection. A 16-slot transaction cache uses system ID to select a candidate and full pilot record equality to reuse JSON. Admission also checks the queue head and length before sharing a private view. Slots expire at commit. An Org receives all its sensor frames in order with one wake per group. Every notification follows a successful FULL WAL commit. Tests compare private frames, sensors, replay bytes and reopened state after an injected write failure and a retry.
+
+#### Isolated replay
+
+Use a fresh process for each Linux run. Zero selects the original ordered action path with the same writer and record cache. One runs the grouped path inline. Two and four cap the thread pool in benchmark builds.
+
+```sh
+for n in 0 1 2 4; do
+  AGENTIC_BENCH_WORKERS=$n cargo test --release --locked --lib --features fleet-bench durable_navigation -- --ignored --nocapture
+done
+```
+
+The fixture assigns each of 100 Orgs 100 pilots split across eight systems. Each pilot undocks, flies to the fuel depot, returns to port and docks. The timer covers the 40,000 completions including persistence. It excludes admission, simulated waits and verification. There are zero sockets, subscribers and network bytes. Process CPU uses 100 ticks per second on this host. For comparison the test hashes the 50,000 durable events and reopened state. The five runs per configuration rotate execution order. All 20 digests matched. Values are medians.
+
+| Workers | Wall ms | CPU s | Peak MiB | Written B | Growth B | Undock and Dock each/s | Fly/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordered | 388.82 | 0.28 | 24.97 | 87,961,600 | 29,952,104 | 25719 | 51438 |
+| 1 | 343.63 | 0.25 | 25.44 | 87,928,832 | 29,952,104 | 29101 | 58203 |
+| 2 | 354.46 | 0.27 | 25.73 | 87,928,832 | 29,952,104 | 28212 | 56423 |
+| 4 | 322.37 | 0.26 | 25.85 | 88,076,288 | 29,952,104 | 31020 | 62041 |
+
+Grouping alone reduced median time by 11.6%. Four workers saved another 6.2% over grouping inline, or 17.1% overall. Two workers took longer than one in these samples. Individual runs overlapped. Keep the small-group inline path and cap the pool at the lesser of four and available CPU parallelism. The thread pool starts on demand, and pool creation failure falls back to the inline path.
+
+#### Live SDK comparison
+
+Build both revisions with `cargo build --locked --release --features fleet-bench`. Use the same JS driver with `AGENTIC_BIN` pointing to each release executable. Main is `fd1e5fb`. The comparison uses one Linux host and filesystem, the same catalog and inputs, 10,000 pilots, 100 Orgs, 100 WebSockets and 100 subscribed SDK clients. Pacing spreads submissions over one second. Network counts cover gameplay payloads after sync. Growth includes the allocated database and WAL. Timing from scheduled completion to SDK receipt includes clock uncertainty, the server wake interval, persistence and delivery.
+
+```sh
+node tests/mixed.mjs 10000 --transit
+SPREAD_MS=1000 node tests/mixed.mjs 10000 --transit
+node tests/mixed.mjs 10000
+SPREAD_MS=1000 node tests/mixed.mjs 10000
+```
+
+The transit workload runs the same four orders as isolated replay. Each Org observes all eight systems. The tables give medians of three runs per setting, reversing the build order on the middle pass. Each activity cell gives completions per second followed by p95 and p99 upper bounds in milliseconds.
+
+| Run | Wall s | CPU s | Peak MiB | Written B | Growth B | In B | Out B | Admission p50 / p95 / p99 / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Main burst | 4.71 | 1.09 | 98.07 | 84,168,704 | 35,677,848 | 560,106 | 16,909,451 | 54.06 / 68.73 / 69.52 / 69.86 |
+| Workers burst | 4.71 | 0.69 | 102.12 | 84,111,360 | 35,574,872 | 560,106 | 11,198,327 | 44.62 / 59.12 / 60.67 / 61.04 |
+| Main paced | 5.52 | 3.4 | 123.03 | 115,970,048 | 39,793,536 | 560,106 | 38,115,790 | 7.05 / 12.99 / 14.21 / 15.08 |
+| Workers paced | 5.52 | 1.75 | 127.19 | 116,301,824 | 39,810,232 | 560,106 | 24,451,693 | 6.59 / 8.85 / 10.53 / 12.81 |
+
+| Activity | Main burst | Workers burst | Main paced | Workers paced |
+| --- | ---: | ---: | ---: | ---: |
+| Undock | 2123.51 / 167.74 / 168.91 | 2123.79 / 149.43 / 150.85 | 1811.93 / 86.61 / 106.01 | 1810.85 / 75.6 / 89.12 |
+| Fly | 4247.03 / 246.14 / 260.06 | 4247.59 / 210.36 / 216.83 | 3623.86 / 105.93 / 137.62 | 3621.7 / 72.2 / 89.54 |
+| Dock | 2123.51 / 141.98 / 152.01 | 2123.79 / 127.63 / 150.59 | 1811.93 / 96.06 / 112.91 | 1810.85 / 74.64 / 102.24 |
+
+All twelve transit runs drained their queues. Median server CPU fell 37% for bursts and 49% for paced departures. Payload sent fell 34% and 36% respectively. Fewer socket wakes allow more updates per frame. Peak RSS rose about 4 MiB in both cases. Travel time is set by the game clock, so elapsed time barely changed. These comparisons combine grouping, the worker pool, cache reuse and sensor delivery changes. The isolated test above separates the incremental effect of dispatching work to other cores.
+
+The mixed workload includes industry, trade, extraction and combat. Each configuration is a single sample. The same activity columns apply.
+
+| Run | Wall s | CPU s | Peak MiB | Written B | Growth B | In B | Out B | Admission p50 / p95 / p99 / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Main burst | 32.4 | 1.81 | 75.87 | 179,798,016 | 57,042,280 | 953,006 | 16,777,616 | 100 / 121.3 / 122.92 / 123.16 |
+| Workers burst | 32.36 | 1.56 | 80.48 | 179,134,464 | 56,609,656 | 953,006 | 16,464,269 | 33.11 / 50.77 / 52.49 / 52.85 |
+| Main paced | 33.32 | 5.03 | 86.93 | 274,341,888 | 59,323,192 | 953,006 | 21,594,220 | 7.86 / 31.64 / 43.07 / 44.57 |
+| Workers paced | 33.29 | 4.7 | 86.7 | 261,206,016 | 61,384,656 | 953,006 | 20,690,470 | 8.23 / 35.03 / 39.49 / 51.81 |
+
+| Activity | Main burst | Workers burst | Main paced | Workers paced |
+| --- | ---: | ---: | ---: | ---: |
+| Unload | 30.86 / 102.96 / 115.36 | 30.9 / 69.31 / 72.72 | 30.02 / 54.84 / 72.47 | 30.04 / 61 / 75.2 |
+| Limit | 61.73 / 78.03 / 103.92 | 61.8 / 94.11 / 97.47 | 60.03 / 77.01 / 113.22 | 60.08 / 68.04 / 88.61 |
+| Undock | 274.69 / 94.76 / 95.66 | 275 / 79.23 / 81.76 | 267.13 / 60.27 / 64.28 | 267.34 / 63.02 / 70.59 |
+| Dock | 274.69 / 32.24 / 60.04 | 275 / 54.66 / 55.93 | 267.13 / 53.22 / 78.47 | 267.34 / 73.62 / 96.73 |
+| Build | 30.86 / 51.28 / 69.71 | 30.9 / 77.17 / 83.6 | 30.02 / 81.97 / 113.85 | 30.04 / 69.98 / 104.01 |
+| Fly | 490.74 / 122.21 / 123.51 | 491.29 / 103.09 / 106.97 | 477.24 / 60.65 / 67.98 | 477.61 / 78.26 / 117.33 |
+| Target | 3.09 / 50.3 / 52.32 | 3.09 / 50.64 / 51.01 | 3 / 51.27 / 69.3 | 3 / 53.06 / 61.01 |
+| weapon | 3.09 / 50.3 / 52.33 | 3.09 / 50.65 / 51.02 | 3 / 51.31 / 69.3 | 3 / 53.08 / 61.02 |
+| Salvage | 3.09 / 56.56 / 57.93 | 3.09 / 17.54 / 18.06 | 3 / 54.47 / 68.29 | 3 / 53.78 / 66.48 |
+| WaitForIndustry | 30.86 / 57.94 / 66.33 | 30.9 / 36.38 / 59.58 | 30.02 / 52.24 / 67.53 | 30.04 / 53.1 / 61.62 |
+| Load | 30.86 / 66.03 / 81.77 | 30.9 / 60.67 / 72.92 | 30.02 / 46.85 / 66.08 | 30.04 / 48.99 / 56.7 |
+| Gather | 487.65 / 54.1 / 57.89 | 488.2 / 68.04 / 70.03 | 474.24 / 53.56 / 66.46 | 474.61 / 57.42 / 66.39 |
+| Deposit | 243.82 / 30.62 / 32.47 | 244.1 / 56.81 / 59.54 | 237.12 / 49.84 / 67.12 | 237.31 / 62.93 / 96.19 |
+
+All four mixed runs drained 63,700 results and left zero queue batches per run. Burst admission exceeded the 50 ms p95 goal on both workloads. The worker path reduced the mixed burst's server CPU from 1.81 to 1.56 seconds. With pacing, CPU fell from 5.03 to 4.70 seconds while admission p95 increased from 31.64 to 35.03 ms. Individual activities varied. For example, mixed burst Gather p95 rose from 54 to 68 ms and Build rose from 51 to 77 ms. Paced flight p95 also rose from 61 to 78 ms, despite falling in the dedicated transit runs. Gather and Build still execute in order. A single pair of samples cannot separate the effect of scheduling from variation in commit timing and the 50 ms wake cadence. The delivery figures start at the due timestamp. They cannot independently establish post-commit latency or action-start latency.
+
+A restart during settlement replayed all 500 submissions and drained 3,185 results. Twelve accelerated 500-pilot waves reopened with all 6,000 receipts and the 100,000-event retention limit reached. These local samples leave allocation counts, memory-copy costs, sustained 24-hour throughput, TLS overhead and monthly VPS storage and transfer costs unverified.
+
+### Shared-field mining results
+
+A mining completion changes the remaining stock seen by the next pilot. The writer still allocates ore in deadline and queue order. For consecutive starter-system extractions at one timestamp, it keeps the public observation and replaces each changed quantity before encoding the next event. A surveyed Org gets its own view. The cache also reuses the previous encoded pilot state only when a different pilot has an identical full record (including Org), pending count and queue head. Each action has its own receipt. A different deadline, a gap in event cursors or a new transaction ends reuse. Regional discoveries, skills and reserves continue through the original path.
+
+The first trial reserved stock in order, then handed the awards to workers to finish cargo changes and encode results. On this workload the handoff added CPU cost. The server keeps mining on the writer and avoids re-encoding. Navigation retains its worker pool.
+
+```sh
+for n in 0 4; do
+  AGENTIC_BENCH_WORKERS=$n cargo test --release --locked --lib --features fleet-bench durable_mining -- --ignored --nocapture
+done
+```
+
+Each fresh process starts 10,000 pilots from 100 Orgs on the same field with 100,000 ore. The timed interval covers 20,000 extraction cycles and FULL WAL commits. Admission, simulated waits and verification are excluded. There are zero connections, subscribers or network bytes. Zero selects the ordered reference. In the discarded trial, one runs staged awards inline and four enables worker dispatch. In the final comparison, four selects the normal server configuration, which uses the cache for mining. Each trial rotated execution order. Medians use a 100 Hz CPU clock. Every sample produced the same digest of all 30,000 events and reopened state.
+
+| Trial | Setting | Runs | Wall ms | CPU s | Peak MiB | Written B | Growth B | Gather/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Staging experiment | 0 | 6 | 185.9 | 0.14 | 20.59 | 32,391,168 | 11,553,376 | 107583 |
+| Staging experiment | 1 | 6 | 173.49 | 0.12 | 21.04 | 32,407,552 | 11,553,376 | 115280 |
+| Staging experiment | 4 | 6 | 180.93 | 0.15 | 21.49 | 32,382,976 | 11,553,376 | 110540 |
+| Final | 0 | 8 | 196.02 | 0.14 | 20.56 | 32,169,984 | 11,553,376 | 102028 |
+| Final | 4 | 8 | 156.29 | 0.1 | 20.54 | 32,178,176 | 11,553,376 | 127966 |
+
+In the final comparison, caching cut median elapsed time by 20% and CPU by about 29%. The server still writes the complete intermediate view to every durable event. Database growth was identical and the difference in block writes was below 0.1%. The CPU samples have 10 ms resolution. Compare settings within each trial because the two trials ran at different times. The staging experiment is recorded here for context. The command above exercises the retained implementation.
+
+For the live comparison, run the mixed fleet commands above with `AGENTIC_BIN` pointing to release builds of `243abef` and this change. Both use the same worker pool for navigation. The 10,000 pilots, 100 subscribed connections, seed, durability and filesystem match. The 24-hour run of the earlier build remained active on this machine. Each measurement is one sample. The activity table gives completions per second and scheduled-to-SDK upper bounds in milliseconds at p95 and p99.
+
+| Run | Wall s | CPU s | Peak MiB | Written B | Growth B | In B | Out B | Admission p50 / p95 / p99 / max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prior burst | 32.46 | 1.76 | 79.87 | 177,471,488 | 56,920,592 | 953,006 | 16,544,305 | 46.42 / 75.69 / 77.2 / 77.85 |
+| Cached burst | 32.38 | 1.67 | 86.56 | 178,991,104 | 56,481,072 | 953,006 | 16,530,453 | 41.62 / 59.02 / 60.19 / 61.86 |
+| Prior paced | 33.28 | 4.12 | 85.92 | 257,105,920 | 61,101,144 | 953,006 | 20,702,809 | 7.01 / 24.86 / 39.35 / 39.43 |
+| Cached paced | 33.27 | 4.17 | 86.38 | 262,668,288 | 61,347,624 | 953,006 | 20,181,813 | 9.86 / 37.11 / 46.88 / 47.7 |
+
+| Activity | Prior burst | Cached burst | Prior paced | Cached paced |
+| --- | ---: | ---: | ---: | ---: |
+| Unload | 30.81 / 97.46 / 106.51 | 30.88 / 140.83 / 143.2 | 30.05 / 53.09 / 72.49 | 30.06 / 58.88 / 78.46 |
+| Limit | 61.61 / 177.98 / 191.02 | 61.76 / 142.45 / 165.44 | 60.1 / 66.91 / 75.59 | 60.11 / 61.92 / 76.62 |
+| Undock | 274.18 / 140.83 / 141.47 | 274.84 / 117.31 / 118.08 | 267.46 / 60.52 / 67.34 | 267.51 / 57.97 / 65.33 |
+| Dock | 274.18 / 121.45 / 122.31 | 274.84 / 56.6 / 62.06 | 267.46 / 56.31 / 66.17 | 267.51 / 54.14 / 61.61 |
+| Build | 30.81 / 126.63 / 130.36 | 30.88 / 115.53 / 126.23 | 30.05 / 65.7 / 86.82 | 30.06 / 63.3 / 72.08 |
+| Fly | 489.82 / 113.9 / 115.41 | 491 / 280.75 / 290.97 | 477.82 / 59.82 / 67.18 | 477.91 / 60.39 / 68.75 |
+| Target | 3.08 / 47.59 / 47.96 | 3.09 / 55.49 / 56.87 | 3.01 / 52.06 / 58.81 | 3.01 / 55.69 / 64.12 |
+| weapon | 3.08 / 47.59 / 47.96 | 3.09 / 55.49 / 56.88 | 3.01 / 52.06 / 58.83 | 3.01 / 55.74 / 64.12 |
+| Salvage | 3.08 / 50.44 / 51.62 | 3.09 / 37.98 / 39.8 | 3.01 / 56.18 / 64.86 | 3.01 / 54.58 / 77.18 |
+| WaitForIndustry | 30.81 / 92.09 / 111.72 | 30.88 / 88.01 / 110.13 | 30.05 / 52.84 / 66.82 | 30.06 / 51.5 / 60.08 |
+| Load | 30.81 / 60.47 / 66.21 | 30.88 / 72.16 / 76.57 | 30.05 / 51.03 / 68.08 | 30.06 / 50.33 / 66.3 |
+| Gather | 486.74 / 176.92 / 181.74 | 487.92 / 85.73 / 86.9 | 474.82 / 65.94 / 75.65 | 474.9 / 65.27 / 71.91 |
+| Deposit | 243.37 / 131.38 / 133.21 | 243.96 / 64.88 / 66.26 | 237.41 / 51.66 / 63.34 | 237.45 / 50.19 / 58.27 |
+
+All four runs drained 63,700 results each. The burst sample improved Gather p95 but Fly p95 rose from 114 to 281 ms despite similar clock uncertainty (7.5 and 7.7 ms). Paced Fly and Gather p95 stayed within 1 ms of the previous build. Paced CPU increased by 0.05 seconds, and paced admission rose from 25 to 37 ms. Both paced samples passed the 50 ms admission goal. Both burst samples missed it.
+
+Reversing the burst order gave Fly p95 of 172 ms on the prior build and 101 ms with caching. Gather p95 was 92 and 86 ms, server CPU 1.68 and 1.49 seconds and admission p95 55 and 63 ms respectively. Both repeats completed all 63,700 results with zero backlog. The flight regression did not recur. The two pairs show substantial variability under concurrent load and do not establish a general latency improvement.
+
+The focused rollback test puts 400 pilots in reverse queue order against 997 ore, injects a failure when material rows are written, and verifies the same pilot gets the final two units after retry. Histories, private projections, survey visibility and reopened state match the ordered reference. A separate regional test verifies skill and reserve changes. These samples do not measure allocations or copying directly and cannot establish VPS costs or day-long capacity for the new build.
+
 ### Per-system action queues
 
 This experiment leaves the server unchanged. Run on Linux from the project root.
@@ -1258,3 +1399,98 @@ Medians of three paired Linux release runs on the same filesystem with one Org a
 | Paced p50 / p95 / p99 | 6.69 / 41.85 / 42.58 | 1.33 / 2.49 / 3.60 |
 
 The shared link handles the burst in order, reducing opportunities for the server to group simultaneous admissions in one durable transaction. Burst latency and database writes increased. Disabling TCP buffering for local WebSocket traffic removed frequent delays around 40 ms in the paced case. The burst sample has only eight requests. This test excludes rendering, SDK process CPU, local WebSocket payloads, per-allocation counts, remote latency, TLS and sustained VPS costs. It measures client fanout independently of the 10,000-pilot server workload.
+
+### Shared sensor readings and fleet timer grouping
+
+After a commit, movement and destruction invalidate the affected systems' contact lists. Mining and combat can refresh the reading while retaining the encoded contacts. A system tracks how many undocked pilots each Org has present. The last departure sends a lost-contact update. Each refresh encodes at most two observation bodies, one for Orgs that surveyed the system and one for the rest. Each Org keeps its own version and replay history. The SDK still receives complete readings and keeps its own last observation when out of range.
+
+Axum 0.8 accepts shared byte buffers for single-frame sends, including chart downloads, cached public snapshots and desktop relay traffic. Batching, compression, per-Org envelopes and socket I/O still move bytes. The initial 128 KiB read buffer raised RSS at login from 30.8 to 43.4 MiB across 100 clients. Starting with 8 KiB brought that to 30.2 MiB. The command limit remains 64 KiB.
+
+Run `cargo test --release --locked --features fleet-bench --lib --bin agentic-space fanout -- --ignored --nocapture`. In a local sample, 1,000 resource refreshes took 0.146, 2.531 and 5.587 ms with zero, one and 100 present Orgs respectively, each with 100 undocked pilots. The contact buffer retained 1,024 bytes per occupied test system and nothing when empty. The separate five-version public snapshot test at 100 recipients took 41.101 ms rebuilding and 0.399 ms sharing, with a 30,316-byte encoded frame. These measurements exclude sockets and SDK work.
+
+Build `6843c57` and the feature branch with `cargo build --release --locked --features fleet-bench --bin agentic-space`. Run `node tests/fleet.mjs` and `SPREAD_MS=1000 node tests/fleet.mjs` against each binary using `AGENTIC_BIN`. The seeded workload on one Linux host and filesystem used 10,000 active pilots, 100 subscribed Org connections and a separate control socket. Each run delivered 100,000 ore with zero pending actions and verified isolation, local reads, replay and fresh snapshots. Admission and synthetic price delivery show p95 / p99 in milliseconds. Payload counts bytes received after login. Writes are Linux process writes and growth includes the WAL.
+
+| Build and arrivals | Wall s | Server CPU s | Peak MiB | Written MB | Growth MB | Payload MB | Admission ms | Price ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Base burst | 32.454 | 1.09 | 65.0 | 107.46 | 46.52 | 5.16 | 41.86 / 44.19 | 3.02 / 4.37 |
+| Base paced | 33.258 | 4.42 | 89.5 | 171.98 | 46.73 | 18.56 | 8.27 / 9.94 | 3.64 / 5.79 |
+| 4 ms burst | 32.455 | 0.93 | 68.2 | 108.40 | 46.25 | 5.17 | 46.84 / 48.14 | 1.51 / 2.42 |
+| 4 ms paced | 33.262 | 2.57 | 89.6 | 172.82 | 46.92 | 18.08 | 8.22 / 17.80 | 2.28 / 4.77 |
+| 16 ms burst | 32.484 | 1.14 | 68.1 | 107.74 | 46.33 | 5.15 | 35.85 / 37.38 | 1.67 / 2.47 |
+| 16 ms paced | 33.248 | 3.75 | 86.0 | 161.45 | 47.89 | 15.66 | 8.98 / 9.36 | 4.24 / 8.50 |
+| 16 ms paced repeat | 33.255 | 3.72 | 86.8 | 161.06 | 48.02 | 15.95 | 8.50 / 9.09 | 3.64 / 5.69 |
+
+For shared worlds running at real speed the server rounds the next timer wake up to a 16 ms boundary. This adds at most 15 ms of intentional waiting. Commands can interrupt sleep and still settle due actions immediately. The scheduler retains each original simulation time, receipt and commit guarantee. Local and accelerated worlds keep their previous timing.
+
+Burst and paced runs completed about 308 and 301 trips per second respectively, each containing one undock, two flights, two gather cycles, one dock and one sale. This gives about 616 and 602 flights per second and the same rates for gathering. With the 16 ms window, burst CPU and peak memory rose slightly. Paced writes fell 6% and received payload fell 16% while database growth increased 2.5%. The 4 ms sample used less paced CPU but did little to reduce disk and network traffic. The 16 ms window prioritizes those costs while keeping command p95 below 50 ms in both tests.
+
+These are single samples with variable scheduling. Other builds or tests overlapped parts of the runs. A separate `node tests/mixed.mjs 500 --battle` check recorded 700 shots and 678 other results during combat, with zero backlog. The largest per-activity p99 upper bound from scheduled time to SDK delivery was 45.18 ms. This does not establish sustained capacity. Heap allocation counts, TLS and transport framing, remote latency, SDK processing cost and 24-hour VPS expenses remain unmeasured.
+
+### Comparing shared timer intervals
+
+On top of `f9b3f75`, build once with `cargo build --release --locked --features fleet-bench --bin agentic-space`. For each interval run the following with `ms` set to 16, 50 or 100. Only benchmark builds accept the override.
+
+```sh
+AGENTIC_BENCH_CADENCE_MS=$ms SPREAD_MS=1000 node tests/fleet.mjs
+AGENTIC_BENCH_CADENCE_MS=$ms SPREAD_MS=0 node tests/fleet.mjs
+AGENTIC_BENCH_CADENCE_MS=$ms node tests/mixed.mjs 500 --battle
+```
+
+The fleet runs used the same Linux host, filesystem and release binary. Each had 100 subscribed Orgs, 10,000 active pilots and a control connection. The first paced series ran in ascending interval order, followed by bursts in descending order. All delivered 100,000 ore with zero backlog and passed the privacy, replay and snapshot checks. Payload is received application data after login. Writes are process write bytes and growth includes the WAL. Admission measures command acknowledgment, which can interrupt timer sleep.
+
+| Interval and arrivals | Wall s | CPU s | Peak MiB | Written MB | Growth MB | Payload MB | Admission p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 16 ms paced | 33.256 | 2.17 | 84.5 | 158.67 | 48.25 | 14.89 | 7.47 / 8.82 |
+| 50 ms paced | 33.269 | 2.03 | 71.3 | 129.46 | 42.62 | 9.02 | 3.08 / 3.22 |
+| 100 ms paced | 33.322 | 1.62 | 68.5 | 124.37 | 43.45 | 7.57 | 7.99 / 8.60 |
+| 100 ms burst | 32.485 | 0.90 | 67.1 | 107.66 | 46.42 | 5.01 | 35.67 / 36.37 |
+| 50 ms burst | 32.532 | 1.20 | 67.5 | 107.43 | 46.10 | 5.13 | 44.86 / 45.76 |
+| 16 ms burst | 32.464 | 1.33 | 67.7 | 108.02 | 46.25 | 5.17 | 51.15 / 53.10 |
+| 50 ms paced repeat | 33.289 | 3.16 | 77.8 | 142.03 | 49.85 | 11.21 | 8.15 / 8.92 |
+| 16 ms paced repeat | 33.270 | 3.29 | 84.7 | 158.82 | 48.08 | 15.72 | 3.73 / 4.28 |
+
+At 50 ms, paced payload fell 29–39% and writes fell 11–18% relative to 16 ms. CPU varied substantially between runs and database growth moved in both directions. Burst traffic saw little change in writes or payload. The 16 ms burst missed the 50 ms admission target. These samples cannot establish a reliable difference in admission latency. Across intervals, paced runs averaged about 300 trips/s and bursts about 308 trips/s. Each trip includes one undock, one dock, one sale, two flights and two gather cycles.
+
+In separate 500-pilot mixed runs with five subscribers, the largest per-activity p99 upper bound from scheduled time to SDK delivery was 33.44 ms at 16 ms, 82.32 ms at 50 ms and 98.47 ms at 100 ms. Clock uncertainty was 4.2–5.3 ms. Each run had 700 shots, 100 losses, at least 668 civilian results during combat and zero backlog. These timings include processing and delivery. They do not isolate commit-to-subscriber latency.
+
+The real-time shared server now uses 50 ms. It captures most of the measured savings while limiting intentional waiting to 49 ms. At 100 ms the timer alone can consume 99 ms of the 100 ms action-start budget. Queued actions retain their original simulation deadlines. Local and accelerated worlds are unchanged. These short local runs exclude remote transport overhead, allocation counts and sustained VPS costs.
+
+### Fleet delivery bandwidth
+
+Run `WAVES=1 SPREAD_MS=1000 node tests/soak.mjs 10000` and repeat with `SPREAD_MS=0`. Set `AGENTIC_BIN` to each release binary built with `--features fleet-bench`. Parent c2f7862 and relative delivery used the same workstation, filesystem, plans, 100 Orgs, 100 subscribers and 10,000 pilots. Other tests and a long-running parent soak shared this host. Treat single-wave timing differences as noisy. All four runs completed identical action counts, drained the queue and verified 10,000 receipts after restart.
+
+| Run | Wall s | CPU s | Peak MiB | Process writes B | DB + WAL growth B | In B | Out B | Receipt p95 / p99 ms | Backlog |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Paced parent | 81.52 | 12.58 | 111.7 | 858775552 | 97180440 | 2413626 | 90631013 | 19.91 / 26.58 | 0 |
+| Paced relative | 81.51 | 9.86 | 118.4 | 867282944 | 96946440 | 2413626 | 30211954 | 19.27 / 25.48 | 0 |
+| Burst parent | 80.66 | 4.77 | 110.8 | 650903552 | 99090672 | 2413626 | 75690752 | 83.45 / 84.83 | 0 |
+| Burst relative | 80.64 | 5.19 | 115.9 | 652828672 | 99201768 | 2413626 | 27216023 | 81.51 / 82.92 | 0 |
+
+Each activity cell gives completions per second and the p95 and p99 upper bounds in milliseconds from due time to SDK delivery.
+
+| Activity | Paced parent | Paced relative | Burst parent | Burst relative |
+|---|---:|---:|---:|---:|
+| Limit | 49.07 / 58.27 / 77.41 | 49.07 / 57.31 / 70.86 | 49.59 / 86.22 / 100.25 | 49.61 / 501.37 / 531.98 |
+| Build | 49.07 / 60.15 / 78.31 | 49.07 / 59.82 / 78.44 | 49.59 / 79.01 / 93.39 | 49.61 / 311.85 / 337.28 |
+| Undock | 440.59 / 59.37 / 68.51 | 440.62 / 59.92 / 75.93 | 445.29 / 84.57 / 93.52 | 445.41 / 105.11 / 124.96 |
+| WaitForIndustry | 49.07 / 57.8 / 81.4 | 49.07 / 59.65 / 155.6 | 49.59 / 106.5 / 355.48 | 49.61 / 86.21 / 138.66 |
+| Fly | 661.4 / 65.21 / 89.78 | 661.44 / 71.18 / 169.78 | 668.45 / 135.42 / 143.73 | 668.63 / 131.81 / 255.03 |
+| Jump | 2.06 / 54.56 / 70.76 | 2.06 / 56.07 / 67.82 | 2.08 / 109.1 / 110.07 | 2.08 / 88.06 / 90.32 |
+| Gather | 437.5 / 64.53 / 75.71 | 437.53 / 57.97 / 71.07 | 442.16 / 113.33 / 116.94 | 442.28 / 306.23 / 332.91 |
+| Target | 1.03 / 48.05 / 79.8 | 1.03 / 50.7 / 70.18 | 1.04 / 42.22 / 45.78 | 1.04 / 57.64 / 58.44 |
+| weapon | 1.03 / 48.05 / 79.81 | 1.03 / 50.7 / 70.18 | 1.04 / 42.22 / 45.79 | 1.04 / 57.64 / 58.44 |
+| Dock | 440.59 / 69.57 / 88.32 | 440.62 / 54.03 / 65.88 | 445.29 / 145.83 / 193.72 | 445.41 / 184.37 / 189.44 |
+| Deposit | 218.75 / 70.8 / 95.42 | 218.76 / 53.37 / 61.53 | 221.08 / 370.83 / 378.37 | 221.14 / 150.61 / 153.7 |
+| RepairHull | 1.03 / 47.64 / 71.4 | 1.03 / 43.79 / 52.64 | 1.04 / 43 / 44.04 | 1.04 / 59.91 / 62 |
+| Refuel | 110.41 / 74.43 / 87.69 | 110.41 / 61.52 / 73.23 | 111.58 / 453.68 / 467.85 | 111.61 / 289.59 / 299.65 |
+
+Continuous repetition of the paced wave projects to 2.88 TB versus 0.96 TB of application payload per 30 days. This excludes initial sync, reconnects, WebSocket framing, TLS and network overhead. A month of actual egress, allocation counts, client memory and VPS costs remain unmeasured. The SDK bounds dictionary data to 10 MiB per socket. The server shares public dictionaries and retains compact alternatives alongside complete replay records. The desktop relay still uses independent blocks.
+
+For attribution, repeat with `WAVES=2 AGENTIC_BENCH_RATE=10 SPREAD_MS=1000`. Across both accelerated waves, public industry records fell from 114.28 MB to 21.08 MB and sensor-only traffic from 42.04 MB to 6.98 MB. Books used 15.14 MB and 15.20 MB respectively. Grouping varies with commit timing. The meter reconciles payload bytes with the socket total, counts plain batch framing separately and attributes indivisible compressed batches containing several record types to `mixed/org`. Decoded record counts are independent of compression. Accelerated runs exercise replay and attribution only.
+
+In reverse order, synchronized Gather delivery p95 was 319.65 ms with relative delivery and 117.49 ms on the parent. Admission p95 still missed 50 ms on both. These upper bounds include server dispatch and SDK processing. The short runs cannot isolate the cause of the latency variation.
+
+| Repeat | Wall s | CPU s | Peak MiB | Process writes B | DB + WAL growth B | In B | Out B | Receipt p95 / p99 ms | Backlog |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Burst relative | 80.68 | 4.80 | 120.4 | 658198528 | 98592344 | 2413626 | 27226065 | 110.93 / 111.91 | 0 |
+| Burst parent | 80.65 | 4.49 | 110.3 | 650805248 | 98806392 | 2413626 | 76257683 | 78.19 / 78.92 | 0 |

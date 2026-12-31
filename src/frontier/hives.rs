@@ -224,14 +224,14 @@ impl World {
         })
     }
 
-    pub(super) fn threats(&self, s: u32, org: usize, data: &mut Value) {
+    pub(super) fn threats(&self, s: u32, surveyed: bool, data: &mut Value) {
         let r = self.catalog.frontier.as_ref().unwrap();
         if s < r.core {
             return;
         }
         let g = self.galaxy().unwrap();
         if let Some(h) = g.hive(r, s)
-            && (h.kind != Aim::Bots || h.hp == 0 || h.mined >= 5 || self.surveyed(org, s))
+            && (h.kind != Aim::Bots || h.hp == 0 || h.mined >= 5 || surveyed)
         {
             data["hive"] = json!({"target":h.kind,"hp":h.hp,"phase":h.phase(),"mined":h.mined,"armedAt":h.armed_at,"arms":h.arms,"biomass":h.biomass,"route":h.route,"deadline":h.due,"seeder":if h.kind==Aim::Devourers {h.ship}else{0}});
         }

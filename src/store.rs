@@ -1,9 +1,18 @@
 //! Single writer. Readers only observe committed state through the server lock.
 use crate::wire;
 mod controls;
+mod extraction;
 mod schema;
+mod workers;
 pub use controls::{Change, Edit};
 pub const COMMIT_LIMIT: usize = 1024;
+
+// Small, transaction-local cache for fleets interleaving orders from several
+// systems. Collisions evict a candidate. Full record equality decides reuse.
+const RECORD_SLOTS: usize = 16;
+fn record_slot(pilot: &Pilot) -> usize {
+    pilot.record.system() as usize % RECORD_SLOTS
+}
 use crate::{Action, Pilot, World, catalog::Catalog};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -94,11 +103,12 @@ struct InventoryUpdate {
 }
 pub type CommittedResult = (usize, Vec<u8>, Option<(String, Value)>, usize);
 pub type ExchangeUpdate = (Option<usize>, String, Value, Option<Value>);
-type ExchangeListener = Box<dyn FnMut(Vec<ExchangeUpdate>) + Send>;
+pub type SensorUpdate = (usize, u32, axum::body::Bytes);
+type ExchangeListener = Box<dyn FnMut(Vec<ExchangeUpdate>, Vec<SensorUpdate>) + Send>;
 type Listener = Box<dyn FnMut(&mut Vec<CommittedResult>) + Send>;
 
 pub struct Store {
-    chart: std::sync::OnceLock<(String, Vec<u8>)>,
+    chart: std::sync::OnceLock<(String, axum::body::Bytes)>,
     sensors: crate::frontier::geography::Sensors,
     listener: Option<Listener>,
     exchange_listener: Option<ExchangeListener>,
@@ -266,14 +276,14 @@ impl Store {
         self.cursor
     }
     // The immutable asset is built once from the world's pinned rules.
-    pub fn chart(&self, known: &str) -> Option<Vec<u8>> {
+    pub fn chart(&self, known: &str) -> Option<axum::body::Bytes> {
         let (key, block) = self.encoded_chart();
         (known != key).then(|| block.clone())
     }
     pub fn chart_version(&self) -> &str {
         &self.encoded_chart().0
     }
-    fn encoded_chart(&self) -> &(String, Vec<u8>) {
+    fn encoded_chart(&self) -> &(String, axum::body::Bytes) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         self.chart.get_or_init(|| {
             let data = self.world.chart_data();
@@ -288,7 +298,7 @@ impl Store {
             wire::write(&mut bytes, &Value::from(key.as_str()));
             let mut packed = vec![4];
             packed.extend(lz4_flex::compress_prepend_size(&bytes));
-            (key, packed)
+            (key, packed.into())
         })
     }
     pub fn star(&self, id: u32) -> Value {
@@ -323,35 +333,37 @@ impl Store {
             .collect()
     }
     fn pilot_state(world: &World, id: usize) -> PilotView<'_> {
-        let pilot = &world.pilots[id];
+        Self::view(&world.pilots[id], &world.catalog, world.now)
+    }
+    fn view<'a>(pilot: &'a Pilot, catalog: &Catalog, now: u64) -> PilotView<'a> {
         PilotView {
             record: &pilot.record,
             pending: pilot.pending(),
             next_action: pilot.queue.front(),
             ore: pilot.ore(),
-            capacity: world.catalog.ships[&pilot.record.ship].cargo_volume.into(),
-            used_volume: pilot.volume(&world.catalog),
+            capacity: catalog.ships[&pilot.record.ship].cargo_volume.into(),
+            used_volume: pilot.volume(catalog),
             fuel_capacity: (pilot.record.fitting() == "tanker").then(|| {
                 pilot
                     .record
-                    .tank_capacity(&world.catalog.ships[&pilot.record.ship])
+                    .tank_capacity(&catalog.ships[&pilot.record.ship])
             }),
-            skill_status: pilot.record.skill_status(world.now),
+            skill_status: pilot.record.skill_status(now),
         }
     }
-    pub fn on_exchanges(&mut self, mut publish: impl FnMut(Vec<ExchangeUpdate>) + Send + 'static) {
+    pub fn on_exchanges(
+        &mut self,
+        mut publish: impl FnMut(Vec<ExchangeUpdate>, Vec<SensorUpdate>) + Send + 'static,
+    ) {
         if let Some(g) = self.world.galaxy() {
             let mut initial = crate::frontier::FeedChanges::default();
             initial.restore(g);
             let mut updates = initial.updates(&self.world);
             updates.extend(self.world.initial_updates());
-            self.sensors.refresh(
-                &self.world,
-                0..self.world.pilots.len(),
-                Default::default(),
-                &mut updates,
-            );
-            publish(updates);
+            let intel =
+                self.sensors
+                    .refresh(&self.world, 0..self.world.pilots.len(), Default::default());
+            publish(updates, intel);
         }
         self.exchange_listener = Some(Box::new(publish));
     }
@@ -487,13 +499,16 @@ impl Store {
     }
 
     pub fn advance(&mut self, now: u64) -> Result<()> {
+        self.advance_ordered(now, true)
+    }
+    fn advance_ordered(&mut self, now: u64, waves: bool) -> Result<()> {
         let streaming = self.listener.is_some();
         let mut committed = Vec::new();
         while self.due().is_some_and(|at| at <= now) {
             let mut station_dirty = false;
             let mut last_sale = None;
             let mut frontier_dirty = false;
-            let mut seen = std::collections::BTreeSet::new();
+            let mut moved = std::collections::BTreeSet::new();
             let mut changed_sites = std::collections::BTreeSet::new();
             let mut surveys = std::collections::BTreeSet::new();
             let mut factories = std::collections::BTreeSet::new();
@@ -506,7 +521,10 @@ impl Store {
                 let mut items = std::collections::BTreeSet::new();
                 let mut bins = std::collections::BTreeSet::new();
                 let mut insert = db.prepare_cached("INSERT INTO events VALUES(?,?)")?;
-                for _ in 0..512 {
+                let mut field = extraction::Cycle::default();
+                let mut remaining = 512;
+                while remaining > 0 {
+                    remaining -= 1;
                     // NPC completions, player jobs, then pilot actions at a shared deadline.
                     if let Some(at) = w.frontier_due()
                         && at <= now
@@ -572,6 +590,23 @@ impl Store {
                     if w.next_due_ms().is_none_or(|at| at > now) {
                         break;
                     }
+                    if waves && remaining + 1 >= workers::MIN_BATCH && workers::ready(w) {
+                        let batch = workers::run(w, remaining + 1, *cursor, streaming)?;
+                        remaining -= batch.len() - 1;
+                        for result in batch {
+                            *cursor += 1;
+                            pilots.insert(result.id);
+                            if feed_changes.is_some() && result.moved {
+                                moved.insert(result.id);
+                            }
+                            insert.execute(params![*cursor, result.event])?;
+                            if let Some(private) = result.private {
+                                committed.push((result.id, private, None, w.pilots[result.id].record.org));
+                            }
+                            w.schedule(result.id);
+                        }
+                        continue;
+                    }
                     let count = w.pilots.len();
                     let receipt = w.step().expect("due pilot");
                     pilots.insert(receipt.pilot);
@@ -582,6 +617,35 @@ impl Store {
                         _ => None,
                     });
                     let mut other = victim;
+                    if feed_changes.is_some() && receipt.outcome.is_ok() {
+                        use crate::frontier::Command;
+                        let id = receipt.pilot;
+                        let system = w.pilots[id].record.system();
+                        if receipt.motion || receipt.weapon.is_some() {
+                            // Only destruction removes a contact. The old system
+                            // is invalidated by the presence index on departure.
+                            if w.pilots[id].record.docked {
+                                moved.insert(id);
+                            } else {
+                                changed_sites.insert(system);
+                            }
+                            if let Some(target) = victim && w.pilots[target].record.docked {
+                                moved.insert(target);
+                            }
+                        } else if let Some(action) = &receipt.action {
+                            match action {
+                                Action::Dock | Action::Undock | Action::Fly(_) | Action::Swap(_) => { moved.insert(id); }
+                                Action::Frontier(cmd) => match **cmd {
+                                    Command::Jump(_) | Command::Traverse => { moved.insert(id); }
+                                    Command::Recruit(_) => { moved.insert(count); }
+                                    Command::Survey | Command::Salvage | Command::Maneuver(_) => { changed_sites.insert(system); }
+                                    _ => {}
+                                },
+                                Action::Gather | Action::GatherTarget(_) | Action::Cycle(_) | Action::Mine => { changed_sites.insert(system); }
+                                _ => {}
+                            }
+                        }
+                    }
                     if receipt.weapon.is_some() {
                         changed_frontier = receipt.outcome.is_ok();
                     } else if receipt.outcome.is_ok() && let Some(action) = &receipt.action {
@@ -673,7 +737,7 @@ impl Store {
                         }
                     }
                     frontier_dirty |= changed_frontier;
-                    let mut event = wire::Record::new();
+                    let mut event = wire::Record::with_capacity(1024);
                     event.typed("type", "result")?;
                     event.typed("cursor", cursor)?;
                     event.typed("delivered", &w.delivered())?;
@@ -681,11 +745,16 @@ impl Store {
                     event.typed("field_ore", &w.field["ore"])?;
                     event.typed("field", &w.field)?;
                     event.typed("depot", &w.depot)?;
+                    let gathering = waves && alerts.is_none() && state.record.system() == 0
+                        && matches!(receipt.action, Some(Action::Gather | Action::GatherTarget(_)));
+                    let reuse = gathering && field.begin(w, *cursor, receipt.pilot);
                     if let Some(sites)=alerts {
                         let mut obs=sites.clone();
                         if !state.record.docked {obs.insert(state.record.system());}
                         event.field("observations",&json!(obs.iter().map(|&s|w.observation(s,state.record.org)).collect::<Vec<_>>()));
                         changed_sites.extend(sites);
+                    } else if gathering && !state.record.docked && w.catalog.frontier.is_some() {
+                        field.observation(w, &receipt, &mut event);
                     } else if let Some(shot) = &receipt.weapon && state.record.docked {
                         event.field("observation", &w.observation(shot.system, state.record.org));
                     } else if !state.record.docked && w.catalog.frontier.is_some() {
@@ -701,14 +770,18 @@ impl Store {
                         }
                     }
                     // Only these fields can enter the private projection.
-                    let mut projection = streaming.then(wire::Record::new);
+                    let mut projection = streaming.then(|| wire::Record::with_capacity(640));
                     let mut shared = |name, bytes: &[u8]| {
                         if let Some(org) = &mut projection {
                             org.encoded(name, bytes);
                         }
                     };
                     shared("receipt", event.typed("receipt", &receipt)?);
-                    shared("state", event.typed("pilot_state", &state)?);
+                    if gathering {
+                        shared("state", field.state(reuse, &mut event, &state)?);
+                    } else {
+                        shared("state", event.typed("pilot_state", &state)?);
+                    }
                     if let Some(update) = &inventory {
                         let bytes = event.typed("inventory", update)?;
                         // Victim state belongs exclusively to the target feed.
@@ -734,16 +807,24 @@ impl Store {
                 let mut write = db.prepare_cached(schema::UPDATE_PILOT)?;
                 let mut prune =
                     db.prepare_cached("DELETE FROM queue_batches WHERE pilot=? AND end_pos<=?")?;
-                if feed_changes.is_some(){seen=pilots.clone();}
+                let mut records: [(Option<&crate::PilotRecord>, String); RECORD_SLOTS] = Default::default();
                 for id in pilots {
                     let p = &w.pilots[id];
-                    schema::write_pilot(&mut write, id, p)?;
+                    let (previous, data) = &mut records[record_slot(p)];
+                    if *previous != Some(&p.record) {
+                        *data = serde_json::to_string(&p.record)?;
+                        *previous = Some(&p.record);
+                    }
+                    schema::write_record(&mut write, id, p, data)?;
                     prune.execute(params![id as i64, i64::try_from(p.record.queue_cursor)?])?;
                 }
                 for key in bins {
                     schema::write_storage(db, &key, w.storage.get(&key))?;
                 }
                 if let Some(g) = w.industry.frontier.as_mut() && !g.dirty_containers.is_empty() {
+                    if feed_changes.is_some() {
+                        changed_sites.extend(g.dirty_containers.iter().map(|entry| entry.0));
+                    }
                     schema::checkpoint_containers(db, g)?;
                 }
                 if station_dirty || frontier_dirty {
@@ -760,8 +841,7 @@ impl Store {
             })?;
             if let (Some(feed), Some(publish)) = (feed_changes, &mut self.exchange_listener) {
                 let mut updates = feed.updates(&self.world);
-                self.sensors
-                    .refresh(&self.world, seen, changed_sites, &mut updates);
+                let intel = self.sensors.refresh(&self.world, moved, changed_sites);
                 for (org, s) in surveys {
                     updates.push((
                         Some(org),
@@ -778,7 +858,7 @@ impl Store {
                         None,
                     ));
                 }
-                publish(updates);
+                publish(updates, intel);
             }
             if station_dirty && let Some(publish) = &mut self.station_listener {
                 publish(self.world.stations());
@@ -838,10 +918,10 @@ impl Store {
                 event: db.prepare_cached("INSERT INTO events VALUES(?,?)")?,
                 receipt: db.prepare_cached("INSERT INTO receipts(pilot,request_id,plan_id,revision,first_id,cursor,at_ms) VALUES(?,?,?,?,?,?,?)")?,
             };
-            // Keep one prior encoding only for this transaction. submit changes
-            // just its target pilot, so a different preceding pilot is stable.
-            let mut previous: Option<usize> = None;
-            let mut data = String::new();
+            // Admission changes only the addressed pilot's queue. A cached
+            // pilot stays valid until another submission for that pilot, which
+            // always selects the same slot and explicitly bypasses reuse.
+            let mut records: [(Option<usize>, String, usize); RECORD_SLOTS] = Default::default();
             for b in batches {
                 let before = *cursor;
                 replies.push(Self::accept(&mut statements, w, cursor, now, b)?);
@@ -849,31 +929,33 @@ impl Store {
                     continue; // Retry or rejection. No new state to persist or publish.
                 }
                 let pilot = &w.pilots[b.pilot];
+                let (previous, data, packet_index) = &mut records[record_slot(pilot)];
                 let same = previous
                     .filter(|&id| id != b.pilot)
                     .map(|id| &w.pilots[id])
                     .filter(|prior| prior.record == pilot.record);
                 if same.is_none() {
-                    data = serde_json::to_string(&pilot.record)?;
+                    *data = serde_json::to_string(&pilot.record)?;
                 }
                 // Deadlines and tie-break ordinals are always pilot-specific.
-                schema::write_record(&mut statements.pilot, b.pilot, pilot, &data)?;
+                schema::write_record(&mut statements.pilot, b.pilot, pilot, data)?;
                 if streaming {
                     // The view also includes the queue head and pending count.
                     // Catalog and simulation time are fixed for the group.
                     let packet = if same.is_some_and(|p| {
                         p.pending() == pilot.pending() && p.queue.front() == pilot.queue.front()
                     }) {
-                        updates.last().expect("previous admission").1.clone()
+                        updates[*packet_index].1.clone()
                     } else {
                         let mut packet = wire::Record::new();
                         packet.typed("state", &Self::pilot_state(w, b.pilot))?;
                         packet.typed("at_ms", &now)?;
                         packet.finish()
                     };
+                    *packet_index = updates.len();
                     updates.push((b.pilot, packet, None, pilot.record.org));
                 }
-                previous = Some(b.pilot);
+                *previous = Some(b.pilot);
             }
             Ok(())
         })?;
@@ -1253,6 +1335,28 @@ mod tests {
             actions: TRIP.to_vec(),
         }
     }
+    #[test]
+    fn rounded_wakes_preserve_queued_trip_deadlines() -> Result<()> {
+        let run = |cadence: u64| -> Result<Vec<Value>> {
+            let mut store = Store::open(":memory:")?;
+            // Start off the timer boundary so each wake has time to carry forward.
+            store.submit(1, trip())?;
+            while let Some(at) = store.world.next_due_ms() {
+                store.advance(at.next_multiple_of(cadence))?;
+            }
+            assert_eq!(store.world.pilots()[0].credits(), 2000);
+            (2..=store.cursor())
+                .map(|cursor| Ok(wire::decode(&store.event(cursor)?.unwrap())?))
+                .collect()
+        };
+        let exact = run(1)?;
+        assert_eq!(exact.len(), 7);
+        for cadence in [16, 50, 100] {
+            assert_eq!(run(cadence)?, exact);
+        }
+        Ok(())
+    }
+
     #[test]
     fn civilian_purchase_recovers_once_after_failed_commit() -> Result<()> {
         let dir = tempfile::tempdir()?;

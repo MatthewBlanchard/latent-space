@@ -389,6 +389,62 @@ pub struct World {
     #[serde(default)]
     storage: BTreeMap<String, Stock>,
 }
+impl Pilot {
+    fn finish_action(&mut self, outcome: &Result<(), Failure>, continuing: bool) {
+        self.record.revision += 1;
+        self.record.failure = outcome.as_ref().err().cloned();
+        if outcome.is_ok() && !continuing {
+            self.pop_head();
+        }
+        self.record.paused =
+            outcome.is_err() || (self.record.pause_after && !self.queue.is_empty());
+        self.record.pause_after = false;
+    }
+    fn navigate(
+        &mut self,
+        action: &Action,
+        catalog: &Catalog,
+        galaxy: Option<&frontier::Galaxy>,
+        now: u64,
+    ) -> Result<(), Failure> {
+        use Failure::*;
+        let p = self;
+        match action {
+            Action::Undock if p.record.docked => p.record.docked = false,
+            Action::Fly(to) if !p.record.docked && p.record.place != *to => {
+                let s = p.record.system();
+                let rules = catalog.frontier.as_ref();
+                if !rules.map_or(!matches!(to, Place::Orbit(_)), |r| {
+                    r.present(s, *to, galaxy.unwrap())
+                }) {
+                    return Err(InvalidLocation);
+                }
+                let (ms, cost) = p.record.flight(catalog, *to);
+                p.record.fuel -= p.record.propulsion_cost(cost)?;
+                if catalog.frontier.is_some()
+                    && (p.record.system() != 0
+                        || matches!(p.record.ship.as_str(), "atlas" | "excavator"))
+                {
+                    p.record.wear_by_use();
+                    p.record.work(now, "navigation", "piloting", 10, ms);
+                }
+                p.record.place = *to;
+            }
+            Action::Dock
+                if !p.record.docked
+                    && p.record.place.structure()
+                    && catalog.frontier.as_ref().is_none_or(|r| {
+                        r.can_dock(p.record.system(), p.record.place, galaxy.unwrap())
+                    }) =>
+            {
+                p.record.docked = true
+            }
+            _ => return Err(InvalidLocation),
+        }
+        Ok(())
+    }
+}
+
 impl World {
     pub fn new(pilots: Vec<Pilot>) -> Self {
         Self::with_catalog(pilots, Catalog::bundled())
@@ -543,11 +599,14 @@ impl World {
             .min()
     }
     fn queue_due(&self) -> Option<u64> {
+        self.queue_head().map(|(at, _)| at)
+    }
+    fn queue_head(&self) -> Option<(u64, usize)> {
         #[cfg(feature = "scheduler-bench")]
         let key = self.due.last();
         #[cfg(not(feature = "scheduler-bench"))]
         let key = self.due.last().copied();
-        key.map(|Reverse((at, _, _))| at)
+        key.map(|Reverse((at, _, id))| (at, id))
     }
     pub fn step(&mut self) -> Option<Receipt> {
         let next = self.next_due_ms()?;
@@ -619,15 +678,8 @@ impl World {
             None
         };
         let destroyed = encounter.is_some() && self.pilots[id].record.docked;
-        let p = &mut self.pilots[id];
-        p.record.revision += 1;
-        p.record.failure = outcome.as_ref().err().cloned();
-        if outcome.is_ok() && !continuing {
-            p.pop_head();
-        }
-        p.record.paused =
-            outcome.is_err() || ((destroyed || p.record.pause_after) && !p.queue.is_empty());
-        p.record.pause_after = false;
+        self.pilots[id].record.pause_after |= destroyed;
+        self.pilots[id].finish_action(&outcome, continuing);
         self.schedule(id);
         Some(Receipt {
             motion: false,
@@ -673,38 +725,13 @@ impl World {
         use Failure::*;
         let p = &mut self.pilots[id];
         match action {
-            Action::Undock if p.record.docked => p.record.docked = false,
-            Action::Fly(to) if !p.record.docked && p.record.place != *to => {
-                let s = p.record.system();
-                let rules = self.catalog.frontier.as_ref();
-                if !rules.map_or(!matches!(to, Place::Orbit(_)), |r| {
-                    r.present(s, *to, self.industry.frontier.as_ref().unwrap())
-                }) {
-                    return Err(InvalidLocation);
-                }
-                let (ms, cost) = p.record.flight(&self.catalog, *to);
-                p.record.fuel -= p.record.propulsion_cost(cost)?;
-                if self.catalog.frontier.is_some()
-                    && (p.record.system() != 0
-                        || matches!(p.record.ship.as_str(), "atlas" | "excavator"))
-                {
-                    p.record.wear_by_use();
-                    p.record.work(self.now, "navigation", "piloting", 10, ms);
-                }
-                p.record.place = *to;
-            }
-            Action::Dock
-                if !p.record.docked
-                    && p.record.place.structure()
-                    && self.catalog.frontier.as_ref().is_none_or(|r| {
-                        r.can_dock(
-                            p.record.system(),
-                            p.record.place,
-                            self.industry.frontier.as_ref().unwrap(),
-                        )
-                    }) =>
-            {
-                p.record.docked = true
+            Action::Undock | Action::Fly(_) | Action::Dock => {
+                return p.navigate(
+                    action,
+                    &self.catalog,
+                    self.industry.frontier.as_deref(),
+                    self.now,
+                );
             }
             Action::Swap(id)
                 if p.record.fitting() != "tanker"
