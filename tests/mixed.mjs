@@ -1,3 +1,4 @@
+import { patrolBase } from "./hive-fixture.mjs";
 // Linux, Node 24. Run against a release server with --features fleet-bench.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -109,6 +110,7 @@ async function setup() {
   );
   for (let id = 0; id < pilots; id++) {
     const r = role(id);
+    if (r === "patrol") patrolBase(db, wild[owner(id)], 25);
     update.run(
       transit ? id % 8 : r === "fighter"
         ? 100
@@ -306,7 +308,7 @@ async function run() {
       assert.equal(p.pending, 0);
       assert.equal(p.paused, false);
       const r = role(id);
-      assert.equal(p.credits, r === "buyer" ? 0 : r === "patrol" ? 6300 : 5100);
+      assert.equal(p.credits, r === "buyer" ? 0 : 5100);
       assert.equal(p.fuel, r === "miner" ? 1160 : r === "patrol" ? 1180 : 1200);
       assert.equal(p.docked, r !== "patrol");
       assert.equal(p.place, r === "patrol" ? "Field" : "Port");

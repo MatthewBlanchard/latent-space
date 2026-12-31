@@ -31,7 +31,16 @@ fn pool() -> Option<&'static rayon::ThreadPool> {
     .as_ref()
 }
 
-fn independent(p: &Pilot) -> bool {
+fn independent(w: &World, p: &Pilot) -> bool {
+    // Arrivals in wild systems can mutate hive state in queue order.
+    if !matches!(p.queue.front(), Some(Action::Dock))
+        && w.catalog
+            .frontier
+            .as_ref()
+            .is_some_and(|r| p.record.system() >= r.core)
+    {
+        return false;
+    }
     matches!(
         p.queue.front(),
         Some(Action::Fly(_) | Action::Dock | Action::Undock)
@@ -43,7 +52,7 @@ pub(super) fn ready(w: &World) -> bool {
         return false;
     };
     // Facilities and frontier jobs have already been drained by the writer.
-    if w.next_due_ms() != Some(at) || !independent(&w.pilots[id]) {
+    if w.next_due_ms() != Some(at) || !independent(w, &w.pilots[id]) {
         return false;
     }
     #[cfg(not(feature = "scheduler-bench"))]
@@ -82,7 +91,7 @@ pub(super) fn run(
         && let Some((due, id)) = w.queue_head()
     {
         let p = &w.pilots[id];
-        if due != at || !independent(p) {
+        if due != at || !independent(w, p) {
             break;
         }
         let system = p.record.system();
@@ -128,6 +137,7 @@ pub(super) fn run(
         let receipt = crate::Receipt {
             action_id: Some(action_id),
             weapon: None,
+            encounter: None,
             continuing: false,
             refuel: None,
             fill: None,

@@ -552,10 +552,15 @@ impl Store {
                             }
                             if let crate::frontier::Job::Supply{station,..}=&job { factories.insert(station.clone()); }
                         }
-                        let event = json!({
+                        let mut event = json!({
                             "type": "frontier_completed", "cursor": *cursor, "at_ms": at,
                             "job": job, "frontier_patch": patch, "field": w.field, "ore_balance": w.ore_balance()
                         });
+                        if matches!(job,crate::frontier::Job::Hive(_)) {
+                            let sites=std::mem::take(&mut w.industry.frontier.as_mut().unwrap().hives.notify);
+                            event["observations"]=json!(sites.iter().map(|&s|w.observation(s,0)).collect::<Vec<_>>());
+                            changed_sites.extend(sites);
+                        }
                         insert.execute(params![*cursor, wire::encode(&event)])?;
                         continue;
                     }
@@ -703,6 +708,8 @@ impl Store {
                         });
                     }
                     *cursor += 1;
+                    let alerts=w.industry.frontier.as_mut().and_then(|g|(!g.hives.notify.is_empty()).then(||std::mem::take(&mut g.hives.notify)));
+                    changed_frontier |= alerts.is_some();
                     let frontier_patch = changed_frontier.then(|| w.frontier_patch());
                     if let (Some(feed), Some(patch)) = (&mut feed_changes, &frontier_patch) {
                         feed.observe(patch);
@@ -738,10 +745,15 @@ impl Store {
                     event.typed("field_ore", &w.field["ore"])?;
                     event.typed("field", &w.field)?;
                     event.typed("depot", &w.depot)?;
-                    let gathering = waves && state.record.system() == 0
+                    let gathering = waves && alerts.is_none() && state.record.system() == 0
                         && matches!(receipt.action, Some(Action::Gather | Action::GatherTarget(_)));
                     let reuse = gathering && field.begin(w, *cursor, receipt.pilot);
-                    if gathering && !state.record.docked && w.catalog.frontier.is_some() {
+                    if let Some(sites)=alerts {
+                        let mut obs=sites.clone();
+                        if !state.record.docked {obs.insert(state.record.system());}
+                        event.field("observations",&json!(obs.iter().map(|&s|w.observation(s,state.record.org)).collect::<Vec<_>>()));
+                        changed_sites.extend(sites);
+                    } else if gathering && !state.record.docked && w.catalog.frontier.is_some() {
                         field.observation(w, &receipt, &mut event);
                     } else if let Some(shot) = &receipt.weapon && state.record.docked {
                         event.field("observation", &w.observation(shot.system, state.record.org));
@@ -1069,6 +1081,46 @@ impl Batch {
 mod tests {
     use super::*;
     use crate::TRIP;
+    #[test]
+    fn devourer_meals_are_atomic_and_resume_after_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("brood.sqlite");
+        let s = Store::open(&path)?;
+        s.db.execute_batch("UPDATE pilots SET data=json_set(data,'$.profile.system',110,'$.docked',json('false')) WHERE id=0")?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        let initial = s.world.mineral_stock(110, "ore");
+        s.submit(
+            0,
+            Batch {
+                pilot: 0,
+                request_id: "wake".into(),
+                actions: vec![Action::Fly(crate::Place::Field)],
+            },
+        )?;
+        s.advance(5000)?;
+        assert_eq!(s.world.observation(110, 0)["hive"]["phase"], "germinating");
+        let meal = s.due().unwrap();
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.due(), Some(meal));
+        s.db.execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON hives BEGIN SELECT RAISE(ABORT,'test'); END;",
+        )?;
+        assert!(s.advance(meal).is_err());
+        assert_eq!(s.world.mineral_stock(110, "ore"), initial);
+        assert_eq!(s.due(), Some(meal));
+        s.db.execute_batch("DROP TRIGGER fail")?;
+        s.advance(meal)?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        s.advance(meal)?;
+        assert_eq!(s.world.mineral_stock(110, "ore"), initial - 10);
+        assert_eq!(s.world.observation(110, 0)["hive"]["biomass"], 10);
+        assert_eq!(s.due(), Some(meal + 60_000));
+        Ok(())
+    }
+
     #[test]
     fn weapon_deadline_survives_restart_and_failed_commit() -> Result<()> {
         let dir = tempfile::tempdir()?;

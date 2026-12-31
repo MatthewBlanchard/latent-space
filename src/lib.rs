@@ -147,6 +147,8 @@ pub struct FuelPurchase {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Receipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encounter: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<market::Fill>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuel: Option<FuelPurchase>,
@@ -668,9 +670,17 @@ impl World {
         {
             self.clear_target(id);
         }
+        let encounter = if outcome.is_ok() {
+            self.encounter(id, &action, &moved)
+        } else {
+            None
+        };
+        let destroyed = encounter.is_some() && self.pilots[id].record.docked;
+        self.pilots[id].record.pause_after |= destroyed;
         self.pilots[id].finish_action(&outcome, continuing);
         self.schedule(id);
         Some(Receipt {
+            encounter,
             action_id: Some(action_id),
             weapon: None,
             continuing,

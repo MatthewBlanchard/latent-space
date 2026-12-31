@@ -44,6 +44,12 @@ pub(super) fn checkpoint_industry(
     let Some(g) = state.frontier.as_mut() else {
         return write_industry(db, state);
     };
+    if !g.hives.dirty.is_empty() {
+        let mut stmt = db.prepare_cached("INSERT OR REPLACE INTO hives VALUES(?,?)")?;
+        for s in std::mem::take(&mut g.hives.dirty) {
+            stmt.execute(params![s, serde_json::to_string(&g.hives.sites[&s])?])?;
+        }
+    }
     let mut depots = db.prepare_cached("INSERT OR REPLACE INTO fuel_depots VALUES(?,?)")?;
     for s in std::mem::take(&mut g.dirty_depots) {
         depots.execute(params![s, serde_json::to_string(&g.depots[&s])?])?;
@@ -152,11 +158,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 31;
+const VERSION: i64 = 34;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 32;
-pub(super) const STEAM: i64 = 33;
+pub(super) const SHARED: i64 = 35;
+pub(super) const STEAM: i64 = 36;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -236,6 +242,7 @@ pub(super) fn initialize(
         CREATE INDEX cancelled_by_pilot ON queue_cancellations(pilot,start_pos);
         CREATE TABLE storage(location TEXT PRIMARY KEY, stock TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE industry(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL);
+        CREATE TABLE hives(system INTEGER PRIMARY KEY,data TEXT NOT NULL);
         CREATE TABLE space_cargo(location TEXT PRIMARY KEY, items TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE reserves(site INTEGER PRIMARY KEY, iron INTEGER NOT NULL, specialty INTEGER NOT NULL);
         CREATE TABLE fuel_depots(system INTEGER PRIMARY KEY,data TEXT NOT NULL);
@@ -475,6 +482,14 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
         let mut rows = reserves.query([])?;
         while let Some(row) = rows.next()? {
             g.reserves.insert(row.get(0)?, [row.get(1)?, row.get(2)?]);
+        }
+        let mut hive_rows = db.prepare("SELECT system,data FROM hives")?;
+        let mut rows = hive_rows.query([])?;
+        while let Some(row) = rows.next()? {
+            g.hives.sites.insert(
+                row.get(0)?,
+                serde_json::from_str(&row.get::<_, String>(1)?)?,
+            );
         }
         let mut depots = db.prepare("SELECT system,data FROM fuel_depots")?;
         let mut rows = depots.query([])?;

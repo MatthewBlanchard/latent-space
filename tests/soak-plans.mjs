@@ -1,3 +1,4 @@
+import { patrolBase } from "./hive-fixture.mjs";
 // One closed route per pilot. Only the opening fixture writes outside the server.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -33,6 +34,7 @@ const patrol = ({ home, belt }) => [
   cmd({ Jump: belt }),
   fly("Field"),
   cmd({ Target: "Pirates" }),
+  cmd({ Target: null }),
   fly("Port"),
   cmd({ Jump: home }),
   fly("Shipyard"),
@@ -82,6 +84,7 @@ export function prepare(path, plans, reserve) {
     );
     for (const [id, p] of plans.entries()) {
       const { role, home } = p;
+      if (role === "patrol") patrolBase(db, p.actions[1].Frontier.Jump, 100 * reserve);
       place.run(home, 21000 * reserve, id);
       if (role === "miner") {
         field += 20 * reserve;
@@ -159,7 +162,7 @@ export async function verify(clients, plans, reserve, wave, spent) {
         }
         assert.equal(
           p.credits,
-          21000 * reserve - spent[id] + (role === "patrol" ? 1200 * wave : 0),
+          21000 * reserve - spent[id],
         );
         assert.ok(p.fuel >= 1180);
       } else {

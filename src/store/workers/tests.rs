@@ -367,3 +367,15 @@ fn replay(miners: bool) -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn arrivals_that_can_trigger_hives_stay_on_the_writer() {
+    let mut w = World::new(vec![Pilot::new(0)]);
+    for action in [Action::Undock, Action::Fly(Place::Field)] {
+        w.pilots[0].queue = [action].into();
+        w.pilots[0].record.profile_mut().system = 0;
+        assert!(independent(&w, &w.pilots[0]));
+        w.pilots[0].record.profile_mut().system = 110;
+        assert!(!independent(&w, &w.pilots[0]));
+    }
+}
