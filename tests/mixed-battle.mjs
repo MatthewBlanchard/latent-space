@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 const opponent = (id) => (id + 100) % 200;
-export function battle() {
+export function battle(maneuvers = false, delayLock = false) {
   const fired = new Uint8Array(200);
   const hits = new Uint8Array(200);
   let first,
@@ -10,7 +10,10 @@ export function battle() {
     shots = 0;
   return {
     orders(id) {
-      return [{ Frontier: { Target: opponent(id) } }];
+      const orders=[{ Frontier: { Target: opponent(id) } }];
+      if (maneuvers) orders.unshift({ Frontier: { Maneuver: { mode:"Face", target:opponent(id) } } });
+      else if (delayLock) orders.unshift({Frontier:{Target:null}});
+      return orders;
     },
     observe(id, value) {
       const r = value.receipt;

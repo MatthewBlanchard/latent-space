@@ -44,7 +44,11 @@ fn independent(w: &World, p: &Pilot) -> bool {
     matches!(
         p.queue.front(),
         Some(Action::Fly(_) | Action::Dock | Action::Undock)
-    ) && p.record.profile.as_ref().is_none_or(|v| v.target.is_none())
+    ) && p
+        .record
+        .profile
+        .as_ref()
+        .is_none_or(|v| v.target.is_none() && v.flight.is_none())
 }
 
 pub(super) fn ready(w: &World) -> bool {
@@ -138,6 +142,7 @@ pub(super) fn run(
             action_id: Some(action_id),
             weapon: None,
             encounter: None,
+            motion: false,
             continuing: false,
             refuel: None,
             fill: None,

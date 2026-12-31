@@ -1,4 +1,6 @@
 use super::*;
+pub(crate) mod flight;
+pub use flight::{Course, Mode};
 
 // The current hulls have one gun. A fitting changes its damage, never its clock.
 const COOLDOWN_MS: u64 = 3_000;
@@ -35,11 +37,10 @@ pub(crate) fn weapon_key(at: u64, id: usize) -> (u64, u64, usize) {
 
 impl World {
     pub(crate) fn clear_target(&mut self, id: usize) {
-        if let Some(profile) = &mut self.pilots[id].record.profile
-            && profile.target.take().is_some()
-        {
-            self.weapons
-                .remove(&weapon_key(profile.weapon_ready_ms, id));
+        self.unschedule_combat(id);
+        if let Some(p) = &mut self.pilots[id].record.profile {
+            p.target = None;
+            p.flight = None;
         }
     }
 
@@ -65,13 +66,16 @@ impl World {
         if let Some(t) = target {
             require(self.in_range(id, t), "target out of range")?;
         }
-        self.clear_target(id);
-        if let Some(t) = target {
-            let p = self.pilots[id].record.profile_mut();
-            p.target = Some(t);
-            p.weapon_ready_ms = self.now.max(p.weapon_ready_ms);
-            self.weapons.insert(weapon_key(p.weapon_ready_ms, id));
+        self.unschedule_combat(id);
+        let p = self.pilots[id].record.profile_mut();
+        p.target = target;
+        if let Some(f) = &mut p.flight {
+            f.retry = 0;
         }
+        if target.is_some() {
+            p.weapon_ready_ms = self.now.max(p.weapon_ready_ms);
+        }
+        self.reschedule_combat(id);
         Ok(())
     }
 
@@ -79,8 +83,25 @@ impl World {
     pub(crate) fn fire_weapon(&mut self) -> Receipt {
         let (at, _, id) = self.weapons.pop_first().unwrap();
         self.now = at;
+        self.pilots[id].record.revision += 1;
+        if !self.advance_flight(id) {
+            self.reschedule_combat(id);
+            return Receipt {
+                motion: true,
+                encounter: None,
+                weapon: None,
+                pilot: id,
+                at_ms: at,
+                action: None,
+                action_id: None,
+                moved: Stock::new(),
+                continuing: false,
+                fill: None,
+                refuel: None,
+                outcome: Ok(()),
+            };
+        }
         let p = &mut self.pilots[id].record;
-        p.revision += 1;
         let target = p.profile_mut().target.take().unwrap();
         let mut shot = WeaponEvent {
             system: p.system(),
@@ -112,7 +133,6 @@ impl World {
                     if !self.pilots[other].record.docked {
                         let p = self.pilots[id].record.profile_mut();
                         p.target = Some(target);
-                        self.weapons.insert(weapon_key(p.weapon_ready_ms, id));
                     }
                 }
                 aim => {
@@ -124,7 +144,6 @@ impl World {
                     if !self.hit(id, incoming) && alive {
                         let p = self.pilots[id].record.profile_mut();
                         p.target = Some(aim);
-                        self.weapons.insert(weapon_key(p.weapon_ready_ms, id));
                     }
                 }
             }
@@ -132,7 +151,9 @@ impl World {
         } else {
             Err(Failure::Frontier("target lost".into()))
         };
+        self.reschedule_combat(id);
         Receipt {
+            motion: false,
             encounter: None,
             pilot: id,
             at_ms: at,

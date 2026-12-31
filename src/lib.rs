@@ -146,6 +146,8 @@ pub struct FuelPurchase {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Receipt {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encounter: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -680,6 +682,7 @@ impl World {
         self.pilots[id].finish_action(&outcome, continuing);
         self.schedule(id);
         Some(Receipt {
+            motion: false,
             encounter,
             action_id: Some(action_id),
             weapon: None,

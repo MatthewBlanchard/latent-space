@@ -1,0 +1,447 @@
+import { arrivalBody } from "/examples/galaxy.mjs";
+
+const mint = "#79f1d0",
+  amber = "#ffb263",
+  tau = Math.PI * 2;
+const el = (id) => document.getElementById(id);
+const name = (v) =>
+  (v.charAt(0).toUpperCase() + v.slice(1))
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;");
+const meters = (n) =>
+  n.toLocaleString("en-US", { maximumFractionDigits: 0 }) + " m";
+const place = (p) => (typeof p === "string" ? p : "Orbit " + p.Orbit);
+const maxHP = (ship) => (["atlas", "excavator"].includes(ship) ? 160 : 100);
+const radians = (n) => (n * Math.PI) / 180000;
+const modes = ["Approach", "Maintain", "Orbit", "Withdraw", "Escort", "Face"];
+const training = location.pathname === "/drill";
+
+export function tactical() {
+  const ui = document.createElement("dialog");
+  ui.id = "tactical";
+  ui.innerHTML = `
+    <div class="t-head"><button id="leave-battle">‹ &nbsp; Back to map</button>
+      <strong id="battle-title"></strong><span id="battle-status"></span></div>
+    <div class="t-body">
+      <div class="t-space"><canvas id="combat-canvas" aria-label="Overhead combat radar"></canvas>
+        <div class="t-label" id="range"></div>
+        <div class="t-key">Shaded sector · firing arc &nbsp; / &nbsp; Dotted line · velocity</div>
+      </div>
+      <div class="t-rail">
+        <div class="t-heading">${training ? "Combat practice" : "Tactical view"}</div>
+        <div id="hulls"></div>
+        <div id="firing"></div>
+        <div id="orders" hidden>
+          <h3>Helm</h3>
+          <div class="t-grid">${modes.map((m) => '<button data-mode="' + m + '">' + m + "</button>").join("")}</div>
+          <label for="distance">Preferred distance <output id="meters">4,800 m</output></label>
+          <input id="distance" type="range" min="500" max="15000" step="100" value="4800">
+          <button id="coast">Cut thrust</button>
+          <h3>Weapons</h3>
+          <button id="engage">Engage</button>
+          <small>Both pilots fire when in range and on bearing. You fly the Kestrel.</small>
+          <button id="next-duel" hidden>Next duel</button>
+          <small id="order-error" role="status"></small>
+        </div>
+        <div id="shots"></div>
+      </div>
+    </div>`;
+  document.body.append(ui);
+  const canvas = el("combat-canvas"),
+    c = canvas.getContext("2d");
+  let game,
+    ships,
+    pilot,
+    opponent,
+    system,
+    site,
+    frame,
+    last = 0,
+    at = 0,
+    received = 0,
+    busy = false;
+  const history = new Map(),
+    shots = [],
+    log = [];
+  function clock(ms) {
+    if (ms > at) {
+      at = ms;
+      received = performance.now();
+    }
+  }
+  function event(r) {
+    if (!r) return;
+    clock(r.at_ms);
+    if (!ui.open) return;
+    if (r.pilot === pilot && r.outcome?.Err)
+      el("order-error").textContent = JSON.stringify(r.outcome.Err);
+    if (!r.weapon?.damage || (r.pilot !== pilot && r.weapon.target !== pilot))
+      return;
+    if (r.weapon.return_damage)
+      log.unshift("Return fire · " + r.weapon.return_damage + " damage");
+    shots.push({ from: r.pilot, to: r.weapon.target, time: performance.now() });
+    log.unshift(
+      (r.pilot === pilot ? "Hit" : "Incoming") +
+        " · " +
+        r.weapon.damage +
+        " damage",
+    );
+    log.length = Math.min(log.length, 4);
+    el("shots").textContent = log.join("\n");
+  }
+  function select(n) {
+    pilot = training ? n - (n % 2) : n;
+    const p = ships.get(pilot);
+    system = game.galaxy.systems.get(p.profile?.system ?? 0);
+    site = place(p.place);
+    opponent = training
+      ? pilot + 1
+      : (p.profile?.target ?? p.profile?.flight?.course?.target);
+    history.clear();
+    shots.length = log.length = 0;
+    el("shots").textContent = el("order-error").textContent = "";
+    el("battle-title").textContent = system.name + "  /  " + site;
+    el("orders").hidden = !training;
+  }
+  function open(n) {
+    select(n);
+    ui.showModal();
+    frame = requestAnimationFrame(draw);
+  }
+  ui.onclose = () => cancelAnimationFrame(frame);
+  el("leave-battle").onclick = () => ui.close();
+  function hull(id, p, color) {
+    const max = maxHP(p.ship),
+      hp = p.docked ? 0 : max - (p.profile?.damage ?? 0);
+    const b = p.profile?.flight?.body ?? arrivalBody(id);
+    return `<div class="t-hull" style="--ship:${color}"><b>${name(p.ship)} · ${id}</b>
+      <span>${hp} / ${max}</span><i><em style="width:${(100 * hp) / max}%"></em></i>
+      <small>${p.docked ? "Destroyed" : (p.profile?.flight?.course?.mode ?? "Coasting") + " · " + Math.round(Math.hypot(b.vx, b.vy)) + " m/s · " + Math.round(b.heading / 1000) + "°"}</small></div>`;
+  }
+  function position(id, b, now) {
+    const dt = Math.max(0, now - b.at_ms) / 1000;
+    let h = history.get(id);
+    if (!h) {
+      h = { points: [], angle: radians(b.heading) };
+      history.set(id, h);
+    }
+    const turn = radians(b.heading) - h.angle;
+    h.angle += Math.atan2(Math.sin(turn), Math.cos(turn)) * 0.22;
+    return { x: b.x + b.vx * dt, y: b.y + b.vy * dt, b, h, id };
+  }
+  function line(x, y, u, v, color, dash = []) {
+    c.beginPath();
+    c.setLineDash(dash);
+    c.moveTo(x, y);
+    c.lineTo(u, v);
+    c.strokeStyle = color;
+    c.stroke();
+    c.setLineDash([]);
+  }
+  function draw(time) {
+    frame = requestAnimationFrame(draw);
+    if (time - last < 30 || !ships) return;
+    last = time;
+    const w = canvas.clientWidth,
+      h = canvas.clientHeight,
+      dpr = Math.min(devicePixelRatio, 2);
+    if (!w || !h) return;
+    if (
+      canvas.width !== Math.round(w * dpr) ||
+      canvas.height !== Math.round(h * dpr)
+    ) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    const p = ships.get(pilot);
+    if (!p || !system) {
+      ui.close();
+      return;
+    }
+    const intel = system.intelligence;
+    const now = Math.max(
+      at + Math.max(0, time - received),
+      (intel?.lastObserved ?? 0) + (intel?.age ?? 0),
+    );
+    const here = (v) =>
+      !v.docked &&
+      (v.profile?.system ?? 0) === system.id &&
+      place(v.place) === site;
+    const live = here(p) && intel?.live;
+    if (!training)
+      opponent = p.profile?.target ?? p.profile?.flight?.course?.target;
+    const bodies = new Map();
+    for (const [id, loc] of live ? (intel.contacts ?? []) : []) {
+      if (place(loc) !== site) continue;
+      const body =
+        ships.get(id)?.profile?.flight?.body ??
+        intel.tracks?.[id]?.[0] ??
+        arrivalBody(id);
+      bodies.set(id, position(id, body, now));
+    }
+    for (const id of [pilot, opponent]) {
+      const v = ships.get(id);
+      if (v && here(v) && !bodies.has(id))
+        bodies.set(
+          id,
+          position(id, v.profile?.flight?.body ?? arrivalBody(id), now),
+        );
+    }
+    for (const id of history.keys()) if (!bodies.has(id)) history.delete(id);
+    if (typeof opponent === "string")
+      bodies.set(
+        opponent,
+        position(
+          opponent,
+          { x: 0, y: 0, vx: 0, vy: 0, heading: 0, at_ms: now },
+          now,
+        ),
+      );
+    const a = bodies.get(pilot),
+      b = bodies.get(opponent);
+    const other = ships.get(opponent);
+    const contact = intel?.contacts?.find(([id]) => id === opponent);
+    const visible =
+      other ??
+      (b && contact
+        ? {
+            ship: contact[2],
+            profile: {
+              flight: { body: b.b },
+              damage: intel.tracks?.[opponent]?.[1] ?? 0,
+            },
+          }
+        : null);
+    const ended = training && (!a || !b);
+    const dist = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+    const span = Math.max(13500, dist * 1.5),
+      scale = Math.min(w, h) / span;
+    const cx = a && b ? (a.x + b.x) / 2 : ((a ?? b)?.x ?? 0),
+      cy = a && b ? (a.y + b.y) / 2 : ((a ?? b)?.y ?? 0);
+    function point(v) {
+      return [w / 2 + (v.x - cx) * scale, h / 2 + (v.y - cy) * scale];
+    }
+    const arc = p.profile?.fitted === "laser" ? Math.PI / 3 : Math.PI / 2;
+    const bearing =
+      a && b ? Math.atan2(b.y - a.y, b.x - a.x) - radians(a.b.heading) : 0;
+    const status = !live
+      ? "Outside sensor coverage"
+      : !b
+        ? "No target"
+        : dist > 10000
+          ? "Out of range"
+          : Math.cos(bearing) + 1e-8 < Math.cos(arc)
+            ? "Outside arc"
+            : p.profile.weapon_ready_ms > now
+              ? "Recharging"
+              : "On bearing";
+    const set = (key, value) => {
+      const node = el(key);
+      if (node.textContent !== value) node.textContent = value;
+    };
+    set(
+      "battle-status",
+      ended ? "Duel complete" : live ? "Live" : "Signal lost",
+    );
+    set(
+      "range",
+      ended
+        ? p.docked
+          ? "Kestrel lost"
+          : "Atlas destroyed"
+        : a && b
+          ? meters(dist) + "  /  " + status
+          : "Pilot " + pilot + "  /  " + status,
+    );
+    set(
+      "firing",
+      (p.profile?.fitted === "laser" ? "Laser · 120°" : "Cannon · 180°") +
+        "  /  10 km  /  " +
+        (p.profile?.target != null ? "Firing enabled" : "Weapons safe"),
+    );
+    if (
+      ui.rendered !== p ||
+      ui.other !== other ||
+      ui.track !== intel?.lastObserved ||
+      ui.opp !== opponent
+    ) {
+      ui.rendered = p;
+      ui.other = other;
+      ui.track = intel?.lastObserved;
+      ui.opp = opponent;
+      el("hulls").innerHTML =
+        hull(pilot, p, mint) + (visible ? hull(opponent, visible, amber) : "");
+      for (const btn of ui.querySelectorAll("[data-mode]"))
+        btn.setAttribute(
+          "aria-pressed",
+          btn.dataset.mode === p.profile?.flight?.course?.mode,
+        );
+      set("engage", p.profile?.target != null ? "Cease fire" : "Engage");
+      for (const btn of ui.querySelectorAll("#orders button"))
+        btn.disabled = ended;
+      el("next-duel").hidden = !ended;
+      el("next-duel").disabled = !ships.has(pilot + 2);
+      if (ended && !ships.has(pilot + 2))
+        set(
+          "order-error",
+          "Practice complete. Run ./play combat to start again.",
+        );
+    }
+    c.clearRect(0, 0, w, h);
+    const grid =
+      1000 * scale * 2 ** Math.max(0, Math.ceil(Math.log2(span / 20000)));
+    for (let x = (w / 2 - cx * scale) % grid; x < w; x += grid)
+      line(x, 0, x, h, "#94bad512");
+    for (let y = (h / 2 - cy * scale) % grid; y < h; y += grid)
+      line(0, y, w, y, "#94bad512");
+    if (a) {
+      const [x, y] = point(a);
+      c.save();
+      c.translate(x, y);
+      c.rotate(a.h.angle);
+      const g = c.createRadialGradient(0, 0, 0, 0, 0, 10000 * scale);
+      g.addColorStop(0, "#61e8c72c");
+      g.addColorStop(1, "#61e8c704");
+      c.beginPath();
+      c.moveTo(0, 0);
+      c.arc(0, 0, 10000 * scale, -arc, arc);
+      c.closePath();
+      c.fillStyle = g;
+      c.fill();
+      c.strokeStyle = "#76e7cb62";
+      c.stroke();
+      c.restore();
+      c.save();
+      c.translate(x, y);
+      for (let r = 2000; r <= 10000; r += 2000) {
+        c.beginPath();
+        c.arc(0, 0, r * scale, 0, tau);
+        c.strokeStyle = "#a6d8f124";
+        c.stroke();
+        c.fillStyle = "#88a2b3";
+        c.font = "11px monospace";
+        if (scale > 0.018) c.fillText(r / 1000 + " km", r * scale - 30, -6);
+      }
+      c.restore();
+      if (b) line(x, y, ...point(b), "#f7d5a060", [5, 6]);
+    }
+    for (const v of bodies.values()) {
+      const [x, y] = point(v),
+        color = v === a ? mint : v === b ? amber : "#94a8ba";
+      const trail = v.h.points;
+      if (!trail.length || time - trail.at(-1).t > 140)
+        trail.push({ x: v.x, y: v.y, t: time });
+      if (trail.length > 80) trail.shift();
+      for (let i = 1; i < trail.length; i++) {
+        c.globalAlpha = (i / trail.length) * 0.6;
+        line(...point(trail[i - 1]), ...point(trail[i]), color);
+      }
+      c.globalAlpha = 1;
+      line(x, y, x + v.b.vx * scale * 2, y + v.b.vy * scale * 2, color, [2, 4]);
+      c.save();
+      c.translate(x, y);
+      c.rotate(v.h.angle);
+      const heavy = ships.get(v.id)?.ship === "atlas";
+      c.shadowColor = color;
+      c.shadowBlur = 10;
+      c.fillStyle = color;
+      const shape =
+        typeof v.id === "string"
+          ? "M0 -17L15 -8V8L0 17L-15 8V-8Z"
+          : heavy
+            ? "M22 0L11 9L-8 12L-19 8L-15 3L-15 -3L-19 -8L-8 -12L11 -9Z"
+            : "M19 0L-13 11L-7 0L-13 -11Z";
+      c.fill(new Path2D(shape));
+      c.shadowBlur = 0;
+      c.fillStyle = "#092334";
+      c.fill(new Path2D("M9 0L-6 4L-3 0L-6 -4Z"));
+      c.restore();
+      c.fillStyle = color;
+      c.font = "600 12px system-ui";
+      c.textAlign = "center";
+      c.fillText(typeof v.id === "string" ? v.id : "Pilot " + v.id, x, y - 26);
+      c.textAlign = "start";
+    }
+    while (shots.length && time - shots[0].time > 550) shots.shift();
+    for (const shot of shots) {
+      const from = bodies.get(shot.from),
+        to = bodies.get(shot.to);
+      if (!from || !to) continue;
+      c.save();
+      c.globalAlpha = 1 - (time - shot.time) / 550;
+      c.lineWidth = 3;
+      c.shadowBlur = 12;
+      c.shadowColor = shot.from === pilot ? mint : amber;
+      line(...point(from), ...point(to), c.shadowColor);
+      c.restore();
+    }
+  }
+  const order = (mode, target) => ({
+    Frontier: {
+      Maneuver: mode
+        ? {
+            mode,
+            target,
+            ...(["Face", "Withdraw"].includes(mode)
+              ? {}
+              : { distance: +el("distance").value }),
+          }
+        : null,
+    },
+  });
+  const target = (id) => ({ Frontier: { Target: id } });
+  async function send(id, actions) {
+    return game.queue(id, crypto.randomUUID(), actions);
+  }
+  el("distance").oninput = () =>
+    (el("meters").textContent = meters(+el("distance").value));
+  el("distance").onchange = () => {
+    const mode = ships.get(pilot)?.profile?.flight?.course?.mode;
+    if (mode && mode !== "Withdraw" && mode !== "Face")
+      ui.querySelector('[data-mode="' + mode + '"]')?.click();
+  };
+  el("orders").onclick = async (e) => {
+    if (!training || busy || !e.target.closest("button")) return;
+    busy = true;
+    try {
+      el("order-error").textContent = "";
+      if (e.target.id === "next-duel") {
+        select(pilot + 2);
+        await Promise.all([
+          send(pilot, [order("Orbit", opponent)]),
+          send(opponent, [order("Orbit", pilot)]),
+        ]);
+      } else if (e.target.id === "engage") {
+        const firing = ships.get(pilot).profile.target != null;
+        await Promise.all([
+          send(pilot, [target(firing ? null : opponent)]),
+          send(opponent, [target(firing ? null : pilot)]),
+        ]);
+      } else await send(pilot, [order(e.target.dataset.mode, opponent)]);
+    } catch (error) {
+      el("order-error").textContent = error.message;
+    } finally {
+      busy = false;
+    }
+  };
+  return {
+    open,
+    event,
+    clock,
+    update(client, roster) {
+      game = client;
+      ships = roster;
+      if (system) system = game.galaxy.systems.get(system.id);
+      if (training && !ui.initialized && ships.size) {
+        ui.initialized = true;
+        open(
+          [...ships.keys()].find(
+            (i) =>
+              i % 2 === 0 && !ships.get(i).docked && !ships.get(i + 1)?.docked,
+          ) ?? 0,
+        );
+      }
+    },
+  };
+}

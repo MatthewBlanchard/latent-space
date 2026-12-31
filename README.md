@@ -39,6 +39,10 @@ node examples/trip.mjs
 
 Select **Kestrel · 0** to watch it mine ore, dock and sell the cargo. On a fresh save, the trip takes about 33 seconds and earns 20 credits. [Open the script](examples/trip.mjs) to see how it works.
 
+## Try a combat drill
+
+Run `target/steam-linux/LatentSpace --combat` in a packaged Linux build. From source, run `./play combat` and open [Combat practice](http://127.0.0.1:4318/drill). You fly a Kestrel against a heavier Atlas in a disposable local world. Try **Withdraw**, then **Face** to turn back toward the Atlas while drifting away. **Engage** arms both ships. Watch the shaded firing arc and the dotted velocity vector. [Combat orders](docs/frontier.md#combat-orders) work in ordinary fleet scripts too.
+
 ## Keep playing
 
 - [Linux client](docs/guide.md#run-the-linux-client) — launch the viewer, copy an agent prompt or download the SDK.

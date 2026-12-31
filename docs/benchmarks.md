@@ -963,6 +963,42 @@ The same Linux release fixture as the preceding table ran with 100 subscribed Or
 
 The two burst runs missed 50 ms p95. Production deadlines and slot releases fan out to all 100 Orgs and added about 2.2 MB to exchange traffic compared with the preceding build. The starter workload puts all 10,000 pilots in one system. Private local contact reports and resource observations increased traffic from 2.80 MB to 6.79 MB and CPU from 0.86 to 1.19 s. Reports summarize crowded systems with a total count and at most 32 individual contacts. Synthetic price delivery measured 3.79/5.78 ms p95/p99. Sensor delivery latency, client memory and sustained combat remain unmeasured. Payloads exclude cold startup, framing and requests.
 
+### Live maneuver benchmark
+
+Build with `cargo build --release --locked --features fleet-bench`. Run `node tests/mixed.mjs 10000 --battle` for guns alone and `node tests/mixed.mjs 10000 --maneuvers` for the same fight with Face orders. Add `SPREAD_MS=1000` to pace the 100 submissions over a second. The two combat Orgs each field 100 Kestrels. The other 98 run their usual mixed plans. Each Org has one subscribed SDK connection. For the baseline, run the same battle driver with `AGENTIC_BIN` pointing to the release binary from `f136e91`. The driver checks that destroyed ships respawn with empty tanks.
+
+These local samples used the same filesystem, hardware, seed and durability settings. All seven ended with zero queued batches, 100 losses and 700 PvP shots. The helm adds 200 orders and 1,900 steering results, including the last check for a lost target. It exercises the live clock, turn calculations, persistence and sensor feed. It keeps ships in range to make outcomes comparable. Moving targets, exit from range and changing orders are exercised separately in the flight tests and `node tests/maneuvers.mjs`.
+
+| Run | Wall s | Server CPU s | Peak MiB | Written B | DB growth B | In B | Out B | Admission ms p50 / p95 / p99 / max | Shot to SDK upper bound ms p50 / p95 / p99 / max |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| Base burst | 32.36 | 1.59 | 71.17 | 174,280,704 | 51,915,616 | 940,348 | 16,094,599 | 35.35 / 67.39 / 68.66 / 68.74 | 10.15 / 29.99 / 30.01 / 30.02 |
+| Guns burst | 32.34 | 1.68 | 68.64 | 172,679,168 | 52,165,016 | 940,348 | 16,044,532 | 33.73 / 50.53 / 51.98 / 52.11 | 15.88 / 16.82 / 16.83 / 16.84 |
+| Helm burst | 32.38 | 1.80 | 72.02 | 181,755,904 | 52,124,272 | 946,948 | 16,234,872 | 40.69 / 53.22 / 54.77 / 55.11 | 21.97 / 134.41 / 134.42 / 134.43 |
+| Helm repeat | 32.34 | 1.83 | 71.99 | 182,837,248 | 51,495,904 | 946,948 | 16,361,458 | 36.02 / 55.55 / 57.56 / 58 | 19.54 / 102 / 102.01 / 102.01 |
+| Base paced | 33.27 | 5.63 | 93.09 | 361,218,048 | 53,887,896 | 940,348 | 27,267,057 | 5.95 / 28.49 / 35.43 / 35.5 | 14.57 / 25.31 / 25.32 / 25.33 |
+| Guns paced | 33.24 | 5.41 | 92.11 | 369,758,208 | 53,220,368 | 940,348 | 26,750,404 | 7.81 / 26.08 / 33.26 / 54.95 | 12.41 / 18.09 / 18.21 / 18.32 |
+| Helm paced | 33.24 | 3.44 | 95.50 | 361,058,304 | 54,165,800 | 946,948 | 28,257,851 | 4.7 / 9.74 / 13.83 / 17.25 | 8.33 / 12.76 / 12.79 / 12.79 |
+
+Results per second by activity. Each grouped activity has the listed rate.
+
+| Activity | Base burst | Guns burst | Helm burst | Helm repeat | Base paced | Guns paced | Helm paced |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Maneuver | — | — | 6.18 | 6.18 | — | — | 6.02 |
+| steer | — | — | 58.68 | 58.75 | — | — | 57.15 |
+| Target | 9.21 | 9.21 | 9.2 | 9.21 | 8.96 | 8.96 | 8.96 |
+| battleShot | 21.63 | 21.64 | 21.62 | 21.64 | 21.04 | 21.06 | 21.06 |
+| weapon, Salvage | 3.03 | 3.03 | 3.03 | 3.03 | 2.95 | 2.95 | 2.95 |
+| Undock, Dock | 269.51 | 269.67 | 269.37 | 269.69 | 262.15 | 262.36 | 262.36 |
+| Fly | 481.48 | 481.78 | 481.24 | 481.81 | 468.34 | 468.71 | 468.71 |
+| Gather | 478.45 | 478.75 | 478.21 | 478.78 | 465.39 | 465.76 | 465.76 |
+| Deposit | 239.23 | 239.37 | 239.1 | 239.39 | 232.7 | 232.88 | 232.88 |
+| Limit | 60.56 | 60.6 | 60.53 | 60.6 | 58.91 | 58.96 | 58.96 |
+| Unload, Build, WaitForIndustry, Load | 30.28 | 30.3 | 30.27 | 30.3 | 29.46 | 29.48 | 29.48 |
+
+Synchronized admission missed the 50 ms p95 goal on every build. With steering, shot delivery also reached 102–134 ms p95 in the two bursts. Target orders in those runs reached nearly identical upper bounds. To check whether the extra queued order alone explains this, run `node tests/mixed.mjs 10000 --delay-lock`. This prepends 200 clear-target orders in place of Face. One such run completed 700 shots and 100 losses with zero backlog in 32.35 s, 1.53 server CPU seconds, 69.16 MiB peak, 175,194,112 bytes written, 51,976,792 bytes of growth and 943,348 / 16,106,403 bytes in / out. Admission p95 was 53.65 ms and shot delivery p95 was 29.63 ms. Timing alone did not reproduce the slowdown in this sample. Profiling the steering and publication work during synchronized target acquisition remains open.
+
+Pacing brought helm admission and shot delivery below 13 ms p95. These short samples cannot establish sustained capacity or monthly VPS, storage and transfer costs. The 24-hour workload, allocation and copying costs, browser rendering and larger moving engagements remain unmeasured.
+
 ### POI tactical movement experiment
 
 Run on Linux with `cargo test --locked --release --lib poi_bench -- --ignored --nocapture`. This test-only driver uses World target orders, independent weapon clocks, damage, destruction and cloning. A POI wakes on its first valid target order. Only active POIs schedule motion updates. Undocked residents coast or accelerate toward an orbit around their chosen target. No battle IDs, team membership or automatic retaliation. The field sleeps when the last lock disappears. Roster setup is outside the timer and arrivals during combat are not modeled.

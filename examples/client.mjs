@@ -1,3 +1,4 @@
+import {arrivalBody} from "./galaxy.mjs";
 import { decode, encode } from "./wire.mjs";
 export { credits, formatCredits, parseJson, stringifyJson } from "./money.mjs";
 import { atlas } from "./galaxy.mjs";
@@ -91,7 +92,12 @@ export async function connect(url, onEvent, onDisconnect = () => {}) {
       for(const v of d.observations ?? [d.observation]){
         if(!v || !active.has(v.system)) continue;
         const contacts=active.get(v.system);
-        map.observe("intel/"+v.system,{...v,contacts:contacts.slice(0,32),count:contacts.length});
+        const tracks={};
+        for(const [id] of contacts.slice(0,32)){
+          const p=pilots.get(id).profile;
+          if(p?.flight || p?.damage) tracks[id]=[p.flight?.body ?? arrivalBody(id),p.damage];
+        }
+        map.observe("intel/"+v.system,{...v,tracks,contacts:contacts.slice(0,32),count:contacts.length});
       }
     }
     if (message.data?.facility_definitions) definitions = message.data.facility_definitions;

@@ -19,8 +19,11 @@ assert.ok(spread === 0 || spread === 1000);
 const fault = process.argv.includes("--restart") ? recovery() : null;
 if (fault) assert.equal(spread, 0);
 const stress = process.argv.includes("--surge") ? surge() : null;
-const combat = stress || process.argv.includes("--battle") ? battle() : null;
-if (combat) assert.ok(!fault && !spread);
+const maneuvers = process.argv.includes("--maneuvers");
+const delayLock = process.argv.includes("--delay-lock");
+const combat = stress || maneuvers || delayLock || process.argv.includes("--battle")
+  ? battle(maneuvers, delayLock) : null;
+if (combat) assert.ok(!fault && (!stress || !spread));
 const transit = process.argv.includes("--transit");
 if (transit) assert.ok(!combat && !fault);
 const orgs = pilots / 100;
@@ -163,7 +166,8 @@ function result(org, frame) {
   assert.equal(owner(id), org);
   if (r.outcome.Ok !== null) assert.fail(JSON.stringify(r));
   let activity;
-  if (event === "shot") activity = "battleShot";
+  if (r.motion) activity = "steer";
+  else if (event === "shot") activity = "battleShot";
   else if (r.weapon) {
     assert.equal(role(id), "patrol");
     assert.ok(r.weapon.damage > 0 && !shots.has(id));
@@ -329,9 +333,12 @@ async function run() {
   db.close();
   assert.equal(backlog, 0);
   const wall = end.t - before.t;
+  // Each fighter turns nine times before the final salvo. The surviving
+  // pilots clear their now-lost maneuver targets on the next sample.
+  if (maneuvers) assert.equal(timings.get("steer")?.length, 1900);
   assert.equal(
     Array.from(timings.values()).reduce((n, v) => n + v.length, 0),
-    transit ? pilots * 4 : 637 * civilianOrgs + (combat ? 900 : 0),
+    transit ? pilots * 4 : 637 * civilianOrgs + (combat ? 900 : 0) + (maneuvers ? 2100 : delayLock ? 200 : 0),
   );
   if (fault) {
     console.log(

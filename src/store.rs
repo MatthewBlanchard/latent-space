@@ -621,7 +621,7 @@ impl Store {
                         use crate::frontier::Command;
                         let id = receipt.pilot;
                         let system = w.pilots[id].record.system();
-                        if receipt.weapon.is_some() {
+                        if receipt.motion || receipt.weapon.is_some() {
                             // Only destruction removes a contact. The old system
                             // is invalidated by the presence index on departure.
                             if w.pilots[id].record.docked {
@@ -638,7 +638,7 @@ impl Store {
                                 Action::Frontier(cmd) => match **cmd {
                                     Command::Jump(_) | Command::Traverse => { moved.insert(id); }
                                     Command::Recruit(_) => { moved.insert(count); }
-                                    Command::Survey | Command::Salvage => { changed_sites.insert(system); }
+                                    Command::Survey | Command::Salvage | Command::Maneuver(_) => { changed_sites.insert(system); }
                                     _ => {}
                                 },
                                 Action::Gather | Action::GatherTarget(_) | Action::Cycle(_) | Action::Mine => { changed_sites.insert(system); }
@@ -652,7 +652,7 @@ impl Store {
                         match action {
                             Action::Jettison | Action::Scoop { .. } => {},
                             Action::Frontier(cmd) => {
-                                changed_frontier = !matches!(**cmd, crate::frontier::Command::Target(_));
+                                changed_frontier = !matches!(**cmd, crate::frontier::Command::Target(_) | crate::frontier::Command::Maneuver(_));
                                 if matches!(**cmd, crate::frontier::Command::Recruit(_)) {
                                     schema::write_pilot(
                                         &mut db.prepare_cached(schema::PILOT_SQL)?,
@@ -1118,6 +1118,51 @@ mod tests {
         assert_eq!(s.world.mineral_stock(110, "ore"), initial - 10);
         assert_eq!(s.world.observation(110, 0)["hive"]["biomass"], 10);
         assert_eq!(s.due(), Some(meal + 60_000));
+        Ok(())
+    }
+
+    #[test]
+    fn steering_and_held_fire_roll_back_and_resume_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("flight.sqlite");
+        let s = Store::open(&path)?;
+        s.db.execute_batch(
+            "UPDATE pilots SET data=json_set(data,'$.profile.system',100,'$.docked',json('false'))",
+        )?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        let orders = || {
+            serde_json::from_value::<Batch>(json!({"pilot":0,"request_id":"orbit","actions":[
+                {"Frontier":{"Maneuver":{"mode":"Orbit","target":1,"distance":2500}}},
+                {"Frontier":{"Target":1}}
+            ]}))
+            .unwrap()
+        };
+        let ack = s.submit(0, orders())?;
+        s.advance(1250)?;
+        let first = s.state()["pilots"][0].clone();
+        assert_eq!(first["profile"]["flight"]["tick"], 2250);
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.submit(1250, orders())?, ack);
+        s.db.execute_batch(
+            "CREATE TRIGGER fail BEFORE UPDATE ON pilots BEGIN SELECT RAISE(ABORT,'test'); END;",
+        )?;
+        assert!(s.advance(2250).is_err());
+        assert_eq!(s.state()["pilots"][0], first);
+        s.db.execute_batch("DROP TRIGGER fail")?;
+        s.advance(2250)?;
+        let second = s.state()["pilots"][0].clone();
+        assert_eq!(second["queue_cursor"], 2);
+        assert_eq!(second["profile"]["flight"]["tick"], 3250);
+        assert_ne!(
+            second["profile"]["flight"]["body"]["x"],
+            first["profile"]["flight"]["body"]["x"]
+        );
+        drop(s);
+        let s = Store::open(path)?;
+        assert_eq!(s.state()["pilots"][0], second);
+        assert_eq!(s.world.weapons.len(), 1);
         Ok(())
     }
 

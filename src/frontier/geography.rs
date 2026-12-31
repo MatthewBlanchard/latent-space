@@ -428,6 +428,19 @@ impl Sensors {
                 self.here.remove(&s);
                 continue;
             }
+            // Physical tracks belong to visible contacts. Keep commands, locks,
+            // cargo and fitting details private to each pilot's Org.
+            let tracks: BTreeMap<_, _> = cell
+                .pilots
+                .iter()
+                .take(32)
+                .filter_map(|&id| {
+                    let p = &w.pilots[id].record;
+                    let profile = p.profile.as_ref()?;
+                    (profile.flight.is_some() || profile.damage > 0)
+                        .then(|| (id, (p.body(id, w.now), profile.damage)))
+                })
+                .collect();
             let contacts = cell.contacts.get_or_insert_with(|| {
                 let rows = cell
                     .pilots
@@ -454,6 +467,9 @@ impl Sensors {
                         record.field(k, v);
                     }
                     record.encoded("contacts", contacts);
+                    if !tracks.is_empty() {
+                        record.field("tracks", &json!(tracks));
+                    }
                     record.field("count", &json!(cell.pilots.len()));
                     axum::body::Bytes::from(record.finish()).slice(1..)
                 });
