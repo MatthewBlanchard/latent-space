@@ -156,7 +156,25 @@ fn main() -> Result<()> {
         stats(batches)
     );
     drop(store);
-    let store = Store::open(path)?;
+    let store = Store::open(&path)?;
+    // Keep reconnect reads outside the measured simulation and write counters.
+    let packed: i64 =
+        Connection::open(&path)?
+            .query_row("SELECT sum(length(data)) FROM events", [], |r| r.get(0))?;
+    let start = Instant::now();
+    let mut cursor = 0;
+    let mut bytes = 0;
+    while cursor < store.cursor() {
+        let page = store.replay_page(cursor + 1)?;
+        ensure!(!page.is_empty(), "missing replay at {cursor}");
+        cursor += page.len() as i64;
+        bytes += page.iter().map(Vec::len).sum::<usize>();
+    }
+    ensure!(cursor == store.cursor());
+    println!(
+        "replay packets={cursor} bytes={bytes} stored={packed} wall_ms={:.3}",
+        start.elapsed().as_secs_f64() * 1000.
+    );
     ensure!(store.due().is_none());
     let state = store.state();
     for (id, p) in state["pilots"].as_array().unwrap().iter().enumerate() {

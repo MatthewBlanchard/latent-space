@@ -2913,3 +2913,52 @@ logs retain only rounded p50, p95, p99 and maximum times. For those logs
 the report gives minimum and maximum possible counts using the measured
 percentile ranks. A value rounded to exactly the threshold is ambiguous.
 The existing per-wave p95 target is unchanged.
+
+### Replay compression trial
+
+The candidate stores each multi-event block as an independent Zstandard
+frame at level -1. The wire format, single events, retention limits,
+transaction boundaries and synchronous FULL setting stay unchanged.
+Run on the same filesystem for both revisions. For the parent, copy
+the candidate's `examples/frontier_load.rs` to include the read timer.
+
+```sh
+cargo build --locked --release --features fleet-bench --bin agentic-space --example frontier_load
+REQUEST_IDS=shared target/release/examples/frontier_load paced
+REQUEST_IDS=shared target/release/examples/frontier_load
+AGENTIC_BENCH_RATE=40 WAVES=2 node tests/soak.mjs 500
+```
+
+Linux tmpfs, alternating release builds against 7da0a4e, medians of five
+industry trials per mode, 10,000 pilots, no sockets or subscribers.
+Both versions reopened with 5,000 fills, 5,000 builds, 10,000 plates,
+26,250 ore replenished, zero backlog and 50,402 replay packets.
+Times for admission and advance are local call p95/p99 in ms.
+
+| Schedule and format | Wall s | CPU s | Peak KiB | Write syscall bytes | DB + WAL growth B | Admission | Advance | Stored replay B | Full replay ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced LZ4 | 0.523 | 0.52 | 54476 | 96597632 | 23947976 | 0.89/0.95 | 0.33/0.88 | 4853756 | 9.12 |
+| Paced Zstd | 0.517 | 0.52 | 55088 | 95353712 | 23322400 | 0.81/0.95 | 0.33/0.88 | 4096422 | 16.46 |
+| Burst LZ4 | 0.421 | 0.43 | 41888 | 45679520 | 20140504 | 0.93/1.02 | 37.61/85.32 | 1834173 | 7.24 |
+| Burst Zstd | 0.414 | 0.41 | 42400 | 43999936 | 19470088 | 0.91/0.97 | 37.49/85.56 | 1078553 | 11.98 |
+
+The read timer drains all retained pages after reopening, outside the
+simulation counters. Decoded lengths matched at 25,360,335 bytes paced
+and 25,360,085 burst. Full replay was slower in both modes.
+
+The accelerated mixed smoke test used five subscribed connections, 500
+pilots, two synchronized waves and four runs per build. All restart
+checks passed with zero backlog. Each pair of waves completed 400 each
+of Limit, Build and WaitForIndustry, 3,590 each of Undock and Dock,
+5,390 Fly, 20 each of Jump and Target, 3,560 Gather, 10 each of weapon
+and RepairHull, 1,780 Deposit and 900 Refuel.
+
+| Format | Wall s | CPU s | Peak MiB | Write syscall bytes | DB + WAL growth B | In/out B | Worst wave receipt p95/p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| LZ4 | 4.091 | 0.530 | 21.54 | 3371500 | 3366732 | 10976/612886 | 26.76/26.76 |
+| Zstd | 4.095 | 0.515 | 21.51 | 3229460 | 3224728 | 10976/612406 | 27.48/27.48 |
+
+Only five replies per wave makes both percentiles the maximum.
+The 4.2% decrease in mixed write syscall bytes includes all server
+writes. Tmpfs charged zero disk bytes. Neither physical write savings
+nor sustained latency on shared storage can be inferred from these runs.
