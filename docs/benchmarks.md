@@ -2310,3 +2310,40 @@ trial. Each recovered 20,000 receipts with identical counts across
 Paced TLS traffic was 40.27 and 40.40 MB respectively. Controller CPU
 rose slightly in both socket trials despite lower CPU in isolated replay.
 These short pairs do not establish sustained latency on SSD.
+
+### Commit queued orders with the last due group
+
+Compared with b7eb146, when small submissions arrive with work already
+due, the last group of settled actions and the new orders share one FULL
+commit. Larger staged bursts still follow their admission log path.
+Result feeds use the original settlement time. The failpoint test
+`admission_and_last_due_group_commit_and_recover_together` verifies
+rollback, one clock update, matching feed and event bytes and retries
+after reopen.
+
+Using the shared-ID SSD commands above with b7eb146 clients, run combined
+then previous for paced A, previous then combined for both burst and paced
+B. All six runs used 10,000 pilots and 100 subscribed Orgs, finished
+401,496 activities, drained the queues and recovered 20,000 receipts each.
+A low-priority test build shared CPU with part of the second previous
+paced run. Both paced pairs reduced process writes (8% and 4%). The
+second pair had worse latency and CPU on the combined build. Burst writes
+rose 3%. No sustained latency improvement is established by these pairs.
+
+| Run | Wall / CPU s | Peak MiB | Controller CPU s | Process writes / write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave | Writes TB / 30 days |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced A previous | 163.10 / 15.73 | 109.08 | 36.08 | 285.52 / 94.20 / 19.86 | 0.20 / 35.94 | 40.90 / 59.45, 41.91 / 46.68 | 4.54 |
+| Paced A combined | 163.11 / 14.99 | 106.58 | 33.49 | 262.44 / 93.58 / 19.86 | 0.20 / 35.79 | 33.50 / 42.42, 26.72 / 35.17 | 4.17 |
+| Burst previous | 161.28 / 5.72 | 133.92 | 13.22 | 119.74 / 69.09 / 19.14 | 0.20 / 26.45 | 22.05 / 22.50, 34.66 / 34.72 | 1.92 |
+| Burst combined | 161.32 / 5.57 | 129.46 | 12.65 | 123.32 / 66.79 / 18.64 | 0.20 / 26.42 | 24.57 / 25.32, 32.31 / 32.48 | 1.98 |
+| Paced B previous | 163.12 / 12.52 | 105.67 | 29.22 | 283.49 / 94.40 / 19.93 | 0.20 / 36.27 | 35.27 / 39.08, 18.91 / 22.46 | 4.5 |
+| Paced B combined | 163.15 / 15.08 | 106.73 | 33.86 | 270.77 / 93.35 / 19.89 | 0.20 / 35.92 | 41.98 / 48.42, 31.12 / 37.67 | 4.3 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced A previous | 49.05 | 440.42 | 661.15 | 2.06 | 437.33 | 1.03 | 218.67 | 110.36 |
+| Paced A combined | 49.05 | 440.39 | 661.09 | 2.06 | 437.30 | 1.03 | 218.65 | 110.35 |
+| Burst previous | 49.60 | 445.40 | 668.62 | 2.08 | 442.27 | 1.04 | 221.14 | 111.61 |
+| Burst combined | 49.59 | 445.28 | 668.44 | 2.08 | 442.15 | 1.04 | 221.08 | 111.58 |
+| Paced B previous | 49.04 | 440.37 | 661.07 | 2.06 | 437.28 | 1.03 | 218.64 | 110.35 |
+| Paced B combined | 49.04 | 440.29 | 660.95 | 2.06 | 437.20 | 1.03 | 218.60 | 110.33 |
