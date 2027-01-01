@@ -49,7 +49,8 @@ struct Server {
 }
 type App = Arc<Server>;
 
-// Keep small commands responsive and let adjacent fleets share a commit.
+// Let small shared-world refills share a commit across Orgs. A full fleet
+// already has enough work to amortize a sync, so use its shorter window.
 // Once half full, close after a short lull. A fixed cutoff can leave a
 // trailing fleet blocked behind indexing thousands of accepted orders.
 // The oldest enqueue time caps every wait, including a carried request.
@@ -60,7 +61,7 @@ fn admission_deadline(
 ) -> tokio::time::Instant {
     let ms = Duration::from_millis;
     match pilots {
-        0..=99 => first,
+        0..=99 => first + ms(6),
         100..=199 => first + ms(3),
         200..=499 => first + ms(10),
         n if n < COMMIT_LIMIT / 2 => first + ms(21),
@@ -84,9 +85,8 @@ impl Server {
             result
         })
     }
-    // Small submissions drain immediately. Full fleet requests get a short
-    // window to share a durable commit. Stop immediately when the group fills.
-    async fn admissions(&self, mut rx: mpsc::Receiver<Pending>) -> Result<()> {
+    // Local small submissions drain immediately. Full groups never wait.
+    async fn admissions(&self, mut rx: mpsc::Receiver<Pending>, shared: bool) -> Result<()> {
         let mut batches = Vec::with_capacity(COMMIT_LIMIT);
         let mut replies = Vec::new();
         #[cfg(feature = "admission-timing")]
@@ -107,7 +107,7 @@ impl Server {
                 let (more, reply, received) = match rx.try_recv() {
                     Ok(pair) => pair,
                     Err(_)
-                        if batches.len() >= 100
+                        if (shared || batches.len() >= 100)
                             && batches.len() < COMMIT_LIMIT
                             && tokio::time::Instant::now() < deadline =>
                     {
@@ -764,7 +764,7 @@ async fn serve_world(
     }=>Ok(()),
     result=app.maintain_receipts()=>result,
     result=app.drive(hub.is_some())=>result,
-    result=app.admissions(rx)=>result,
+    result=app.admissions(rx, hub.is_some())=>result,
     result=app.write_edits(edit_rx)=>result,
     result=axum::serve(listener.tap_io(|io| {let _=io.set_nodelay(true);}),router)=>Ok(result?),
     }
@@ -780,9 +780,11 @@ mod tests {
         let ms = Duration::from_millis;
         let deadline =
             |pilots, elapsed| admission_deadline(pilots, first, first + ms(elapsed)) - first;
-        for (pilots, wait) in [(1, 0), (100, 3), (200, 10), (500, 21), (4999, 21)] {
+        for (pilots, wait) in [(1, 6), (99, 6), (100, 3), (200, 10), (500, 21), (4999, 21)] {
             assert_eq!(deadline(pilots, 25), ms(wait));
         }
+        assert_eq!(deadline(1, 0), ms(6));
+        assert_eq!(deadline(99, 5), ms(6));
         assert_eq!(deadline(5000, 2), ms(10));
         assert_eq!(deadline(6000, 11), ms(15));
         assert_eq!(deadline(9000, 20), ms(24));
@@ -850,7 +852,7 @@ mod tests {
             wake: Notify::new(),
         });
         let writer = app.clone();
-        let worker = tokio::spawn(async move { writer.admissions(rx).await });
+        let worker = tokio::spawn(async move { writer.admissions(rx, true).await });
         let mut cursor = None;
         macro_rules! send {
             ($s:expr) => {
@@ -930,7 +932,7 @@ mod tests {
             index += size;
         }
         let writer = app.clone();
-        let worker = tokio::spawn(async move { writer.admissions(rx).await });
+        let worker = tokio::spawn(async move { writer.admissions(rx, true).await });
         for (start, size, rx) in waiters {
             let replies = tokio::time::timeout(Duration::from_secs(5), rx).await??;
             assert_eq!(replies.len(), size);
