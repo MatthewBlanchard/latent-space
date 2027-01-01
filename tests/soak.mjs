@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fleet } from "../examples/fleet.mjs";
 import { server, sample } from "./world.mjs";
-import { routes, prepare, verify } from "./soak-plans.mjs";
+import { routes, prepare, verify, verifyHoldings } from "./soak-plans.mjs";
 import { bandwidth } from "./bandwidth.mjs";
 import { countSlowReplies } from "./soak-latency.mjs";
 import { finishCheckpoint } from "./soak-checkpoint.mjs";
@@ -25,6 +25,8 @@ const waves = Number(process.env.WAVES ?? 2),
   hours = Number(process.env.HOURS ?? 0);
 const spread = Number(process.env.SPREAD_MS ?? 0);
 let rate = Number(process.env.AGENTIC_BENCH_RATE ?? 1);
+const stations = Number(process.env.STORED_AT ?? 0);
+assert.ok(Number.isInteger(stations) && stations >= 0 && stations < orgs);
 const historyWaves = Number(process.env.HISTORY_WAVES ?? 0);
 assert.ok(Number.isInteger(historyWaves) && historyWaves >= 0);
 if (historyWaves) assert.ok(!hours && !crash && rate === 1 && historyWaves + waves <= 1500);
@@ -307,6 +309,7 @@ async function runWave(wave) {
   assert.equal(w.admitted, pilots);
   assert.equal(w.shots.size, plans.filter((p) => p.role === "patrol").length);
   await verify(clients, plans, reserve, wave, spent);
+  verifyHoldings(clients, plans, stations);
   const db = new DatabaseSync(path, { readOnly: true });
   const backlog = db.prepare("SELECT count(*) n FROM queue_batches").get().n;
   // Take one sample after settlement, outside the latency measurement.
@@ -369,7 +372,7 @@ benchmark: try {
     scout.close();
   }
   await close();
-  prepare(path, plans, reserve);
+  prepare(path, plans, reserve, stations);
   if (historyWaves) {
     // Use the normal server to build and verify history. A clean restart
     // keeps accelerated time, traffic and CPU out of the timed interval.
@@ -384,6 +387,7 @@ benchmark: try {
     rate = 1;
     inbound = outbound = accounted = peak.pilots = peak.actions = 0;
   }
+  const opening = clock();
   host = server(path, env);
   await open();
   const connected = relay?.sample();
@@ -400,6 +404,8 @@ benchmark: try {
       historyWaves,
       requestIds,
       hours,
+      storedAt: stations,
+      openMs: clock() - opening,
       syncBytes: start.outbound,
       traffic: meter.take(start.outbound),
       initialBytes: start.size,
@@ -431,6 +437,7 @@ benchmark: try {
   host = server(path, env);
   await open();
   await verify(clients, plans, reserve, wave, spent);
+  verifyHoldings(clients, plans, stations);
   const db = new DatabaseSync(path, { readOnly: true });
   // Check every unexpired cohort and bound cleanup lag independently of replay.
   const retained = new Map(db.prepare(

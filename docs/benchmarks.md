@@ -3123,3 +3123,81 @@ page restored 400 rows in both candidate runs. The 896-byte limit
 matches the old maximum. Oversized groups still split into separate rows.
 Forced process exits after admission recovered 10,000 replies per trial.
 SDK p95 was 24.13 ms synchronized and 27.96 ms paced over TLS.
+
+## Accumulated station holdings
+
+A mining loop that always returns home barely grows the number of accounts.
+Set `STORED_AT=10` to give each pilot a balance of plates at ten other
+stations before the server starts. At 10,000 pilots this adds 100,000 private
+accounts to the same 100 markets where trade and production run. Every wave
+and the final restart check all those balances through the SDK. The fixture
+keeps the active pilots' orders, ore supply and production recipes unchanged.
+It models one dimension of an established economy. It does not simulate months
+of market activity, more open orders or extra players.
+
+Use the same release binary settings, filesystem and SDK on both sides.
+Run the harness from this branch with `AGENTIC_BIN` pointing to either server.
+The opening measurement includes starting the server and connecting every
+subscriber. It excludes the initial fixture setup.
+
+```sh
+cargo build --locked --release --features admission-timing --bin agentic-space
+for spread in 0 1000; do
+  for stored in 0 10; do
+    log="target/holdings-$stored-$spread.jsonl"
+    STORED_AT=$stored SPREAD_MS=$spread WAVES=1 node tests/soak.mjs 10000 > "$log"
+    node tests/soak-report.mjs "$log"
+  done
+done
+HISTORY_WAVES=1 STORED_AT=10 SPREAD_MS=1000 WAVES=1 node tests/soak.mjs 10000 > target/holdings-warm.jsonl
+node tests/soak-report.mjs target/holdings-warm.jsonl
+```
+
+Small exchanges store accounts in one compressed book. When a market with
+more than 64 accounts is first saved during gameplay, the same transaction
+writes its accounts into individually keyed rows. Later commits update
+only the affected owners. A fresh fixture measures that initial split too.
+The history run completes a warm-up wave and restarts before the timed wave
+so that the split has already happened.
+
+### Workstation comparison
+
+One rate-1 sample per row, 10,000 pilots, 100 local subscribers and a tmpfs
+database. The parent was `64cf9a7`. Burst submissions start together, paced
+submissions span one second. The empty control refers to zero **extra**
+holdings. The other rows add 100,000. Warm rows use the history run above.
+Some samples overlapped other local work, including other tmpfs runs. Timing
+and batching vary. These measurements cannot establish VPS latency or
+physical write volume.
+
+Writes are Linux `wchar` during the wave, including non-file writes.
+Checkpoint is the separate final checkpoint's `wchar`. Growth includes
+the WAL. Market storage counts exchange and station account pages after
+restart. Outbound excludes initial sync, about 0.39 MB for the control,
+1.48 MB with extra holdings and 1.98 MB for warm runs. All byte columns
+use decimal MB except peak process memory in MiB.
+
+| Market / submissions | Open ms | Wall s | CPU s | Peak MiB | Writes | Growth | Outbound | SDK p95 ms | p99 ms | Market storage | Checkpoint |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Control burst (parent) | 170.58 | 81.40 | 3.01 | 139.96 | 26.13 | 14.53 | 15.40 | 33.53 | 34.61 | 0.10 | 2.71 |
+| Control paced (parent) | 267.79 | 81.53 | 2.84 | 129.02 | 34.94 | 19.43 | 20.12 | 14.64 | 21.38 | 0.10 | 3.39 |
+| Packed burst | 569.11 | 80.69 | 3.45 | 266.84 | 56.81 | 15.88 | 15.37 | 43.13 | 43.41 | 0.62 | 2.75 |
+| Split burst | 547.51 | 80.83 | 2.58 | 266.74 | 41.39 | 19.77 | 15.37 | 32.06 | 32.71 | 5.77 | 3.45 |
+| Packed paced | 566.00 | 81.61 | 6.13 | 252.64 | 67.90 | 17.59 | 20.02 | 8.20 | 13.76 | 0.61 | 3.71 |
+| Split paced | 665.40 | 81.60 | 4.71 | 259.41 | 49.76 | 16.85 | 20.13 | 14.90 | 22.41 | 5.72 | 3.41 |
+| Packed warm paced | 632.29 | 81.58 | 5.47 | 247.44 | 75.05 | 0.00 | 19.71 | 12.00 | 18.38 | 0.62 | 0.28 |
+| Split warm paced | 528.46 | 81.60 | 5.43 | 261.29 | 45.07 | 2.28 | 19.94 | 21.28 | 31.99 | 5.85 | 3.88 |
+
+Each timed wave finished 200,748 events with zero queued batches left and
+passed the restart audit. Divide these counts by wall seconds for each
+row's rates by activity. There were 53,916 flights, 35,916 undocks and
+35,916 docks, 35,664 gathers, 17,832 deposits, 9,000 refuels, 4,000 each
+of limit orders, builds and industry waits, 168 jumps, 168 targets,
+84 weapon events and 84 repairs.
+
+In the warm run, writes fell 40% during gameplay and 35% including the
+final checkpoint. More market pages stayed allocated. Paced reply p95
+increased in both comparisons. The burst had the opposite result, so
+repeat on isolated hardware before attributing a latency change to storage.
+Account rows still occupy memory and contribute to initial sync for the
+owning Org. Neither the original nor the split layout expires player assets.

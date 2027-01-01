@@ -69,14 +69,42 @@ pub(super) fn checkpoint_industry(
             .exchanges
             .get_mut(&key)
             .context("missing dirty exchange")?;
-        if !seed {
-            let packet = book.storage_packet()?;
-            if packet.len() <= MAX_BOOK {
-                books.execute(params![key, lz4_flex::compress_prepend_size(&packet)])?;
-                continue;
+        // Keep small books packed. A large market is split on its first
+        // dirty commit, then only the owners changed by settlement are saved.
+        let detached = if !seed && (book.separate_accounts || book.accounts.len() > 64) {
+            let mut put = db.prepare_cached(
+                "INSERT INTO station_accounts VALUES(?,?,?) ON CONFLICT(station,pilot) DO UPDATE SET data=excluded.data",
+            )?;
+            if !book.separate_accounts {
+                book.dirty_accounts.extend(book.accounts.keys().copied());
             }
+            for owner in std::mem::take(&mut book.dirty_accounts) {
+                put.execute(params![
+                    key,
+                    i64::try_from(owner)?,
+                    wire::encode_typed(&book.accounts[&owner])?
+                ])?;
+            }
+            book.separate_accounts = true;
+            Some(std::mem::take(&mut book.accounts))
+        } else {
+            None
+        };
+        let encoded = (|| -> Result<_> {
+            if !seed {
+                let packet = book.storage_packet()?;
+                if packet.len() <= MAX_BOOK {
+                    return Ok(rusqlite::types::Value::Blob(
+                        lz4_flex::compress_prepend_size(&packet),
+                    ));
+                }
+            }
+            Ok(rusqlite::types::Value::Text(serde_json::to_string(book)?))
+        })();
+        if let Some(accounts) = detached {
+            book.accounts = accounts;
         }
-        books.execute(params![key, serde_json::to_string(book)?])?;
+        books.execute(params![key, encoded?])?;
     }
     // A deadline can gain more jobs before it fires. Keep its row in place
     // and encode the whole FIFO with the same typed codec as pilot records.
@@ -182,11 +210,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 64;
+const VERSION: i64 = 67;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 65;
-pub(super) const STEAM: i64 = 66;
+pub(super) const SHARED: i64 = 68;
+pub(super) const STEAM: i64 = 69;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -283,6 +311,8 @@ pub(super) fn initialize(
         CREATE TABLE reserves(site INTEGER PRIMARY KEY, iron INTEGER NOT NULL, specialty INTEGER NOT NULL);
         CREATE TABLE fuel_depots(system INTEGER PRIMARY KEY,data TEXT NOT NULL);
         CREATE TABLE exchanges(station TEXT NOT NULL PRIMARY KEY, data BLOB NOT NULL);
+        CREATE TABLE station_accounts(station TEXT NOT NULL, pilot INTEGER NOT NULL, data BLOB NOT NULL,
+            PRIMARY KEY(station,pilot)) WITHOUT ROWID;
         CREATE TABLE production_jobs(at_ms INTEGER PRIMARY KEY, data BLOB NOT NULL);
         INSERT INTO clock VALUES(1,0,0,0,0);
     ")?;
@@ -555,6 +585,22 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
                 value => serde_json::from_str(value.as_str()?)?,
             };
             g.exchanges.insert(row.get(0)?, book);
+        }
+        let mut accounts = db.prepare("SELECT station,pilot,data FROM station_accounts")?;
+        let mut rows = accounts.query([])?;
+        while let Some(row) = rows.next()? {
+            let book = g
+                .exchanges
+                .get_mut(row.get_ref(0)?.as_str()?)
+                .context("missing account station")?;
+            let account = serde_json::from_value(wire::decode(row.get_ref(2)?.as_blob()?)?)?;
+            ensure!(
+                book.accounts
+                    .insert(usize::try_from(row.get::<_, i64>(1)?)?, account)
+                    .is_none(),
+                "duplicate station account"
+            );
+            book.separate_accounts = true;
         }
         g.jobs = load_jobs(db)?;
     }

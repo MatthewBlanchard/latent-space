@@ -16,6 +16,14 @@ assert.ok(complete.trim(), "no run header yet, setup may still be in progress");
 const lines = complete.trim().split("\n").map(line => JSON.parse(line));
 const start = lines.shift();
 const historyWaves = start.historyWaves ?? 0;
+const storedAt = start.storedAt ?? 0;
+assert.ok(Number.isSafeInteger(storedAt) && storedAt >= 0 && storedAt < start.orgs);
+const opening = {
+  extraStationAccounts: storedAt * start.pilots,
+  openMs: start.openMs,
+  syncBytes: start.syncBytes,
+  initialBytes: start.initialBytes,
+};
 assert.ok(Number.isSafeInteger(historyWaves) && historyWaves >= 0);
 const end = !progress || lines.at(-1)?.verifiedAfterRestart === true ? lines.pop() : undefined;
 if (!progress) {
@@ -96,7 +104,7 @@ if (progress) {
   console.log(JSON.stringify({
     scope: "Completed waves only. Excludes setup, between-wave costs and restart audit.",
     verifiedAfterRestart: false,
-    historyWaves,
+    historyWaves, opening,
     pilots: start.pilots, subscribers: start.subscribers,
     firstWave: from, lastWave: lines.length, activeSeconds: seconds,
     fleetReplies: fleetReplies(waves, start.orgs),
@@ -158,7 +166,7 @@ function finalReport() {
     };
   }
   const report = {
-    historyWaves,
+    historyWaves, opening,
     pilots: start.pilots,
     subscribers: start.subscribers,
     waves: end.waves,

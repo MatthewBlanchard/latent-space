@@ -67,7 +67,33 @@ export function routes(chart, orgs) {
   });
 }
 
-export function prepare(path, plans, reserve) {
+// Spread inactive holdings across the same markets the active traders use.
+// Never change a pilot's working account or the active recipes' ore supply.
+function* holdings(plans, stations) {
+  const markets = plans.length / 100;
+  assert.ok(Number.isInteger(stations) && stations >= 0 && stations < markets);
+  if (!stations) return;
+  for (const [id, { home }] of plans.entries()) {
+    const start = (id + 1) % markets;
+    for (let i = 0, n = 0; n < stations; i++) {
+      const system = (start + i) % markets;
+      if (system === home) continue;
+      yield { id, system, units: 1 + (id + system) % 50 };
+      n++;
+    }
+  }
+}
+
+export function verifyHoldings(clients, plans, stations) {
+  for (const { id, system, units } of holdings(plans, stations)) {
+    const account = clients[Math.floor(id / 100)].account(system, "Port", id);
+    assert.equal(account.goods.plate, units);
+    assert.equal(account.credits, 0);
+    assert.deepEqual(account.orders, []);
+  }
+}
+
+export function prepare(path, plans, reserve, stations = 0) {
   seed(path, plans.length);
   const db = new DatabaseSync(path);
   const ports = new Map(),
@@ -114,6 +140,11 @@ export function prepare(path, plans, reserve) {
       "UPDATE definitions SET catalog=json_set(catalog,'$.items.ore.field_stock',cast(? as integer))",
     ).run(field + stock);
     db.prepare("UPDATE materials SET field=? WHERE item='ore'").run(field);
+    for (const { id, system, units } of holdings(plans, stations)) {
+      const { accounts } = ports.get(system);
+      assert.ok(!accounts[id]);
+      accounts[id] = { goods: { plate: units }, credits: 0 };
+    }
     const book = db.prepare("INSERT OR REPLACE INTO exchanges VALUES(?,?)");
     for (const [s, x] of ports) book.run(s + "/Port", JSON.stringify(x));
     const pump = db.prepare("INSERT OR REPLACE INTO fuel_depots VALUES(?,?)");

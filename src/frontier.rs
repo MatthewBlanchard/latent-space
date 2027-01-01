@@ -323,7 +323,7 @@ struct Trade {
     units: u32,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct Account {
+pub(crate) struct Account {
     #[serde(default)]
     ready_ms: u64,
     goods: Stock,
@@ -355,7 +355,11 @@ pub(crate) struct Exchange {
     usage: Stock,
     orders: Vec<Order>,
     history: VecDeque<Trade>,
-    accounts: BTreeMap<usize, Account>,
+    pub(crate) accounts: BTreeMap<usize, Account>,
+    #[serde(skip)]
+    pub(crate) separate_accounts: bool,
+    #[serde(skip)]
+    pub(crate) dirty_accounts: std::collections::BTreeSet<usize>,
     slots: BTreeMap<String, Vec<u64>>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -909,6 +913,9 @@ impl World {
                 }
             }
             for owner in std::mem::take(&mut x.changed_accounts) {
+                if x.separate_accounts {
+                    x.dirty_accounts.insert(owner);
+                }
                 changes["accounts"][owner.to_string()] = json!(x.accounts[&owner]);
             }
             patch["exchanges"][&key] = changes;
