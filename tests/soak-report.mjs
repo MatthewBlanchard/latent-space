@@ -96,7 +96,8 @@ if (progress) {
     worstWaveFromWriterUpperP95Ms: maximum("fromWriterUpperMs", 1),
     peakEndOfWaveBatches: peakBacklog,
     cpuSeconds: total("cpu"), processWrites: writes,
-    projectedProcessWritesTB30Days: writes * 2592000 / seconds / 1e12,
+    writeSyscallBytes: waves.every(w => w.writeChars !== undefined) ? total("writeChars") : undefined,
+    projectedProcessWritesTB30Days: writes > 0 ? writes * 2592000 / seconds / 1e12 : null,
     dbPlusWalGrowth: total("growth"), inbound: total("inbound"), outbound: total("outbound"),
     maxClockUncertaintyMs: maximum("clockUncertaintyMs"),
     runPeakMiB: maximum("peakMiB"),
@@ -156,6 +157,7 @@ function finalReport() {
     cpuSeconds: end.cpu,
     peakMiB: end.peakMiB,
     processWrites: end.written,
+    writeSyscallBytes: end.writeChars,
     dbPlusWalGrowth: end.growth,
     retainedPagesBytes: end.pages,
     inbound: end.inbound,
@@ -166,7 +168,8 @@ function finalReport() {
       ...transport,
       payloadGB: +(monthly(end.outbound) / 1e9).toFixed(2),
       receiptStorageGB: +(monthly(end.pages.receipts + (end.pages.receipt_plans ?? 0)) / 1e9).toFixed(2),
-      processWritesGB: +(monthly(end.written) / 1e9).toFixed(2),
+      // tmpfs reports zero physical writes even under a heavy SQLite workload.
+      processWritesGB: end.written > 0 ? +(monthly(end.written) / 1e9).toFixed(2) : null,
       assumptions:
         "Constant measured rates and combined receipt and plan bytes per order. Event history is capped. Other tables, WAL, maintenance, backup space and initial sync are excluded. " +
         (net ? "TCP payload includes framing and TLS. IPv4 budget assumes 1500 MTU and 52 header bytes per segment." : "Payload excludes framing and TLS."),

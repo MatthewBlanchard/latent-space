@@ -1682,3 +1682,52 @@ Use the ordinary report without `--progress` for the complete run, including tim
 In the paced TLS run of `a0e09ed` with 10,000 pilots and 100 subscribed Orgs, waves 5, 7 and 8 of the first nine reached 50 ms receipt p95 while other benchmarks shared the SSD. After those workloads exited, waves 10–12 measured 64.31 / 83.97, 41.75 / 50.02 and 44.76 / 60.48 ms receipt p95 / p99. All three ended with zero pending batches. Removing the competing benchmarks was insufficient to eliminate misses.
 
 Those three waves used 27.89 CPU seconds over 244.56 active seconds and reached a process high-water mark of 131.6 MiB. Process writes totaled 1,054.15 MB (11.17 TB per 30 days at that rate), with 1.53 MB of database plus WAL growth. Application traffic totaled 0.31 MB in and 52.61 MB out. These observations exclude between-wave overhead, transport framing and the final audit. The later waves use an already populated database, so this is not a controlled comparison with a fresh run.
+
+### Reducing repeated writes for fleets and station books
+
+On the 10,000-pilot storage soak, a 160-second sample identified 72,218 of 149,312 WAL frames as pilot pages and 21,923 as exchange pages. The mapping used a read-only sample of the WAL and SQLite dbstat on copies of the checkpointed database. Page reuse, timing and unknown pages make these approximate.
+
+The updated writer groups up to 16 adjacent pilots when at least eight change together and at most eight distinct runs of records remain. Full record equality determines reuse. Every member keeps its own absolute deadline and tie-break ordinal. Blocks with more than 12 runs or more than 1,920 encoded bytes split into individual rows. This bounds rewriting when a fleet disperses. Changes, queue edits, receipts and replay remain in their original transactions. The initial world builder still writes editable JSON. Active books between 1 KiB and 16 MiB use LZ4 when it saves space. The station key index stays in place across book updates.
+
+These release runs used the same 10,000 pilots, 100 subscribed SDK connections, two real-time waves, seed, routes and Linux tmpfs. The baseline is the server at `5353597`. The pilot-only trial used grouping without the split thresholds or exchange changes. All builds used the updated measurement script. Run from a checkout on tmpfs with `target/` on tmpfs, setting `AGENTIC_BIN` to each release binary in turn.
+
+```sh
+SPREAD_MS=1000 WAVES=2 bash tests/soak-tls.sh 10000 > paced.jsonl
+WAVES=2 node tests/soak.mjs 10000 > burst.jsonl
+node tests/soak-report.mjs paced.jsonl
+node tests/soak-report.mjs burst.jsonl
+```
+
+The SSD remained dedicated to the older soak among these benchmarks. CPU was shared. Linux `wchar` counts bytes issued through write system calls including non-file descriptors. On tmpfs `write_bytes` was zero, so these runs cannot estimate SSD writes, power-loss durability or VPS latency. SQLite retained FULL synchronous mode. The report leaves the monthly disk projection empty when no physical writes were recorded. Traffic in the table is application payload.
+
+| Traffic and build | Wall s | CPU s | Peak MiB | wchar MB | DB + WAL growth MB | In MB | Out MB | Receipt p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Paced baseline | 163.07 | 8.84 | 111.5 | 364.623 | 25.129 | 0.203 | 35.77 | 46.53 / 60.07, 22.88 / 23.37 |
+| Paced repeat baseline | 163.09 | 16.85 | 119.0 | 373.096 | 25.215 | 0.203 | 36.645 | 43.32 / 62.48, 38.72 / 42.68 |
+| Paced pilot only | 163.12 | 16.74 | 117.2 | 221.822 | 22.907 | 0.203 | 37.105 | 41.21 / 50.29, 45.41 / 56.34 |
+| Paced updated | 163.08 | 15.17 | 116.6 | 191.935 | 22.676 | 0.203 | 36.314 | 40.83 / 66, 38.92 / 55.64 |
+| Burst baseline | 161.32 | 5.95 | 137.6 | 307.197 | 25.754 | 0.203 | 26.52 | 34.91 / 36.94, 30.55 / 31.88 |
+| Burst pilot only | 161.34 | 5.67 | 135.1 | 168.184 | 22.642 | 0.203 | 26.316 | 32.45 / 35.71, 44.74 / 46.24 |
+| Burst updated | 161.33 | 5.78 | 138.6 | 139.777 | 22.541 | 0.203 | 26.6 | 35.12 / 38.56, 42.7 / 44.5 |
+
+The first paced baseline overlapped a local compilation. Repeating it after compilation changed CPU time substantially. The updated server issued 47–49% fewer bytes than the two paced baselines and 54.5% fewer in bursts. The CPU comparison is inconclusive. Retained pilot pages in the paced run fell from 2.70 MB to 0.52 MB and exchange pages from 0.44 MB to 0.10 MB plus a 2 KiB station index. Retry receipts and plans still accumulate. The updated paced run sent 41.15 MB over TCP with TLS framing. No monthly cost claim follows from this short comparison.
+
+Every run verified the count of 20,000 receipts, the final queues, balances, goods, fuel and retained history after restart. All waves ended with zero pending batches. All seven runs had identical counts by activity. Rates below use the entire measured interval.
+
+| Activity | Count | Paced baseline/s | Repeat/s | Paced pilot only/s | Paced updated/s | Burst baseline/s | Burst pilot only/s | Burst updated/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Build | 8000 | 49.06 | 49.05 | 49.04 | 49.06 | 49.59 | 49.59 | 49.59 |
+| Deposit | 35664 | 218.70 | 218.67 | 218.64 | 218.69 | 221.07 | 221.05 | 221.07 |
+| Dock | 71832 | 440.49 | 440.44 | 440.37 | 440.48 | 445.26 | 445.23 | 445.26 |
+| Fly | 107832 | 661.24 | 661.17 | 661.07 | 661.23 | 668.41 | 668.36 | 668.41 |
+| Gather | 71328 | 437.40 | 437.35 | 437.28 | 437.39 | 442.14 | 442.10 | 442.14 |
+| Jump | 336 | 2.06 | 2.06 | 2.06 | 2.06 | 2.08 | 2.08 | 2.08 |
+| Limit | 8000 | 49.06 | 49.05 | 49.04 | 49.06 | 49.59 | 49.59 | 49.59 |
+| Refuel | 18000 | 110.38 | 110.37 | 110.35 | 110.38 | 111.58 | 111.57 | 111.58 |
+| RepairHull | 168 | 1.03 | 1.03 | 1.03 | 1.03 | 1.04 | 1.04 | 1.04 |
+| Target | 336 | 2.06 | 2.06 | 2.06 | 2.06 | 2.08 | 2.08 | 2.08 |
+| Undock | 71832 | 440.49 | 440.44 | 440.37 | 440.48 | 445.26 | 445.23 | 445.26 |
+| WaitForIndustry | 8000 | 49.06 | 49.05 | 49.04 | 49.06 | 49.59 | 49.59 | 49.59 |
+| weapon | 168 | 1.03 | 1.03 | 1.03 | 1.03 | 1.04 | 1.04 | 1.04 |
+
+With no subscribers, four-worker release tests on tmpfs produced matching digests of ordered replay bytes and world state after restart on the baseline and updated builds. For 10,000 miners, database plus WAL growth during completion fell from 7.12 to 2.08 MB. For 10,000 navigation pilots spread across systems it stayed at 12.44 MB. A forced kill with one pending admission record returned all 10,000 original receipts after recovery. Allocation counts, physical I/O on the updated build and sustained VPS performance remain unmeasured.

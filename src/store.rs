@@ -5,6 +5,7 @@ mod checkpoint;
 mod controls;
 mod extraction;
 mod history;
+mod pilot_blocks;
 mod schema;
 mod workers;
 pub use controls::{Change, Edit};
@@ -46,7 +47,6 @@ struct Admission<'a, 'b> {
     last_actions: Option<(&'b [Action], i64, Vec<u8>)>,
     plan: rusqlite::CachedStatement<'a>,
     prior: rusqlite::CachedStatement<'a>,
-    pilot: rusqlite::CachedStatement<'a>,
     append: rusqlite::CachedStatement<'a>,
     event: rusqlite::CachedStatement<'a>,
     receipt: rusqlite::CachedStatement<'a>,
@@ -810,18 +810,12 @@ impl Store {
                     }
                 }
                 history.flush(db, *cursor)?;
-                let mut write = db.prepare_cached(schema::UPDATE_PILOT)?;
+                let pilots: Vec<_> = pilots.into_iter().collect();
+                pilot_blocks::save(db, w, &pilots)?;
                 let mut prune =
                     db.prepare_cached("DELETE FROM queue_batches WHERE pilot=? AND end_pos<=?")?;
-                let mut records: [(Option<&crate::PilotRecord>, Vec<u8>); RECORD_SLOTS] = Default::default();
                 for id in pilots {
                     let p = &w.pilots[id];
-                    let (previous, data) = &mut records[record_slot(p)];
-                    if *previous != Some(&p.record) {
-                        *data = wire::encode_typed(&p.record)?;
-                        *previous = Some(&p.record);
-                    }
-                    schema::write_record(&mut write, id, p, data)?;
                     prune.execute(params![id as i64, i64::try_from(p.record.queue_cursor)?])?;
                 }
                 for key in bins {
@@ -834,7 +828,7 @@ impl Store {
                     schema::checkpoint_containers(db, g)?;
                 }
                 if station_dirty || frontier_dirty {
-                    schema::checkpoint_industry(db, &mut w.industry)?;
+                    schema::checkpoint_industry(db, &mut w.industry, false)?;
                 }
                 for id in items {
                     let changed = db.execute(
@@ -927,7 +921,6 @@ impl Store {
                      FROM receipts r LEFT JOIN receipt_plans p ON p.id=r.plan_id
                      WHERE pilot=? AND request_id=?",
                 )?,
-                pilot: db.prepare_cached(schema::UPDATE_PILOT)?,
                 append: db.prepare_cached(schema::APPEND_SQL)?,
                 event: db.prepare_cached("INSERT INTO events(id,data) VALUES(?,?)")?,
                 receipt: db.prepare_cached("INSERT INTO receipts(pilot,request_id,plan_id,revision,first_id,cursor,at_ms) VALUES(?,?,?,?,?,?,?)")?,
@@ -935,7 +928,8 @@ impl Store {
             // Admission changes only the addressed pilot's queue. A cached
             // pilot stays valid until another submission for that pilot, which
             // always selects the same slot and explicitly bypasses reuse.
-            let mut records: [(Option<usize>, Vec<u8>, usize); RECORD_SLOTS] = Default::default();
+            let mut records: [(Option<usize>, usize); RECORD_SLOTS] = Default::default();
+            let mut dirty = Vec::with_capacity(batches.len());
             for b in batches {
                 let before = *cursor;
                 replies.push(Self::accept(&mut statements, w, cursor, now, b)?);
@@ -943,34 +937,34 @@ impl Store {
                     continue; // Retry or rejection. No new state to persist or publish.
                 }
                 let pilot = &w.pilots[b.pilot];
-                let (previous, data, packet_index) = &mut records[record_slot(pilot)];
+                dirty.push(b.pilot);
+                if !streaming {
+                    continue;
+                }
+                let (previous, packet_index) = &mut records[record_slot(pilot)];
                 let same = previous
                     .filter(|&id| id != b.pilot)
                     .map(|id| &w.pilots[id])
                     .filter(|prior| prior.record == pilot.record);
-                if same.is_none() {
-                    *data = wire::encode_typed(&pilot.record)?;
-                }
-                // Deadlines and tie-break ordinals are always pilot-specific.
-                schema::write_record(&mut statements.pilot, b.pilot, pilot, data)?;
-                if streaming {
-                    // The view also includes the queue head and pending count.
-                    // Catalog and simulation time are fixed for the group.
-                    let packet = if same.is_some_and(|p| {
-                        p.pending() == pilot.pending() && p.queue.front() == pilot.queue.front()
-                    }) {
-                        updates[*packet_index].1.clone()
-                    } else {
-                        let mut packet = wire::Record::new();
-                        packet.typed("state", &Self::pilot_state(w, b.pilot))?;
-                        packet.typed("at_ms", &now)?;
-                        packet.finish()
-                    };
-                    *packet_index = updates.len();
-                    updates.push((b.pilot, packet, None, pilot.record.org));
-                }
+                // The view also includes the queue head and pending count.
+                // Catalog and simulation time are fixed for the group.
+                let packet = if same.is_some_and(|p| {
+                    p.pending() == pilot.pending() && p.queue.front() == pilot.queue.front()
+                }) {
+                    updates[*packet_index].1.clone()
+                } else {
+                    let mut packet = wire::Record::new();
+                    packet.typed("state", &Self::pilot_state(w, b.pilot))?;
+                    packet.typed("at_ms", &now)?;
+                    packet.finish()
+                };
+                *packet_index = updates.len();
+                updates.push((b.pilot, packet, None, pilot.record.org));
                 *previous = Some(b.pilot);
             }
+            dirty.sort_unstable();
+            dirty.dedup();
+            pilot_blocks::save(db, w, &dirty)?;
             if let Some(expected) = expected {
                 ensure!(burst::matches(expected, &replies), "admission replay mismatch");
                 let base = *cursor - batches.len() as i64;

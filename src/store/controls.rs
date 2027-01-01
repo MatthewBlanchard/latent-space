@@ -216,7 +216,7 @@ impl Store {
             "DELETE FROM queue_batches WHERE pilot=? AND end_pos<=?",
             params![id as i64, p.record.queue_cursor as i64],
         )?;
-        schema::write_pilot(&mut db.prepare_cached(schema::UPDATE_PILOT)?, id, p)?;
+        super::pilot_blocks::save(db, w, &[id])?;
         *cursor += 1;
         let event = json!({"type":"queue_edited","cursor":*cursor,"at_ms":now,"pilot":id,"edit":edit,"revision":p.record.revision,"pilot_state":Self::pilot_state(w,id)});
         let data = wire::encode(&event);

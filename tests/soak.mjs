@@ -48,6 +48,7 @@ const peak = { pilots: 0, actions: 0 };
 const clock = () => performance.now();
 function measure() {
   const stat = sample(host);
+  const io = readFileSync("/proc/" + host.pid + "/io", "utf8");
   return {
     ...stat,
     inbound,
@@ -58,11 +59,10 @@ function measure() {
           /VmRSS:\s+(\d+)/,
         )[1],
       ) / 1024,
-    writes: Number(
-      readFileSync("/proc/" + host.pid + "/io", "utf8").match(
-        /^write_bytes: (\d+)/m,
-      )[1],
-    ),
+    writes: Number(io.match(/^write_bytes: (\d+)/m)[1]),
+    // Includes non-file writes. Useful for comparing write calls on tmpfs
+    // where Linux reports no physical writes. Never substitute for write_bytes.
+    writeChars: Number(io.match(/^wchar: (\d+)/m)[1]),
     size: ["", "-wal"].reduce(
       (s, x) => s + (statSync(path + x, { throwIfNoEntry: false })?.size ?? 0),
       0,
@@ -276,6 +276,7 @@ async function runWave(wave) {
       rssMiB: end.rssMiB,
       peak,
       written: end.writes - before.writes,
+      writeChars: end.writeChars - before.writeChars,
       growth: end.size - before.size,
       size: end.size,
       inbound: end.inbound - before.inbound,
@@ -389,6 +390,7 @@ benchmark: try {
       rssMiB: end.rssMiB,
       peak,
       written: end.writes - start.writes,
+      writeChars: end.writeChars - start.writeChars,
       growth: end.size - start.size,
       inbound: end.inbound - start.inbound,
       outbound: end.outbound - start.outbound,
