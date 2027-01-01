@@ -54,6 +54,20 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
   function intel(id) {
     const v = seen.get(id);
     if (!v) return;
+    // Expand only when the SDK consumer reads this observation. Most fleet
+    // updates are replaced before a player opens the tactical view.
+    if (v.contactRuns) {
+      const contacts = [];
+      for (const [first, last, place, ship] of v.contactRuns) {
+        if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) ||
+            first < 0 || last < first || last - first >= v.count - contacts.length)
+          throw Error("Invalid contact range");
+        for (let id = first; id <= last; id++) contacts.push([id, place, ship]);
+      }
+      if (contacts.length !== v.count) throw Error("Incomplete contact list");
+      v.contacts = contacts;
+      delete v.contactRuns;
+    }
     return {
       ...v,
       lastObserved: v.at,
