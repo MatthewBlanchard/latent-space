@@ -97,7 +97,9 @@ impl Store {
                 || b.invalid_request().is_some()
                 || r.revision >= i64::MAX as u64
                 || r.queue_end > i64::MAX as u64 - b.actions.len() as u64
-                || (r.queue_end != 0 && prior.exists(params![b.pilot as i64, b.request_id])?)
+                || (r.queue_end != 0
+                    && prior
+                        .exists(params![b.pilot as i64, receipt_key(b.pilot, &b.request_id)])?)
             {
                 return Ok(None);
             }
@@ -178,7 +180,8 @@ mod tests {
         let path = dir.path().join("burst.db");
         let copy = dir.path().join("copy.db");
         let mut store = Store::open(&path)?;
-        let batches = orders(2);
+        let mut batches = orders(2);
+        batches[1].request_id = "000000000000000000000000000000ab".into();
         let (accepted, _) = store.stage_burst(10, &batches)?.unwrap();
         // A backup can begin immediately after a durable acknowledgment.
         assert_eq!(backup(&path, &copy)?, 2);
@@ -187,7 +190,7 @@ mod tests {
             let mut s = Store::open(file)?;
             assert_eq!(s.cursor(), 2);
             assert_eq!(s.submit_encoded(10, &batches)?, accepted);
-            assert!(s.stage_burst(10, &batches)?.is_none());
+            assert!(s.stage_burst(10, &batches[1..])?.is_none());
             for (i, r) in accepted.iter().enumerate() {
                 assert_eq!(r, &Submission::Accepted(s.event(i as i64 + 1)?.unwrap()));
                 assert_eq!(s.inspect_queue(i)["entries"].as_array().unwrap().len(), 2);

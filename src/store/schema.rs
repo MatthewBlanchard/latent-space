@@ -175,11 +175,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 46;
+const VERSION: i64 = 49;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 47;
-pub(super) const STEAM: i64 = 48;
+pub(super) const SHARED: i64 = 50;
+pub(super) const STEAM: i64 = 51;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -249,7 +249,7 @@ pub(super) fn initialize(
         CREATE TABLE receipt_plans(id INTEGER PRIMARY KEY,actions BLOB NOT NULL);
         CREATE TABLE receipts(pilot INTEGER NOT NULL,request_id TEXT NOT NULL,
             plan_id INTEGER REFERENCES receipt_plans(id),revision INTEGER,first_id INTEGER,cursor INTEGER,at_ms INTEGER,edit BLOB,
-            PRIMARY KEY(pilot,request_id),
+            PRIMARY KEY(request_id,pilot),
             CHECK((plan_id IS NULL AND edit IS NOT NULL) OR
                   (plan_id IS NOT NULL AND edit IS NULL AND revision IS NOT NULL AND
                    first_id IS NOT NULL AND cursor IS NOT NULL AND at_ms IS NOT NULL))) WITHOUT ROWID;

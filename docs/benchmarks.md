@@ -1732,6 +1732,66 @@ Every run verified the count of 20,000 receipts, the final queues, balances, goo
 
 With no subscribers, four-worker release tests on tmpfs produced matching digests of ordered replay bytes and world state after restart on the baseline and updated builds. For 10,000 miners, database plus WAL growth during completion fell from 7.12 to 2.08 MB. For 10,000 navigation pilots spread across systems it stayed at 12.44 MB. A forced kill with one pending admission record returned all 10,000 original receipts after recovery. Allocation counts, physical I/O on the updated build and sustained VPS performance remain unmeasured.
 
+### Receipt locality and repeated orders
+
+The primary key now groups identical text IDs across pilots. The SDK's
+32-character lowercase hex IDs are stored as 16 bytes with a four-byte pilot
+prefix to preserve locality for uncorrelated IDs. SQLite distinguishes these
+blobs from text, and the full pilot number remains in the key. Other random
+text formats can touch more pages than before. The writer also reuses up to
+16 exact recent plans between transactions. A failed write drops that cache.
+The receipt, queue, replay and FULL WAL commit guarantees are unchanged.
+
+Run both binaries with the same harness and a fresh tmpfs database each time.
+The default uses one ID per wave. Set `REQUEST_IDS=unique` to generate
+reproducible, distinct 32-digit hex IDs before the admission timer.
+
+```sh
+for mode in shared unique; do
+  REQUEST_IDS=$mode AGENTIC_BENCH_RATE=50 WAVES=10 node tests/soak.mjs 10000
+done
+REQUEST_IDS=unique WAVES=1 node tests/soak.mjs 10000 --crash
+REQUEST_IDS=unique SPREAD_MS=1000 WAVES=2 bash tests/soak-tls.sh 10000
+```
+
+Each accelerated run used 10,000 pilots and 100 subscribed connections.
+All four recovered 100,000 receipts after restart with zero end-of-wave
+backlog. Linux reported zero physical writes on tmpfs. Write calls include
+non-file bytes. Growth includes the WAL. Receipt storage includes plans.
+
+| IDs and build | Wall / CPU s | Peak MiB | Write calls MB | Growth MB | Receipts MB | In / out MB | Worst wave p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shared b5610fd | 29.07 / 18.34 | 181.0 | 640.60 | 26.77 | 4.57 | 1.02 / 117.40 | 975.29 / 1040.48 |
+| Shared updated | 28.67 / 18.29 | 189.2 | 608.90 | 23.27 | 3.53 | 1.02 / 117.56 | 48.36 / 49.88 |
+| Unique b5610fd | 29.71 / 19.80 | 178.1 | 706.45 | 28.21 | 7.52 | 26.75 / 123.49 | 1341.62 / 2126.31 |
+| Unique updated | 29.97 / 20.29 | 178.3 | 686.05 | 24.43 | 4.97 | 26.75 / 122.51 | 2069.90 / 2180.21 |
+
+The accelerated test stresses history growth. Simulated deadlines can
+overtake admission, especially with unique IDs, so use real time for the
+50 ms gate. Each run completed 2,007,480 activities. Divide these counts by
+the wall seconds above for activity rates. Both real-time waves together
+completed one fifth of each count.
+
+| Limit | Build | Undock | WaitForIndustry | Fly | Jump | Gather | Target | Weapon | Dock | Deposit | RepairHull | Refuel |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 40,000 | 40,000 | 359,160 | 40,000 | 539,160 | 1,680 | 356,640 | 1,680 | 840 | 359,160 | 178,320 | 840 | 90,000 |
+
+| Unique IDs over TLS | Wall / CPU s | Peak MiB | Write calls MB | Growth MB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| b5610fd | 163.14 / 12.91 | 127.08 | 171.13 | 21.19 | 5.35 / 37.04 | 42.54 / 47.56, 18.40 / 24.52 |
+| Key change alone | 163.13 / 14.77 | 128.02 | 171.39 | 20.90 | 5.35 / 36.87 | 57.95 / 81.80, 38.86 / 43.58 |
+| Key and plan reuse | 163.09 / 13.48 | 127.41 | 170.55 | 20.66 | 5.35 / 36.78 | 23.84 / 29.10, 36.77 / 49.60 |
+
+Each paced run verified 20,000 receipts after restart with no end-of-wave
+backlog. CPU increased by 0.57 s with both changes. Synchronized crash tests
+missed 50 ms at 77.59, 75.01 and 79.44 ms p95 respectively. All 10,000
+retries in each run returned the original receipts. Indexing had finished at
+kill time. The Rust backup test separately covers a pending log. CPU was
+shared with an SSD soak, and part of the baseline overlapped compilation.
+These short comparisons measure application payload and retained storage.
+Physical SSD writes, host contention, allocation counts and sustained
+latency on this revision still need measurement.
+
 ### Durable command scheduling and acceptance history on SSD
 
 The writer now starts a lone 100-pilot request with a 3 ms batching window. Concurrent requests can extend the window to 10 ms for 200 pilots and 21 ms for 500, measured from the oldest request. A scheduler notification recalculates the next deadline. A timer firing still executes due actions, and commands still catch up before admission. This avoids immediately running the scheduler again on its own commit notification. New acceptance packets use the same bounded replay blocks as completions. Rejections and retries do not consume cursors.
