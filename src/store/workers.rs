@@ -91,12 +91,30 @@ pub(super) fn run(
     let mut ids = Vec::with_capacity(limit);
     let mut observations = BTreeMap::new();
     // Stop at the first shared-state operation, even in the same system.
-    while ids.len() < limit
-        && let Some((due, id)) = w.queue_head()
-    {
+    let mut budget = limit;
+    while let Some((due, id)) = w.queue_head() {
         let p = &w.pilots[id];
         if due != at || !independent(w, p) {
             break;
+        }
+        // Do not split off a tiny second transaction for the end of a
+        // navigation wave. Preserve the first boundary of large waves.
+        if ids.len() == budget {
+            let extra = history::MAX_EVENTS as usize;
+            #[cfg(feature = "scheduler-bench")]
+            let fits = w.due.short_tail(at, extra);
+            #[cfg(not(feature = "scheduler-bench"))]
+            let fits = w
+                .due
+                .iter()
+                .rev()
+                .nth(extra)
+                .is_none_or(|std::cmp::Reverse((next, ..))| *next != at);
+            if budget != limit || !fits {
+                break;
+            }
+            budget += extra;
+            ids.reserve_exact(extra);
         }
         let system = p.record.system();
         let org = p.record.org;

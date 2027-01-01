@@ -5,7 +5,7 @@ use anyhow::Context;
 use std::collections::VecDeque;
 
 const MAX_BYTES: usize = 65536;
-const MAX_EVENTS: i64 = 64;
+pub(super) const MAX_EVENTS: i64 = 64;
 const BLOCK: u8 = 2;
 
 #[derive(Default)]

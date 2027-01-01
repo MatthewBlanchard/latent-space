@@ -2913,3 +2913,64 @@ logs retain only rounded p50, p95, p99 and maximum times. For those logs
 the report gives minimum and maximum possible counts using the measured
 percentile ranks. A value rounded to exactly the threshold is ambiguous.
 The existing per-wave p95 target is unchanged.
+
+### Settlement commit boundaries
+
+The writer normally commits after 512 settlement events. When an
+independent navigation batch reaches that boundary and at most 64 pilots
+remain at its deadline, the worker can finish the remaining navigation
+in the same FULL commit. It stops at the first different deadline or
+shared-state action. No extra timer or round trip is involved. A larger
+group retains the existing boundary. The experimental heap and worker
+schedulers lack ordered lookahead and retain the original limit.
+
+This Linux example reuses the soak fixture and routes. For a paired
+comparison, also copy the example and its Cargo target declaration to
+the parent. Build into separate target directories. Generate the fixture
+once and reuse it for all runs on the same filesystem.
+
+```sh
+cargo build --locked --release --features fleet-bench --bin agentic-space
+cargo build --locked --release --features admission-timing --example settlements
+node tests/settlement-fixture.mjs target/settlement-seed
+for group in 100 200 10000; do
+  target/release/examples/settlements target/settlement-seed "$group"
+done
+```
+
+Each run copies the seed, submits 10,000 orders and advances 90 simulated
+seconds. The paced cases admit 100 pilots every 10 ms or 200 every 20 ms.
+The burst admits everyone at once. The clock advances in 50 ms steps
+after admission. Each run checks 210,748 pilot updates including orders,
+zero final queue backlog and the recovered cursor. Compare the printed
+digest of the reopened state and latest 100,000 replay packets within
+each schedule. The callback counts private updates without a network
+listener. There are zero connections and subscribers. These measurements
+exclude feed delivery, background checkpointing and receipt expiry.
+
+Compared with 7da0a4e on local tmpfs. Medians from five alternating
+release trials per build per schedule. CPU covers the whole process,
+including setup and verification. Wall, syscall bytes and peak RSS
+end before reopen. Each schedule produced identical recovery and replay
+digests across all ten runs, with 214,848 cursors. All cases processed
+the same 200,748 pilot results in addition to the initial 10,000 orders.
+
+| Group | Build | Commits | Syscall bytes | CPU s | Wall s | Peak KiB | Receipt p95/p99 ms | Advance p95/p99 ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | Parent | 1136 | 48430120 | 0.924 | 0.776 | 53412 | 0.74/0.87 | 2.18/3.05 |
+| 100 | Trial | 1136 | 48453080 | 0.956 | 0.765 | 53420 | 0.92/1.04 | 2.27/2.94 |
+| 200 | Parent | 1235 | 46595632 | 0.903 | 0.752 | 52996 | 1.19/1.34 | 2.24/2.96 |
+| 200 | Trial | 1133 | 46017368 | 0.934 | 0.779 | 53124 | 1.24/1.33 | 2.27/3.08 |
+| 10000 | Parent | 448 | 33178928 | 1.002 | 0.755 | 52904 | 5.01/5.01 | 32.09/40.25 |
+| 10000 | Trial | 448 | 33178928 | 1.014 | 0.771 | 52920 | 4.93/4.93 | 31.71/44.11 |
+
+These are local call timings. A synchronized trial makes just one
+admission call. The 200-pilot case saved 102 commits and 1.24% of write
+syscall bytes. The 100-pilot case wrote 0.05% more bytes. CPU time rose
+in all three schedules. Burst advance p99 rose by 3.86 ms despite
+unchanged commit counts. A broader experiment that extended even the
+first batch of large waves increased the burst advance p99 from 37.02
+to 44.51 ms in its paired comparison. The navigation trial excludes
+that change. Tmpfs reported zero charged disk bytes. The readback
+digest and these local timings cannot verify SSD savings, socket
+latency or capacity on a shared VPS.
