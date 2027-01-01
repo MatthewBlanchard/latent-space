@@ -6,6 +6,7 @@ pub use containers::Source;
 pub(crate) mod combat;
 mod fuel;
 mod hives;
+mod holdings;
 
 pub(crate) mod geography;
 mod lines;
@@ -326,7 +327,7 @@ struct Trade {
 pub(crate) struct Account {
     #[serde(default)]
     ready_ms: u64,
-    goods: Stock,
+    goods: holdings::Holdings,
     credits: u64,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -489,20 +490,50 @@ fn pay(p: &mut PilotRecord, price: u64) -> Result<(), Failure> {
         })?;
     Ok(())
 }
+// Use the same field set for live updates and direct snapshot encoding.
+#[derive(Serialize)]
+struct AccountView<'a> {
+    credits: u64,
+    goods: &'a holdings::Holdings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<&'a lines::Line>,
+    orders: &'a [u64],
+    ready_ms: u64,
+}
+
 impl Exchange {
-    pub(crate) fn account_view(&self, id: usize) -> Value {
-        let mut account = json!(self.accounts[&id]);
-        if let Some(line) = self.lines.get(&id) {
-            account["line"] = json!(line);
+    fn account_view<'a>(&'a self, id: usize, orders: &'a [u64]) -> AccountView<'a> {
+        let account = &self.accounts[&id];
+        AccountView {
+            credits: account.credits,
+            goods: &account.goods,
+            line: self.lines.get(&id),
+            orders,
+            ready_ms: account.ready_ms,
         }
-        account["orders"] = json!(
-            self.orders
-                .iter()
-                .filter(|o| o.owner == Some(id))
-                .map(|o| o.id)
-                .collect::<Vec<_>>()
-        );
-        account
+    }
+
+    // During a full restore, group orders in book order once per station.
+    // The live path usually updates only one or two accounts.
+    pub(crate) fn restore_accounts(
+        &self,
+        mut put: impl FnMut(usize, axum::body::Bytes),
+    ) -> anyhow::Result<()> {
+        let mut owned = BTreeMap::<usize, Vec<u64>>::new();
+        for order in &self.orders {
+            if let Some(id) = order.owner {
+                owned.entry(id).or_default().push(order.id);
+            }
+        }
+        for &id in self.accounts.keys() {
+            let orders = owned.get(&id).map_or(&[][..], Vec::as_slice);
+            let bytes = crate::wire::encode_typed(&self.account_view(id, orders))?;
+            put(
+                id,
+                axum::body::Bytes::from(bytes.into_boxed_slice()).slice(1..),
+            );
+        }
+        Ok(())
     }
 
     const HISTORY_LIMIT: usize = 128;
@@ -594,7 +625,7 @@ impl Exchange {
             self.changed_accounts.insert(id);
             let a = self.accounts.entry(id).or_default();
             if order.buy {
-                *a.goods.entry(order.item.clone()).or_default() += qty;
+                *a.goods.balance(&order.item) += qty;
                 a.credits += u64::from(order.price - price) * u64::from(qty);
             } else {
                 a.credits += u64::from(price) * u64::from(qty);
@@ -992,7 +1023,7 @@ impl World {
                     if self.catalog.items.contains_key(k) {
                         *g.crafted.entry(k.clone()).or_default() += u64::from(*n);
                     }
-                    *account.goods.entry(k.clone()).or_default() += n;
+                    *account.goods.balance(k) += n;
                 }
                 for (k, n) in &recipe.inputs {
                     if self.catalog.items.get(k).is_some_and(|i| !i.manufactured) {
@@ -1076,7 +1107,7 @@ impl World {
                     if *buy {
                         pay(p, u64::from(*units) * u64::from(*price))?;
                     } else {
-                        take(&mut a.goods, item, *units)?;
+                        a.goods.take(item, *units)?;
                     }
                     g.serial += 1;
                     let trades_before = x.executions.len();
@@ -1112,7 +1143,7 @@ impl World {
                     let amount = *units;
                     if matches!(c, Load { .. }) {
                         p.check_fill(&self.catalog.ships[&p.ship], amount)?;
-                        take(&mut a.goods, item, *units)?;
+                        a.goods.take(item, *units)?;
                         p.fuel += amount;
                     } else {
                         let fuel = p.fuel.checked_sub(amount).ok_or(Failure::NoFuel)?;
@@ -1143,11 +1174,11 @@ impl World {
                         &mut p.profile_mut().freight
                     };
                     if matches!(c, Load { .. }) {
-                        take(&mut a.goods, item, *units)?;
+                        a.goods.take(item, *units)?;
                         *cargo.entry(item.clone()).or_default() += units;
                     } else {
                         take(cargo, item, *units)?;
-                        *a.goods.entry(item.clone()).or_default() += units;
+                        *a.goods.balance(item) += units;
                     }
                 }
             }
@@ -1167,7 +1198,7 @@ impl World {
                 let o = x.orders.swap_remove(i);
                 x.updates.push((o.id, None));
                 if !o.buy {
-                    *a.goods.entry(o.item).or_default() += o.units;
+                    *a.goods.balance(&o.item) += o.units;
                 }
             }
             Collect => {
@@ -1213,7 +1244,7 @@ impl World {
                         .ok_or(Failure::CreditOverflow)?,
                 )?;
                 for (k, n) in &recipe.inputs {
-                    take(&mut a.goods, k, *n)?;
+                    a.goods.take(k, *n)?;
                 }
                 if let Some(c) = &mut x.district {
                     c.tax(recipe.fee);
@@ -1257,7 +1288,7 @@ impl World {
                     "empty excess fuel or fit a module first",
                 )?;
                 let old = p.profile_mut().fitted.take().unwrap();
-                *a.goods.entry(old).or_default() += 1;
+                *a.goods.balance(&old) += 1;
             }
             Fit(name) => {
                 let hull = &self.catalog.ships[&p.ship];
@@ -1275,9 +1306,9 @@ impl World {
                     ),
                     "unknown fitting",
                 )?;
-                take(&mut a.goods, name, 1)?;
+                a.goods.take(name, 1)?;
                 if let Some(old) = p.profile_mut().fitted.replace(name.clone()) {
-                    *a.goods.entry(old).or_default() += 1;
+                    *a.goods.balance(&old) += 1;
                 }
             }
             Commission | CommissionHull(_) => {
@@ -1302,7 +1333,7 @@ impl World {
                         && p.fuel <= self.catalog.ships[hull].fuel_capacity,
                     "invalid hull capacity",
                 )?;
-                take(&mut a.goods, item, 1)?;
+                a.goods.take(item, 1)?;
                 p.profile_mut().wear = 0;
                 p.ship = hull.into();
                 p.profile_mut().damage = 0;
@@ -1312,7 +1343,7 @@ impl World {
                     g.caps.get(&p.org).copied().unwrap_or(10) < 100,
                     "Org at hard cap",
                 )?;
-                take(&mut a.goods, "habitat", 1)?;
+                a.goods.take("habitat", 1)?;
                 let cap = g.caps.entry(p.org).or_insert(10);
                 *cap = (*cap + 10).min(100);
             }
@@ -1699,7 +1730,13 @@ impl FeedChanges {
         }
         for (key, id) in self.accounts {
             let x = &g.exchanges[&key];
-            let account = x.account_view(id);
+            let orders: Vec<_> = x
+                .orders
+                .iter()
+                .filter(|o| o.owner == Some(id))
+                .map(|o| o.id)
+                .collect();
+            let account = json!(x.account_view(id, &orders));
             send(
                 Some(w.pilots[id].record.org),
                 format!("account/{key}/{id}"),

@@ -466,6 +466,19 @@ impl Hub {
             }
         }
     }
+    pub(super) fn restore_fleet(&self, store: &Store) -> Result<()> {
+        store.restore_fleet(|org, key, value| self.restore(org, key, value))?;
+        store.restore_accounts(|org, station, id, body| {
+            self.orgs[org]
+                .log
+                .lock()
+                .unwrap()
+                .accounts
+                .entry(station.to_owned())
+                .or_default()
+                .insert(id, body);
+        })
+    }
     pub(super) fn restore(&self, org: usize, key: String, value: Value) {
         self.register(org, &key);
         self.orgs[org]

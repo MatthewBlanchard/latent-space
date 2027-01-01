@@ -84,16 +84,27 @@ function* holdings(plans, stations) {
   }
 }
 
-export function verifyHoldings(clients, plans, stations) {
+// Use non-ore items so the mining audit and recipe inputs remain unchanged.
+function holdingsStock(id, system, plate, varied) {
+  if (!varied) return { plate };
+  return {
+    plate,
+    circuit: 1 + (id * 19 + system) % 1031,
+    parts: 1 + (id * 17 + system * 7) % 881,
+    fuel: 1 + (id + system * 29) % 3001,
+  };
+}
+
+export function verifyHoldings(clients, plans, stations, varied = false) {
   for (const { id, system, units } of holdings(plans, stations)) {
     const account = clients[Math.floor(id / 100)].account(system, "Port", id);
-    assert.equal(account.goods.plate, units);
+    assert.deepEqual(account.goods, holdingsStock(id, system, units, varied));
     assert.equal(account.credits, 0);
     assert.deepEqual(account.orders, []);
   }
 }
 
-export function prepare(path, plans, reserve, stations = 0) {
+export function prepare(path, plans, reserve, stations = 0, varied = false) {
   seed(path, plans.length);
   const db = new DatabaseSync(path);
   const ports = new Map(),
@@ -143,7 +154,7 @@ export function prepare(path, plans, reserve, stations = 0) {
     for (const { id, system, units } of holdings(plans, stations)) {
       const { accounts } = ports.get(system);
       assert.ok(!accounts[id]);
-      accounts[id] = { goods: { plate: units }, credits: 0 };
+      accounts[id] = { goods: holdingsStock(id, system, units, varied), credits: 0 };
     }
     const book = db.prepare("INSERT OR REPLACE INTO exchanges VALUES(?,?)");
     for (const [s, x] of ports) book.run(s + "/Port", JSON.stringify(x));

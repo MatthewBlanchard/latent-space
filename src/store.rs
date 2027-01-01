@@ -462,6 +462,20 @@ impl Store {
         }
         self.exchange_listener = Some(Box::new(publish));
     }
+    pub fn restore_accounts(
+        &self,
+        mut put: impl FnMut(usize, &str, usize, axum::body::Bytes),
+    ) -> Result<()> {
+        if let Some(g) = self.world.galaxy() {
+            for (station, book) in &g.exchanges {
+                book.restore_accounts(|id, body| {
+                    put(self.world.pilots[id].record.org, station, id, body);
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn restore_fleet(&self, mut put: impl FnMut(usize, String, Value)) -> Result<()> {
         for (id, pilot) in self.world.pilots.iter().enumerate() {
             let org = pilot.record.org;
@@ -471,19 +485,6 @@ impl Store {
                 format!("pilot/{id}"),
                 json!({"state":Self::pilot_state(&self.world,id)}),
             );
-        }
-        // Seed one private balance at a time. Restored state predates
-        // this feed generation and never needs a replay entry.
-        if let Some(g) = self.world.galaxy() {
-            for (station, book) in &g.exchanges {
-                for &id in book.accounts.keys() {
-                    put(
-                        self.world.pilots[id].record.org,
-                        format!("account/{station}/{id}"),
-                        book.account_view(id),
-                    );
-                }
-            }
         }
         for (location, stock) in &self.world.storage {
             let org = self

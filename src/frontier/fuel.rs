@@ -541,7 +541,8 @@ mod tests {
                 ("ice".into(), 20),
                 ("tanker".into(), 1),
                 ("fuel".into(), 400),
-            ]);
+            ])
+            .into();
             if raw {
                 // Give destination refining every advantage, including a reserve at home.
                 for trip in 0..2 {

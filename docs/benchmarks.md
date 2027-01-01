@@ -3257,3 +3257,64 @@ still carry full account keys.
 | Burst | 376.07 | 80.66 | 2.54 | 205.86 | 41.99 | 20.26 | 15.41 | 25.07 | 26.46 | 3.46 |
 | Paced | 405.50 | 81.58 | 6.15 | 195.55 | 49.68 | 17.01 | 19.91 | 12.36 | 14.84 | 3.39 |
 | Warm paced | 440.69 | 81.60 | 6.66 | 203.56 | 46.32 | 2.38 | 19.99 | 18.30 | 22.87 | 0.17 |
+
+### Compact station inventories and startup
+
+Compare `3e61377` with the compact implementation using the login commands
+above, the same SDK, and three runs per build and size. For a less repetitive
+case, also run `STORED_AT=10 node tests/holdings-login.mjs --varied`.
+This adds circuit, parts and fuel balances with different quantities to
+each seeded plate inventory. All four stacks are checked through the SDK.
+
+Station inventories now keep stack counts in a sorted vector. Insertions
+and deletions can shift other stacks in that account, so this favors small
+inventories. The serialized form remains an ordered map. During startup,
+each station groups its orders by pilot in a single pass and writes account
+views directly to the private feed without building a JSON tree per account.
+Live settlements and restored accounts use the same fields.
+
+Local release medians on tmpfs, with 100 subscribed clients on 10,000 pilots.
+Idle RSS is measured before the clients connect. CPU includes server startup
+through login. Other local jobs overlapped these samples. The process time
+counter has 10 ms resolution. Small differences in timings are inconclusive.
+
+| Extra balances | Build | Boot ms | Idle MiB | Open ms | CPU s | Connected MiB | Login MB |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 0 | Before | 47.71 | 22.00 | 198.78 | 0.06 | 29.05 | 0.39 |
+| 0 | Compact | 41.62 | 22.28 | 191.92 | 0.06 | 29.85 | 0.39 |
+| 100,000 | Before | 137.19 | 82.55 | 501.65 | 0.18 | 91.24 | 0.72 |
+| 100,000 | Compact | 105.12 | 52.35 | 454.68 | 0.12 | 60.89 | 0.72 |
+| 100,000 varied | Before | 189.59 | 91.76 | 593.17 | 0.22 | 102.63 | 2.09 |
+| 100,000 varied | Compact | 147.90 | 73.63 | 525.10 | 0.18 | 84.81 | 2.09 |
+| 500,000 | Before | 588.49 | 333.61 | 1779.69 | 0.65 | 347.91 | 0.85 |
+| 500,000 | Compact | 365.87 | 181.17 | 1548.19 | 0.40 | 194.98 | 0.85 |
+
+All 24 login runs verified balances, isolation, replay and fresh login
+after withdrawal. Payload sizes were unchanged across builds for each
+fixture. Inventory variety was material to compression. The four-stack
+case sent 2.09 MB across all clients, compared with 0.72 MB for plates
+alone at the same count of 100,000 accounts.
+
+For gameplay, use the same `STORED_AT=10` one-wave commands above, without
+history warm-up. Each row is a single sample. These jobs overlapped other
+local benchmarks and builds. Writes and checkpoint columns are syscall
+bytes in MB. This test does not measure physical writes.
+
+| Build and submissions | Wall s | CPU s | Peak MiB | Writes | Growth MB | Outbound MB | SDK p95 ms | p99 ms | Checkpoint |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Before burst | 80.66 | 2.80 | 160.79 | 41.29 | 19.70 | 15.35 | 27.41 | 27.64 | 3.44 |
+| Compact burst | 80.69 | 2.49 | 170.44 | 42.45 | 20.64 | 15.49 | 38.47 | 39.04 | 3.49 |
+| Before paced | 81.59 | 3.95 | 189.11 | 49.76 | 16.71 | 20.14 | 15.45 | 28.29 | 3.49 |
+| Compact paced | 81.65 | 5.21 | 172.20 | 51.16 | 21.51 | 20.15 | 29.86 | 40.59 | 2.65 |
+| Before paced repeat | 81.61 | 5.84 | 194.68 | 49.60 | 17.24 | 20.06 | 34.72 | 59.03 | 3.24 |
+| Compact paced repeat | 81.61 | 5.16 | 171.34 | 49.46 | 17.10 | 20.08 | 23.76 | 26.67 | 3.24 |
+
+The paced repeat ran the builds consecutively without other local test
+jobs from this comparison. CPU and latency moved in the opposite direction
+from the overlapping paced samples. Neither comparison establishes a
+general latency or disk improvement. Connected memory was consistently
+lower with accumulated holdings, though peak memory during the burst rose
+by 9.65 MiB. All six samples completed the same activity counts listed
+above (200,748 events each), with zero end-of-wave backlog and successful
+restart verification. A separate accelerated three-wave check verified
+602,244 events and retained holdings after restart.

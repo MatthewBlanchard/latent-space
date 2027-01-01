@@ -8,6 +8,7 @@ import { testKey } from "./intent.mjs";
 import { routes, prepare, verifyHoldings } from "./soak-plans.mjs";
 import { sample, server } from "./world.mjs";
 
+const varied = process.argv.includes("--varied");
 const storedAt = Number(process.env.STORED_AT ?? 10);
 const dir = mkdtempSync("target/login-"), path = dir + "/world.sqlite";
 const keys = Array.from({length:101}, () => randomBytes(24).toString("hex"));
@@ -48,7 +49,7 @@ try {
   const plans = routes(scout.galaxy, 100);
   scout.close();
   await host.stop();
-  prepare(path, plans, 1, storedAt);
+  prepare(path, plans, 1, storedAt, varied);
   const start = performance.now();
   host = server(path, env);
   const url = await host.ready;
@@ -67,7 +68,7 @@ try {
   }
   await Promise.all(clients.map(c => c.ready));
   const openMs = performance.now() - start, connected = measure(), loginBytes = bytes;
-  verifyHoldings(clients, plans, storedAt);
+  verifyHoldings(clients, plans, storedAt, varied);
   const [legacy] = await readOrg(url, {});
   const [grouped] = await readOrg(url, {account_groups:true});
   assert.deepEqual(grouped, legacy);
@@ -83,7 +84,7 @@ try {
   assert.deepEqual(replay.findLast(frame => frame.key === key)?.value, client.account(0,"Port",0));
   const [fresh] = await readOrg(url, {account_groups:true});
   assert.deepEqual(fresh.snapshot[key], client.account(0,"Port",0));
-  console.log(JSON.stringify({storedAt, bootMs, idle, openMs, connected, bytes:loginBytes, replay:replay.length}));
+  console.log(JSON.stringify({storedAt, varied, bootMs, idle, openMs, connected, bytes:loginBytes, replay:replay.length}));
 } finally {
   for (const c of clients) c.close();
   await host.stop();
