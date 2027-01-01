@@ -613,4 +613,57 @@ mod tests {
         assert!(Store::open(&path).is_err());
         Ok(())
     }
+
+    // Run on an idle filesystem with --release --ignored --nocapture.
+    // Keep the comparison independent of transport timing and checkpoint resets.
+    #[test]
+    #[ignore]
+    fn production_deadline_writes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("jobs.db");
+        let mut store = Store::open(&path)?;
+        let db = &mut store.db;
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0;")?;
+        let industry = &mut store.world.industry;
+        let start = std::time::Instant::now();
+        // Two arrivals per deadline, eight deadlines per group. The second
+        // arrival appends to a saved bucket. Keep up to 512 deadlines live.
+        for tick in 0..=689_u64 {
+            let g = industry.frontier.as_mut().unwrap();
+            for slot in 0..8 {
+                for age in [0, 1, 64] {
+                    let Some(group) = tick.checked_sub(age).filter(|n| *n < 625) else {
+                        continue;
+                    };
+                    let at = 1_000_000 + group * 8 + slot;
+                    if age == 64 {
+                        assert_eq!(g.jobs.remove(&at).unwrap().len(), 2);
+                    } else {
+                        g.jobs
+                            .entry(at)
+                            .or_default()
+                            .push_back(crate::frontier::Job::Produce {
+                                station: format!("{}/Port", slot % 2),
+                                pilot: ((group * 8 + slot) * 2 + age) as usize,
+                                recipe: "refine".into(),
+                            });
+                    }
+                    g.dirty_jobs.insert(at);
+                }
+            }
+            let tx = db.transaction()?;
+            checkpoint_industry(&tx, industry, false)?;
+            tx.commit()?;
+        }
+        let elapsed = start.elapsed();
+        let wal = std::fs::metadata(path.with_extension("db-wal"))?.len();
+        let frames = (wal - 32) / (PAGE_SIZE as u64 + 24);
+        println!(
+            "10000 jobs, 5000 deadlines, 690 commits, {frames} WAL frames, {wal} bytes, {elapsed:?}"
+        );
+        let state = store.state();
+        drop(store);
+        assert_eq!(Store::open(&path)?.state(), state);
+        Ok(())
+    }
 }
