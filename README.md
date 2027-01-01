@@ -19,7 +19,7 @@ I love playing SpaceMolt. I built Latent Space as an open source alternative so 
 
 Our [performance goal](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) is **100 concurrent players running 10,000 active bots** (100 each) on a single VPS for **$30/month or less**.
 
-The [15-minute retry build](docs/benchmarks.md#first-natural-expiry-cycles-on-ssd) met the 50 ms receipt p95 target in **59 of 60 waves** on a local SSD with 10,000 pilots and 100 subscribed connections. Wave 52 reached 50.83 ms. All queues drained, and the retained receipt count held at 110,000 over the last 50 waves. Across 80 active minutes, server CPU averaged 9% of one core and cumulative writes projected to 5.00 TB per 30 days. A separate short TLS run projected about 826 GB of outbound IPv4 traffic. **The full 24-hour result and the $30 VPS budget remain unverified.**
+The [early reply build](docs/benchmarks.md#sustained-early-reply-measurements) met the 50 ms receipt p95 target in **40 of 41 waves** on a local SSD with 10,000 pilots and 100 subscribed connections. Wave 36 reached 61.74 ms. Every queue drained and retained receipts peaked at 110,000. Across 55 active minutes, server CPU averaged 8.3% of one core and cumulative writes projected to 4.89 TB per 30 days. The [previous build](docs/benchmarks.md#first-natural-expiry-cycles-on-ssd) passed 59 of 60 waves. A separate short TLS run projected about 826 GB of outbound IPv4 traffic. **The full 24-hour result and the $30 VPS budget remain unverified.**
 
 ## Play locally
 
