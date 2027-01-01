@@ -62,6 +62,10 @@ for (const [i, w] of lines.entries()) {
   assert.ok(Number.isInteger(w.backlog) && w.backlog >= 0);
   for (const [name, v] of Object.entries(w.activity))
     assert.equal(v.count, expected[name], name);
+  if (w.retainedReceipts !== undefined) {
+    assert.ok(Number.isSafeInteger(w.retainedReceipts));
+    assert.ok(w.retainedReceipts >= 0 && w.retainedReceipts <= (historyWaves + w.wave) * start.pilots);
+  }
   if (w.wave < from) continue;
   peakBacklog = Math.max(peakBacklog, w.backlog);
   maxAdmission = Math.max(maxAdmission, w.receiptMs[1]);
@@ -100,6 +104,9 @@ if (progress) {
     worstWaveToWriterUpperP95Ms: maximum("toWriterUpperMs", 1),
     worstWaveFromWriterUpperP95Ms: maximum("fromWriterUpperMs", 1),
     peakEndOfWaveBatches: peakBacklog,
+    retainedReceipts: waves.at(-1).retainedReceipts,
+    peakRetainedReceipts: waves.every(w => w.retainedReceipts !== undefined)
+      ? maximum("retainedReceipts") : undefined,
     cpuSeconds: total("cpu"), processWrites: writes,
     writeSyscallBytes: waves.every(w => w.writeChars !== undefined) ? total("writeChars") : undefined,
     projectedProcessWritesTB30Days: writes > 0 ? writes * 2592000 / seconds / 1e12 : null,

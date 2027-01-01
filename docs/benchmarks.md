@@ -2368,3 +2368,39 @@ within 1.56 seconds of expiry while all 10,000 queues were still active.
 It also checks retries, edits, mixed results, refresh and restart.
 This is a correctness test. Measure storage and write rates with the
 real-time workload above over multiple expiration cycles.
+
+### Short SSD comparison before cleanup
+
+Compared 72f2ebd with the expiry build on the same local i5-12600K,
+Btrfs SSD and FULL WAL settings. Both ran the same timestamped shared
+keys, 10,000 pilots, 100 Orgs and 100 subscribed SDK connections. Each
+two-wave run completed 401,496 actions with zero backlog, identical
+activity counts and 20,000 receipts verified after restart. Paced TLS
+spread submissions over one second. Synchronized bursts used direct
+loopback. Traffic columns show application MB. CPU is server time unless
+labelled controller. Process writes are Linux write_bytes, write calls
+are wchar and growth includes SQLite and WAL. The controller shared the
+host. Some low-priority tests ran concurrently on tmpfs. One pair per
+schedule cannot establish a latency improvement.
+
+| Run | Wall / CPU s | Peak MiB | Controller CPU s | Process writes / write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave | Writes TB / 30 days |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced parent | 163.14 / 15.18 | 111.01 | 34.40 | 275.99 / 94.28 / 20.16 | 0.21 / 35.92 | 46.23 / 68.36, 46.63 / 57.51 | 4.38 |
+| Paced expiry | 163.13 / 14.24 | 108.95 | 32.58 | 267.84 / 98.08 / 20.38 | 0.21 / 36.37 | 25.14 / 34.47, 28.90 / 31.36 | 4.26 |
+| Burst parent | 161.32 / 6.02 | 132.65 | 13.55 | 125.75 / 69.02 / 19.18 | 0.21 / 26.53 | 35.52 / 36.52, 28.21 / 28.78 | 2.02 |
+| Burst expiry | 161.26 / 5.98 | 130.82 | 13.28 | 125.15 / 69.73 / 19.69 | 0.21 / 26.43 | 22.42 / 22.74, 35.33 / 35.46 | 2.01 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced parent | 49.04 | 440.30 | 660.96 | 2.06 | 437.21 | 1.03 | 218.60 | 110.33 |
+| Paced expiry | 49.04 | 440.33 | 661.01 | 2.06 | 437.24 | 1.03 | 218.62 | 110.34 |
+| Burst parent | 49.59 | 445.26 | 668.42 | 2.08 | 442.14 | 1.04 | 221.07 | 111.58 |
+| Burst expiry | 49.61 | 445.44 | 668.68 | 2.08 | 442.31 | 1.04 | 221.16 | 111.62 |
+
+With the two extra plan indexes, the pages for receipts, plans and
+their indexes increased from 962,560 to 1,336,320 bytes in the paced pair.
+Estimated monthly IPv4 outbound including TLS went from 819 to 826 GB.
+Both samples ended before routine expiry. Use the sustained run to measure
+cleanup costs. The progress report includes the latest and peak retained
+receipt counts sampled at the end of each wave. Final verification checks
+each cohort after restart.

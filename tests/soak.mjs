@@ -290,6 +290,10 @@ async function runWave(wave) {
   await verify(clients, plans, reserve, wave, spent);
   const db = new DatabaseSync(path, { readOnly: true });
   const backlog = db.prepare("SELECT count(*) n FROM queue_batches").get().n;
+  // Take one sample after settlement, outside the latency measurement.
+  // A full-run report still verifies every surviving cohort after restart.
+  const retainedReceipts = hours
+    ? db.prepare("SELECT count(*) n FROM receipts").get().n : undefined;
   db.close();
   assert.equal(backlog, 0);
   if (wave <= historyWaves) {
@@ -324,6 +328,7 @@ async function runWave(wave) {
       traffic,
       between,
       backlog,
+      retainedReceipts,
       receiptMs: percentiles(receipt),
       // Bound each leg with the same inter-clock interval as action delivery.
       // Before includes transport and batching. After includes catch-up, the
