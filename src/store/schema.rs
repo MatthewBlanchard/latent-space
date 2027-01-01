@@ -4,7 +4,7 @@ use anyhow::Context;
 use std::cmp::Reverse;
 
 // Small writes to scattered pilot rows should not dirty a full 4 KiB page.
-pub(super) const PAGE_SIZE: i64 = 1024;
+pub(super) const PAGE_SIZE: i64 = 512;
 // Larger books remain plain JSON. Bound allocation before decompressing a save.
 const MAX_BOOK: usize = 16 * 1024 * 1024;
 pub(super) const HISTORY: i64 = 100_000;

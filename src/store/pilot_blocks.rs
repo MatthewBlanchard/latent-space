@@ -11,9 +11,11 @@ use std::collections::VecDeque;
 const WIDTH: usize = 25;
 const COMPRESSED: u8 = 1;
 const MAX_RAW: usize = 16 * 1024;
+const INLINE: usize = schema::PAGE_SIZE as usize - 64;
+const MAX_PACKED: usize = 2 * INLINE;
 
 fn pack(bytes: Vec<u8>) -> Vec<u8> {
-    if !(512..=MAX_RAW).contains(&bytes.len()) {
+    if !(INLINE + 1..=MAX_RAW).contains(&bytes.len()) {
         return bytes;
     }
     let mut data = vec![COMPRESSED];
@@ -85,8 +87,8 @@ pub(super) fn save(db: &Connection, w: &World, ids: &[usize]) -> Result<()> {
         } else {
             None
         };
-        // Leave space for the row header and avoid overflow pages.
-        let Some(bytes) = bytes.filter(|b| b.len() <= schema::PAGE_SIZE as usize - 128) else {
+        // Allow one overflow page before falling back to individual rows.
+        let Some(bytes) = bytes.filter(|b| b.len() <= MAX_PACKED) else {
             if packed {
                 let mut restore = db.prepare_cached(schema::PILOT_SQL)?;
                 for id in base..base + WIDTH {
@@ -338,13 +340,35 @@ mod tests {
         drop(seed);
         let mut s = Store::open(&path)?;
         let all: Vec<_> = (0..WIDTH).collect();
+        assert_eq!(
+            s.db.query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))?,
+            schema::PAGE_SIZE
+        );
+        // A long resource identifier can spill onto a second page without splitting the fleet.
+        for p in &mut s.world.pilots {
+            p.record.last_gather = Some((256..530).filter_map(char::from_u32).collect());
+        }
         let tx = s.db.transaction()?;
         save(&tx, &s.world, &all)?;
         assert_eq!(
             tx.query_row("SELECT count(*) FROM pilots", [], |r| r.get::<_, i64>(0))?,
             1
         );
+        let len = tx.query_row("SELECT length(data) FROM pilots", [], |r| {
+            r.get::<_, i64>(0)
+        })?;
+        assert!(
+            (schema::PAGE_SIZE..=MAX_PACKED as i64).contains(&len),
+            "{len}"
+        );
+        tx.commit()?;
+        let packed = s.world.pilots[0].record.clone();
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert!(s.world.pilots.iter().all(|p| p.record == packed));
+        let tx = s.db.transaction()?;
         for (i, p) in s.world.pilots.iter_mut().enumerate() {
+            p.record.last_gather = None;
             p.record.credits = 1000 + i as u64;
         }
         save(&tx, &s.world, &all)?;

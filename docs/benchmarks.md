@@ -3065,3 +3065,61 @@ disk counter was zero on tmpfs. Real-time SSD performance is unverified.
 Separate forced-crash trials recovered all 10,000 replies each. SDK p95
 was 18.26 ms synchronized and 53.06 ms paced with TLS. The latter
 missed 50 ms on the unchanged full-fleet path.
+
+### SQLite page size under scattered pilot updates
+
+In a diagnostic rolling run of 1a121f8, 228,257 of 450,001 sampled
+WAL frames belonged to the pilots table. Queue batches and their plan
+index accounted for another 108,887. Receipt data and indexes accounted
+for 8,587. The sampler missed 58 commits and could not map 29,410
+frames. These counts identify likely sources of writes, with some
+uncertainty from page reuse between samples.
+
+Compare 1,024 bytes (1a121f8) with 512 bytes on fresh worlds. Existing
+databases retain their page size. Both builds keep FULL synchronization,
+the same byte thresholds for checkpoints and the same retry guarantees.
+Use release fleet-bench builds on tmpfs and the rolling command above.
+Then repeat in the same order with whole fleets over direct WebSockets.
+
+```sh
+for bin in "$CONTROL" "$CANDIDATE" "$CANDIDATE" "$CONTROL"; do
+  WAVES=1 SPREAD_MS=1000 AGENTIC_BENCH_RATE=5 \
+    AGENTIC_BIN="$bin" node tests/soak.mjs 10000
+done
+```
+
+Each run used 100 connections and 100 subscribed Orgs with 100 pilots
+each. All finished with 200,748 activity results, zero backlog and a
+successful restart audit. Write bytes include the final checkpoint.
+The Linux disk counter reads zero on tmpfs. These accelerated trials
+cannot predict physical writes or prove sustained SSD latency.
+
+| Workload and page bytes | Wall / server / controller CPU s | Peak MiB | Write calls / growth MB | In / out MB | SDK p50 / p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rolling 1024 | 22.17 / 11.60 / 30.50 | 163.39 | 591.48 / 26.94 | 3.45 / 77.05 | 8.43 / 27.07 / 48.71 |
+| Rolling 512 | 22.18 / 12.27 / 31.30 | 167.67 | 341.18 / 26.91 | 3.45 / 75.53 | 9.43 / 28.23 / 47.98 |
+| Rolling 512 | 22.18 / 12.31 / 32.11 | 170.83 | 340.39 / 26.68 | 3.45 / 76.05 | 9.40 / 29.11 / 47.72 |
+| Rolling 1024 | 22.17 / 11.85 / 31.22 | 163.76 | 583.33 / 26.91 | 3.45 / 75.39 | 8.77 / 26.83 / 51.13 |
+| Fleet 1024 | 17.11 / 5.46 / 12.33 | 122.59 | 77.40 / 21.83 | 0.11 / 27.58 | 6.45 / 15.05 / 24.10 |
+| Fleet 512 | 17.13 / 5.78 / 13.60 | 124.85 | 55.62 / 21.77 | 0.11 / 27.28 | 6.71 / 15.65 / 36.41 |
+| Fleet 512 | 17.12 / 5.62 / 13.28 | 124.20 | 54.77 / 21.67 | 0.11 / 27.04 | 6.29 / 19.90 / 41.76 |
+| Fleet 1024 | 17.15 / 5.66 / 13.50 | 121.63 | 76.32 / 21.77 | 0.11 / 27.01 | 6.65 / 18.55 / 29.94 |
+
+| Activities/s | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rolling | 180.3–180.4 | 1,619.1–1,620.2 | 2,430.6–2,432.2 | 7.6 | 1,607.8–1,608.8 | 3.8 | 803.9–804.4 | 405.7–406.0 |
+| Fleet | 233.3–233.7 | 2,094.6–2,098.5 | 3,144.4–3,150.2 | 9.8 | 2,079.9–2,083.8 | 4.9 | 1,040.0–1,041.9 | 524.9–525.9 |
+
+Mean write syscall bytes fell 42.0% for rolling refills and 28.2% for
+whole fleets. Mean server CPU rose 4.8% and 2.5% respectively. Peak
+memory and SDK p95 increased in both pairs for both workloads. Whole
+fleet p99 also increased. Rolling clients verified 30,916 appends each
+run without starvation. Including time waiting for a previous client
+call, rolling p95 was 52.57, 54.60, 52.12 and 61.08 ms in table order.
+
+A 384-byte packed record limit on 512-byte pages left 4,792 pilot rows
+after a fleet run. Allowing a block of 25 pilots to use one overflow
+page restored 400 rows in both candidate runs. The 896-byte limit
+matches the old maximum. Oversized groups still split into separate rows.
+Forced process exits after admission recovered 10,000 replies per trial.
+SDK p95 was 24.13 ms synchronized and 27.96 ms paced over TLS.
