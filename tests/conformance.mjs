@@ -40,7 +40,7 @@ try {
         const expected = game.galaxy.systems.withinJumps("New Sol",2).map(s=>s.id);
         verify(api,name,run(...args),expected,defs);
         const {pilots} = await game.request("state");
-        assert.ok(pilots[0].revision>=3 && pilots[0].revision<=4);
+        assert.ok(pilots[0].revision>=9 && pilots[0].revision<=10);
       } finally { game.close(); }
       console.log("PASS",name,Object.keys(api.methods).length,"methods");
     } finally { await world.stop(); }

@@ -100,7 +100,7 @@ export async function contract(cwd,api,target,sandbox) {
     for (const [method,spec] of Object.entries(api.results)) {
       assert.equal(typeof game[method],"function",method);
       assert.ok(docs.includes("`"+method+"("),method);
-      if (["queue","queue_many","edit_queue"].includes(method) || spec.access==="wait") continue;
+      if (["queue","queue_many","edit_queue","submit","change_queue"].includes(method) || spec.access==="wait") continue;
       const line = await handleLine(game,JSON.stringify({method,args:args[method] ?? []}));
       const reply = JSON.parse(line);
       if ((sandbox ? api.shared_only : api.sandbox_only).includes(method)) {
@@ -126,6 +126,10 @@ export async function contract(cwd,api,target,sandbox) {
     await assert.rejects(game.systems(["0"]),/Invalid arguments/);
     await assert.rejects(game.local_travel(0,"0/Field","1/Port","kestrel"),/Invalid local flight/);
     await assert.rejects(game.within_jumps(99999,1),/Invalid origin/);
+    await assert.rejects(game.submit(0,[]),/Expected 1/);
+    await assert.rejects(game.run(0,["Undock"],0),/Invalid pilot or timeout/);
+    await assert.rejects(game.run(99999,["Undock"],5000),/Invalid pilot or timeout/);
+    await assert.rejects(game.change_queue(99999,"Clear"),/Unknown pilot/);
   } finally { game.close(); }
 }
 // Keep low-level JavaScript additions from silently bypassing the contract.

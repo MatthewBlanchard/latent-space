@@ -19,7 +19,10 @@ export const sandbox = {
   queue:[0,batch.request_id,actions], queue_many:[[batch]],
   wait_change:["0",5000], wait_idle:[0,1,5000], wait_updates:[5000],
   intel:[0], inspect_queue:[0],
-  edit_queue:[{pilot:0,request_id:"return",revision:2,change}]
+  edit_queue:[{pilot:0,request_id:"return",revision:2,change}],
+  submit:[0,["Undock"]],
+  run:[0,["Dock"],10000],
+  change_queue:[0,{Replace:["Undock"]}]
 };
 export const shared = {
   book:["0/Port"], account:[0,"Port",1], order:["absent"], contract:["absent"],
@@ -63,6 +66,12 @@ export function verify(api, language, stdout, expected, defs=null) {
   assert.equal(r.inspect_queue.revision,2);
   assert.equal(r.edit_queue.revision,3);
   assert.deepEqual(r.edit_queue.edit,sandbox.edit_queue[0]);
+  assert.equal(r.submit.pilot,0);
+  assert.deepEqual(r.submit.actions,["Undock"]);
+  assert.ok(r.submit.revision >= 4);
+  assert.ok(r.run.docked && !r.run.paused && !r.run.pending);
+  assert.ok(r.change_queue.revision > r.run.revision);
+  assert.deepEqual(r.change_queue.edit.change,{Replace:["Undock"]});
   assert.equal(r.order,null);
   assert.equal(r.contract,null);
   assert.equal(Object.keys(r.org_storage).length,0);
