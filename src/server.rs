@@ -89,11 +89,15 @@ impl Server {
     async fn admissions(&self, mut rx: mpsc::Receiver<Pending>) -> Result<()> {
         let mut batches = Vec::with_capacity(COMMIT_LIMIT);
         let mut replies = Vec::new();
+        #[cfg(feature = "admission-timing")]
+        let trace = std::env::var("AGENTIC_BENCH_TIMING").as_deref() == Ok("1");
         let mut carry = None;
         while let Some((first, reply, arrived)) = match carry.take() {
             Some(p) => Some(p),
             None => rx.recv().await,
         } {
+            #[cfg(feature = "admission-timing")]
+            let mut arrivals = vec![(first.first().map(|b| b.pilot), arrived)];
             replies.push((first.len(), reply));
             batches.extend(first);
             let mut last = arrived;
@@ -119,15 +123,40 @@ impl Server {
                     carry = Some((more, reply, received));
                     break;
                 }
+                #[cfg(feature = "admission-timing")]
+                arrivals.push((more.first().map(|b| b.pilot), received));
                 replies.push((more.len(), reply));
                 batches.extend(more);
                 last = last.max(received);
             }
             let result = self.access(|s| {
-                s.submit_with_receipts(self.now(), &batches, |results| {
+                #[cfg(feature = "admission-timing")]
+                let start = {
+                    agentic_space::store::take_commit_timing();
+                    tokio::time::Instant::now()
+                };
+                let now = self.now();
+                s.submit_with_receipts(now, &batches, |results| {
+                    #[cfg(feature = "admission-timing")]
+                    let elapsed = start.elapsed();
                     let mut results = results.into_iter();
                     for (count, reply) in replies.drain(..) {
                         let _ = reply.send(results.by_ref().take(count).collect());
+                    }
+                    #[cfg(feature = "admission-timing")]
+                    if trace {
+                        // Emit after waking the sockets. No tokens, request IDs or payloads.
+                        let (count, commits) = agentic_space::store::take_commit_timing();
+                        let waits: Vec<_> = arrivals
+                            .iter()
+                            .map(|&(pilot, queued)| {
+                                (pilot, start.duration_since(queued).as_micros())
+                            })
+                            .collect();
+                        eprintln!(
+                            "ADMISSION {}",
+                            json!([now, elapsed.as_micros(), count, commits.as_micros(), waits])
+                        );
                     }
                 })
             });

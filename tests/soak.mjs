@@ -13,6 +13,7 @@ const meter = bandwidth();
 const requestIds = process.env.REQUEST_IDS ?? "shared";
 assert.ok(["shared", "unique", "ordered"].includes(requestIds));
 const crash = process.argv.includes("--crash");
+const timing = process.env.AGENTIC_BENCH_TIMING === "1" ? new Map() : null;
 let relay;
 let accounted = 0;
 
@@ -81,12 +82,16 @@ function connect(url, i) {
       const socket = new WebSocket(url);
       const send = socket.send.bind(socket);
       socket.send = (data) => {
+        const request = timing?.get(i);
+        if (request) request.sent = clock();
         inbound += data.byteLength;
         send(data);
       };
       return socket;
     },
     onWire(data) {
+      const request = timing?.get(i);
+      if (request) request.received = clock();
       meter.packet(data);
       outbound += data.byteLength;
     },
@@ -158,9 +163,10 @@ async function open() {
 async function close(signal) {
   for (const c of clients) c.close();
   clients = [];
-  relay?.close();
+  const closing = relay?.close();
   relay = undefined;
   await host.stop(signal);
+  await closing;
 }
 function percentiles(values) {
   values.sort((a, b) => a - b);
@@ -195,6 +201,7 @@ async function runWave(wave) {
   let lower = -Infinity,
     upper = Infinity;
   const retry = [];
+  const timed = [];
   const admissionStart = process.cpuUsage();
   const sent = clients.map(async (c, org) => {
     if (spread && wave > historyWaves)
@@ -209,9 +216,16 @@ async function runWave(wave) {
         request_id: ids?.[pilot] ?? stamp + ":wave-" + wave,
       };
     });
+    const request = timing && {};
+    timing?.set(org, request);
     const t = clock();
     const replies = await c.queueMany(batches);
     const end = clock();
+    if (request) {
+      timing.delete(org);
+      assert.ok(request.sent >= t && request.received >= request.sent && end >= request.received);
+      timed.push([100 * org, replies[0].accepted.at_ms, end - t, request.sent - t, end - request.received]);
+    }
     receipt.push(end - t);
     const at = replies[0].accepted.at_ms / rate;
     stages.push({ before: at - t, after: end - at, at, sent: t });
@@ -245,6 +259,7 @@ async function runWave(wave) {
   }
   const end = measure(),
     wall = end.t - before.t;
+  if (timing) console.error("CLIENT " + JSON.stringify([wave, timed]));
   if (crash) {
     // Kill immediately after all receipts. Indexing may still be in progress.
     await close("SIGKILL");
@@ -373,6 +388,7 @@ benchmark: try {
       pilots,
       orgs,
       subscribers: clients.length,
+      ...(relay && { tlsRelay: process.env.SOAK_TLS_WORKER === "1" ? "worker" : "inline" }),
       spread,
       rate,
       reserve,
