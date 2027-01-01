@@ -1,6 +1,9 @@
 ## One persistent SDK session. Call close when finished.
 import std/[json, os, osproc, streams]
 
+when defined(posix):
+  from std/posix import fcntl, F_SETFD, FD_CLOEXEC
+
 type Client* = ref object
   child: Process
 
@@ -12,7 +15,16 @@ proc openClient*(target: string): Client =
       root = getEnv("HOME") / ".local" / "share"
     let link = root / "latent-space" / "sdk-v1"
     exe = if link.isAbsolute and symlinkExists(link) and fileExists(link): link else: "LatentSpace"
-  result = Client(child: startProcess(exe, args = ["--sdk", target], options = {poUsePath}))
+  let child = startProcess(exe, args = ["--sdk", target], options = {poUsePath})
+  when defined(posix):
+    # Later launches must not keep this session's stdin open after close().
+    for fd in [child.inputHandle, child.outputHandle, child.errorHandle]:
+      if fcntl(fd, F_SETFD, FD_CLOEXEC) == -1:
+        let err = osLastError()
+        child.close()
+        discard child.waitForExit()
+        raiseOSError(err)
+  result = Client(child: child)
 
 proc close*(game: Client) =
   if not game.child.isNil:
