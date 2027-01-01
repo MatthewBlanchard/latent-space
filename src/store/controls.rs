@@ -91,7 +91,7 @@ impl Store {
         let key = receipts::key(&edit.request_id);
         let prior: Option<Option<Vec<u8>>> = db
             .query_row(
-                "SELECT edit FROM receipts WHERE pilot=? AND request_id=?",
+                "SELECT edit FROM receipts WHERE pilot=? AND key_id=coalesce((SELECT id FROM receipt_keys WHERE request_id=?2),?2)",
                 params![id as i64, key],
                 |r| r.get(0),
             )
@@ -231,8 +231,12 @@ impl Store {
             params![*cursor, data],
         )?;
         db.execute(
-            "INSERT INTO receipts(pilot,request_id,edit) VALUES(?,?,?)",
-            params![id as i64, key, data],
+            "INSERT INTO receipts(pilot,key_id,edit) VALUES(?,?,?)",
+            params![
+                id as i64,
+                receipts::Keys::new(db, &[])?.intern(db, key)?,
+                data
+            ],
         )?;
         Ok(event)
     }

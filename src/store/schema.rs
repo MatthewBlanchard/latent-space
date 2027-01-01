@@ -182,11 +182,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 64;
+const VERSION: i64 = 70;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 65;
-pub(super) const STEAM: i64 = 66;
+pub(super) const SHARED: i64 = 71;
+pub(super) const STEAM: i64 = 72;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -254,9 +254,10 @@ pub(super) fn initialize(
         CREATE TABLE admission_log(id INTEGER PRIMARY KEY CHECK(id=1),base INTEGER NOT NULL,at_ms INTEGER NOT NULL,orders BLOB NOT NULL);
         CREATE TABLE events(id INTEGER PRIMARY KEY,data BLOB NOT NULL,span INTEGER NOT NULL DEFAULT 1 CHECK(span BETWEEN 1 AND 64));
         CREATE TABLE receipt_plans(id INTEGER PRIMARY KEY,actions BLOB NOT NULL);
-        CREATE TABLE receipts(pilot INTEGER NOT NULL,request_id BLOB NOT NULL,
+        CREATE TABLE receipt_keys(id INTEGER PRIMARY KEY,request_id BLOB NOT NULL UNIQUE);
+        CREATE TABLE receipts(pilot INTEGER NOT NULL,key_id BLOB NOT NULL,
             plan_id INTEGER REFERENCES receipt_plans(id),revision INTEGER,first_id INTEGER,cursor INTEGER,at_ms INTEGER,edit BLOB,
-            PRIMARY KEY(request_id,pilot),
+            PRIMARY KEY(key_id,pilot),
             CHECK((plan_id IS NULL AND edit IS NOT NULL) OR
                   (plan_id IS NOT NULL AND edit IS NULL AND revision IS NOT NULL AND
                    first_id IS NOT NULL AND cursor IS NOT NULL AND at_ms IS NOT NULL))) WITHOUT ROWID;
@@ -266,6 +267,9 @@ pub(super) fn initialize(
             CHECK(start_pos>=0 AND end_pos>start_pos AND end_pos-start_pos<=256)) WITHOUT ROWID;
         CREATE INDEX receipt_plan_users ON receipts(plan_id);
         CREATE INDEX queued_plan_users ON queue_batches(plan_id);
+        CREATE TRIGGER retire_receipt_key AFTER DELETE ON receipts WHEN typeof(old.key_id)='integer' BEGIN
+            DELETE FROM receipt_keys WHERE id=old.key_id AND NOT EXISTS(SELECT 1 FROM receipts WHERE key_id=+old.key_id);
+        END;
         CREATE TRIGGER retire_receipt_plan AFTER DELETE ON receipts WHEN old.plan_id IS NOT NULL BEGIN
             DELETE FROM receipt_plans WHERE id=old.plan_id AND NOT EXISTS(SELECT 1 FROM receipts WHERE plan_id=old.plan_id)
                 AND NOT EXISTS(SELECT 1 FROM queue_batches WHERE plan_id=old.plan_id);

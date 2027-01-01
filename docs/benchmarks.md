@@ -2913,3 +2913,58 @@ logs retain only rounded p50, p95, p99 and maximum times. For those logs
 the report gives minimum and maximum possible counts using the measured
 percentile ranks. A value rounded to exactly the threshold is ambiguous.
 The existing per-wave p95 target is unchanged.
+
+### Shared request ID storage trial
+
+Based on 7da0a4e. When at least 32 orders in one admission transaction
+share a fresh request ID, keep the full ID once. Each receipt still has
+its own pilot, revision, plan and result. Individual keys remain literal
+blobs. Retries, queue edits and recovery resolve the same key even if a
+later request changes group size. The 15-minute window, deletion watermark
+and FULL commits are unchanged. The size report includes both the new
+table and its unique index.
+
+Run the following on Linux. Use the candidate example on both builds to
+include the write counters. Build each revision with identical options.
+
+```sh
+cargo build --locked --release --features fleet-bench --bin agentic-space --example receipt_probe
+target/release/examples/receipt_probe
+node tests/receipt-expiry.mjs
+```
+
+Each of four cases starts a new 10,000-pilot database on tmpfs. There
+are no subscribers or sockets, no action execution and no network traffic.
+The probe appends 110,000 orders per case, reopens the database and
+retries the first group with identical receipts and no new cursors.
+Write syscall bytes include the warmup, through the last submission.
+DB size is after closing. Timing excludes the warmup. Medians of three
+alternating pairs, with each p95/p99 taken within its trial.
+
+| Group | IDs | Build | Write syscall bytes | DB bytes | Receipt p95/p99 µs | Total through indexing ms |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 100 | Shared | Parent | 67345024 | 11342848 | 412/560 | 331.72 |
+| 100 | Shared | Trial | 56945640 | 8720384 | 340/439 | 287.46 |
+| 100 | Distinct | Parent | 73700200 | 14341120 | 443/535 | 381.14 |
+| 100 | Distinct | Trial | 73700200 | 14344192 | 463/578 | 381.40 |
+| 10000 | Shared | Parent | 36344752 | 11146240 | 1595/1595 | 264.29 |
+| 10000 | Shared | Trial | 32520160 | 8523776 | 2373/2373 | 263.47 |
+| 10000 | Distinct | Parent | 42023968 | 14185472 | 2286/2286 | 282.44 |
+| 10000 | Distinct | Trial | 42023968 | 14188544 | 3013/3013 | 290.32 |
+
+Across all four cases the parent took 1.746 s wall, 1.739 CPU seconds
+and 56,984 KiB peak RSS. The trial took 1.710 s wall, 1.700 CPU seconds
+and 55,616 KiB. Distinct IDs used three extra KiB per database.
+Only ten timed groups contribute to each 10,000-order percentile.
+Their maxima increased in this set and decreased in an earlier set.
+These are local calls without SSD flush latency.
+
+The separate expiry test retained 10,000 live queues while deleting the
+10,000 corresponding receipts and the last shared key. Cleanup finished
+1.54 s after the cutoff and expired retries were rejected. Correctness
+smokes with 500 pilots, five subscribed Orgs and two accelerated waves
+passed restart checks for shared, ordered and unique IDs. In four paired
+shared-ID smokes the median write syscall count in bytes went from
+3,360,688 to 3,332,644. All activities matched and backlog ended at zero.
+Accelerated runs do not establish real-time performance. The full SSD
+comparison, cumulative device writes and shared VPS behavior remain open.

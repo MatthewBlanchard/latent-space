@@ -90,9 +90,12 @@ try {
     // A burst can be acknowledged from the durable log before indexing finishes.
     while (count.get().n < 10000 && Date.now() < deadline) await sleep(20);
     assert.equal(count.get().n, 10000);
+    const aliases = audit.prepare("SELECT count(*) n FROM receipt_keys");
+    assert.equal(aliases.get().n, 1);
     await sleep(Math.max(0, deadline - Date.now()));
     while (count.get().n && Date.now() < deadline + 5000) await sleep(50);
     assert.equal(count.get().n, 0);
+    assert.equal(aliases.get().n, 0);
     assert.equal(audit.prepare("SELECT count(*) n FROM queue_batches").get().n, 10000);
     assert.deepEqual(audit.prepare("PRAGMA foreign_key_check").all(), []);
     const elapsed = Date.now() - deadline;
