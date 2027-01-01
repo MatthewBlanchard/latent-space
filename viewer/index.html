@@ -25,6 +25,11 @@
           /></svg
         >Latent Space
       </div>
+      <nav role="tablist" aria-label="Viewer">
+        <button role="tab" id="map-tab" aria-controls="map" aria-selected="true">Map</button>
+        <button role="tab" id="market-tab" aria-controls="market" aria-selected="false" tabindex="-1">Market</button>
+        <button role="tab" id="battles-tab" aria-controls="battles" aria-selected="false" tabindex="-1">Battles</button>
+      </nav>
       <div class="connection">
         <button id="setup">Get started</button>
         <span id="status" role="status">Connecting</span
@@ -47,7 +52,7 @@
         </button>
       </div>
     </header>
-    <main>
+    <main role="tabpanel" id="map" aria-labelledby="map-tab">
       <section id="sky">
         <canvas
           aria-label="Interactive star atlas. In Galaxy, drag to pan and Shift-drag to orbit. In System, drag to orbit. Shift-drag to pan or scroll to zoom. Use search to select a system."
@@ -92,6 +97,8 @@
         <div id="panel"></div>
       </aside>
     </main>
+    <section class="report" role="tabpanel" id="market" aria-labelledby="market-tab" tabindex="0" hidden></section>
+    <section class="report" role="tabpanel" id="battles" aria-labelledby="battles-tab" tabindex="0" hidden></section>
     <dialog id="welcome" aria-labelledby="welcome-title">
       <div class="welcome-content">
         <svg width="60" height="50" viewBox="0 0 40 40" aria-hidden="true" fill="currentColor">
