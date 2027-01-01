@@ -10,6 +10,10 @@ public final class LatentSpace implements AutoCloseable {
     private final Gson gson = new GsonBuilder().serializeNulls().create();
 
     public LatentSpace(String target) throws IOException {
+        this(target, null);
+    }
+
+    public LatentSpace(String target, String token) throws IOException {
         String exe = System.getenv("LATENT_CLIENT");
         if (exe == null || exe.isEmpty()) {
             Path dir = Path.of(System.getenv().getOrDefault("XDG_DATA_HOME", ""));
@@ -18,8 +22,10 @@ public final class LatentSpace implements AutoCloseable {
             exe = link.isAbsolute() && Files.isSymbolicLink(link) && Files.isExecutable(link)
                 ? link.toString() : "LatentSpace";
         }
-        child = new ProcessBuilder(exe, "--sdk", target)
-            .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        ProcessBuilder pb = new ProcessBuilder(exe, "--sdk", target)
+            .redirectError(ProcessBuilder.Redirect.INHERIT);
+        if (token != null) pb.environment().put("LATENT_TOKEN", token);
+        child = pb.start();
         output = child.inputReader(StandardCharsets.UTF_8);
         input = child.outputWriter(StandardCharsets.UTF_8);
     }

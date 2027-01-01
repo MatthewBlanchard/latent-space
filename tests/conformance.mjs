@@ -26,7 +26,7 @@ try {
   run(exe,"--export-sdk");
   run("python3","-m","zipfile","-e","latent-space-sdk.zip",".");
   const languages = new Set(Object.keys(read("languages.json")));
-  const api = read("api.json"), methods = read("methods.json");
+  const api = read("api.json"), methods = read("methods.json"), defs = read("results.schema.json").$defs;
   const code = language => calls(api,methods,language);
   env.SHARED = cwd+"/session.json";
   save("session.json",JSON.stringify({url:await host.ready,token:observer,scope:{mode:"observe"}}));
@@ -38,7 +38,7 @@ try {
       const game = await connect(env.WORLD,()=>{});
       try {
         const expected = game.galaxy.systems.withinJumps("New Sol",2).map(s=>s.id);
-        verify(api,name,run(...args),expected);
+        verify(api,name,run(...args),expected,defs);
         const {pilots} = await game.request("state");
         assert.ok(pilots[0].revision>=3 && pilots[0].revision<=4);
       } finally { game.close(); }

@@ -1,7 +1,10 @@
 #[path = "models.rs"]
 mod models;
-use agentic_space::store::{Batch, Edit};
-use models::{Language::*, records, ty};
+use agentic_space::{
+    Failure,
+    store::{Batch, Edit},
+};
+use models::{Language::*, js_builders, py_builders, records, ty, wire_defs, wire_docs};
 use std::{
     io::{Cursor, Write},
     sync::LazyLock,
@@ -18,8 +21,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
 
     macro_rules! files {
         ($dir:literal, $($file:literal),+ $(,)?) => {
-            $(add($file, include_str!(concat!($dir, $file)));)+
-        }
+            $(add($file, include_str!(concat!($dir, $file)));)+        }
     }
     files!(
         "../examples/",
@@ -174,11 +176,19 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         "edit_queue.schema.json",
         &serde_json::to_string_pretty(&schemars::schema_for!(Edit)).unwrap(),
     );
+    add(
+        "failure.schema.json",
+        &serde_json::to_string_pretty(&schemars::schema_for!(Failure)).unwrap(),
+    );
+    let wire = wire_defs();
     let api: serde_json::Value = serde_json::from_str(include_str!("api.json")).unwrap();
     add(
         "results.schema.json",
-        &serde_json::to_string_pretty(&models::result_schema(&api)).unwrap(),
+        &serde_json::to_string_pretty(&models::result_schema(&api, &wire)).unwrap(),
     );
+    let (actions_js, actions_dts) = js_builders(&wire);
+    add("actions.mjs", &actions_js);
+    add("actions.d.mts", &actions_dts);
     let mut reference = String::from(
         "# Gameplay API\n\nEach entry gives the wire signature, return type, access pattern and scope. See methods.json for language spellings. A question mark means nullable or absent. Arrays preserve order. Types are open to additional fields.\n\n",
     );
@@ -200,12 +210,12 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let mut go = include_str!("client.go.in").to_owned();
     let mut c = include_str!("latent.h.in").to_owned();
     let mut cpp = include_str!("latent.hpp.in").to_owned();
-    python = records(&api, Py) + "\n" + &python;
-    ts = records(&api, Ts) + &ts;
-    go += &records(&api, Go);
-    cs += &records(&api, Cs);
-    java += &records(&api, Java);
-    let mut rust_models = records(&api, Rust);
+    python = records(&api, &wire, Py) + &py_builders(&wire) + "\n" + &python;
+    ts = records(&api, &wire, Ts) + &ts;
+    go += &records(&api, &wire, Go);
+    cs += &records(&api, &wire, Cs);
+    java += &records(&api, &wire, Java);
+    let mut rust_models = records(&api, &wire, Rust);
     rust_models += "impl Client {\n";
     assert_eq!(
         api["results"].as_object().unwrap().len(),
@@ -239,6 +249,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
             .collect();
         let camel = pascal[..1].to_ascii_lowercase() + &pascal[1..];
         let mut declarations = vec![];
+        let mut declarations_dts = vec![];
         let mut nim_sig = String::new();
         let mut go_params = vec![];
         let mut managed = vec![];
@@ -247,6 +258,8 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         let mut dollars = String::new();
         let mut c_body = String::new();
         let mut signature = String::new();
+        let mut typed_signature = String::new();
+        let mut typed_args = vec![];
         for param in params.as_array().unwrap() {
             let (name, kind) = param.as_str().unwrap().split_once(':').unwrap();
             py_args += &format!(
@@ -255,14 +268,20 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
                     "number" => "int",
                     "string" => "str",
                     "ids" => "List[int]",
+                    "actions" => "List[Action]",
+                    "batches" => "List[Batch]",
+                    "edit" => "Edit",
+                    "change" => "Change",
                     "array" => "List[Any]",
                     "object" => "Dict[str, Any]",
                     _ => "Any",
                 }
             );
-            let (typescript, rs, golang, jvm, cc, convert) = match kind {
+            let (typescript, dts_type, rs, rs_typed, golang, jvm, cc, convert) = match kind {
                 "number" => (
                     "number",
+                    "number",
+                    "u64",
                     "u64",
                     "uint64",
                     "long",
@@ -271,6 +290,8 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
                 ),
                 "string" => (
                     "string",
+                    "string",
+                    "&str",
                     "&str",
                     "string",
                     "String",
@@ -279,26 +300,68 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
                 ),
                 "ids" => (
                     "number[]",
+                    "number[]",
+                    "&[u64]",
                     "&[u64]",
                     "[]uint64",
                     "long[]",
                     "json_object *",
                     "json_object_get",
                 ),
+                "actions" => (
+                    "Action[]",
+                    "Types.Action[]",
+                    "Value",
+                    "&[Action]",
+                    "any",
+                    "Object",
+                    "json_object *",
+                    "json_object_get",
+                ),
+                "batches" => (
+                    "Batch[]",
+                    "Types.Batch[]",
+                    "Value",
+                    "&[Batch]",
+                    "any",
+                    "Object",
+                    "json_object *",
+                    "json_object_get",
+                ),
+                "edit" => (
+                    "Edit",
+                    "Types.Edit",
+                    "Value",
+                    "&Edit",
+                    "any",
+                    "Object",
+                    "json_object *",
+                    "json_object_get",
+                ),
+                "change" => (
+                    "Change",
+                    "Types.Change",
+                    "Value",
+                    "&Change",
+                    "any",
+                    "Object",
+                    "json_object *",
+                    "json_object_get",
+                ),
                 "array" => (
                     "unknown[]",
+                    "unknown[]",
+                    "Value",
                     "Value",
                     "any",
                     "Object",
                     "json_object *",
                     "json_object_get",
                 ),
-                "object" | "change" => (
-                    if kind == "change" {
-                        "string | object"
-                    } else {
-                        "object"
-                    },
+                "object" => (
+                    "object",
+                    "object",
+                    "Value",
                     "Value",
                     "any",
                     "Object",
@@ -323,20 +386,27 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
             ));
             names.push(name);
             declarations.push(format!("{name}: {typescript}"));
+            declarations_dts.push(format!("{name}: {dts_type}"));
             signature.push_str(&format!(", {name}: {rs}"));
+            typed_signature.push_str(&format!(", {name}: {rs_typed}"));
+            typed_args.push(if rs != rs_typed {
+                format!("serde_json::to_value({name}).map_err(io::Error::other)?")
+            } else {
+                name.to_owned()
+            });
         }
-        let ts_return = ty(Ts, result);
-        let py_return = ty(Py, result);
-        let rs_return = ty(Rust, result);
-        let go_return = ty(Go, result);
+        let ts_return = ty(Ts, result, &wire);
+        let py_return = ty(Py, result, &wire);
+        let rs_return = ty(Rust, result, &wire);
+        let go_return = ty(Go, result, &wire);
         let base = result.trim_end_matches(['?', '[', ']']);
         let managed_result = if api["unions"].get(base).is_some() {
             result.replacen(base, "json", 1)
         } else {
             result.to_string()
         };
-        let cs_return = ty(Cs, &managed_result);
-        let java_return = ty(Java, &managed_result);
+        let cs_return = ty(Cs, &managed_result, &wire);
+        let java_return = ty(Java, &managed_result, &wire);
         let args = names.join(", ");
         let list = if args.is_empty() {
             String::new()
@@ -351,17 +421,21 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         } else {
             format!(", {cpp_sig}")
         };
-        let qualified = if api["models"].get(base).is_some() || api["unions"].get(base).is_some() {
+        let qualified = if api["models"].get(base).is_some()
+            || api["unions"].get(base).is_some()
+            || wire.contains_key(base)
+        {
             ts_return.replace(base, &format!("Types.{base}"))
         } else {
             ts_return.clone()
         };
         declarations_js += &format!(
             "  {method}({}): Promise<{qualified}>;\n",
-            declarations.join(", ")
+            declarations_dts.join(", ")
         );
         rust_models += &format!(
-            "    pub fn {method}_typed(&mut self{signature}) -> io::Result<{rs_return}> {{\n        serde_json::from_value(self.{method}({args})?).map_err(io::Error::other)\n    }}\n"
+            "    pub fn {method}_typed(&mut self{typed_signature}) -> io::Result<{rs_return}> {{\n        serde_json::from_value(self.{method}({})?).map_err(io::Error::other)\n    }}\n",
+            typed_args.join(", ")
         );
         go += &format!(
             "\nfunc (c *Client) {pascal}Typed({go_sig}) ({go_return}, error) {{\n    var result {go_return}\n    err := c.decode(&result, \"{method}\"{list})\n    return result, err\n}}\n"
@@ -433,11 +507,12 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         }
         reference += "\n";
     }
+    reference += &wire_docs(&wire);
     add("API.md", &reference);
     add("README.md", include_str!("../viewer/sdk.md"));
     add(
         "session.d.mts",
-        &(declarations_js + "}\nexport function openSession(target: string): Promise<Session>;\n"),
+        &(declarations_js + "}\nexport function openSession(target: string, options?: Types.ConnectOptions): Promise<Session>;\n"),
     );
     add("latent_space.nim", &nim);
     add("latent_space.lua", &(lua + "\nreturn Client\n"));
@@ -461,3 +536,36 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
     add("rust/src/lib.rs", &(rust + "}\n" + &rust_models + "}\n"));
     zip.finish().unwrap().into_inner()
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn sdk_archive_includes_wire_schemas_and_builders() {
+        let mut archive = zip::ZipArchive::new(Cursor::new(SDK.as_slice())).unwrap();
+        let mut read = |name: &str| {
+            let mut body = String::new();
+            archive.by_name(name).unwrap().read_to_string(&mut body).unwrap();
+            body
+        };
+        let failure: serde_json::Value = serde_json::from_str(&read("failure.schema.json")).unwrap();
+        assert_eq!(failure["title"], "Failure");
+        let results: serde_json::Value = serde_json::from_str(&read("results.schema.json")).unwrap();
+        let defs = results["$defs"].as_object().unwrap();
+        for name in ["Action", "Command", "Place", "Change", "Failure", "Pilot", "Queue"] {
+            assert!(defs.contains_key(name), "missing $defs.{name}");
+        }
+        let actions_js = read("actions.mjs");
+        assert!(actions_js.contains("export const Actions"));
+        assert!(actions_js.contains("export const Frontier"));
+        assert!(actions_js.contains("export const Places"));
+        assert!(actions_js.contains("export const Changes"));
+        let actions_dts = read("actions.d.mts");
+        assert!(actions_dts.contains("Types.Action"));
+        let api_md = read("API.md");
+        assert!(api_md.contains("## Wire types"));
+        assert!(api_md.contains("### Failure"));
+    }
+}

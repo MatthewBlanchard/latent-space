@@ -44,7 +44,7 @@ For your own practice runner, start `LatentSpace --practice` with a pipe to its 
 
 ## Choose your language
 
-Pass the private tool session path from **Get started → Tool access** for multiplayer. For the sandbox pass the viewer's local WebSocket URL, such as `ws://127.0.0.1:4317/ws`. Use `/watch` for read-only access. Keep one client open for your whole fleet. Each client maintains a subscription and local cache. JavaScript and TypeScript run the SDK in process. The other bindings start the same executable in headless SDK mode.
+Pass the private tool session path from **Get started → Tool access** for multiplayer through the desktop viewer. For a headless shared world (with no desktop viewer), pass the server or tunnel's loopback WebSocket URL such as `ws://127.0.0.1:4317/ws` with `LATENT_TOKEN` set in the environment — this works in `LatentSpace --sdk`, `node stdio.mjs`, and every language binding. Python (`Client(url, token=...)`), JavaScript (`openSession(url, { token })`), TypeScript (`connect(url, { token })`), Rust (`Client::with_token(url, token)`), Go (`latent.OpenWithToken(url, token)`), C# (`new LatentSpace(url, token)`) and Java (`new LatentSpace(url, token)`) also accept an explicit token argument and pass it via `LATENT_TOKEN` rather than command-line arguments. For a local sandbox pass its WebSocket URL with `LATENT_TOKEN` unset; use `/watch` for read-only sandbox access. Keep one client open for your whole fleet. Each client maintains a subscription and local cache. JavaScript and TypeScript run the SDK in process. The other bindings start the same executable in headless SDK mode.
 
 Read `languages.json` for each binding’s file and support tier. Any other language can use [JSON Lines and the schemas](#other-languages-and-agents).
 
@@ -190,9 +190,9 @@ These reads use the session cache in both sandbox and shared worlds. System IDs 
 
 The exported `API.md` lists every signature, result, access pattern and world restriction. `methods.json` maps each operation to your language. All bindings run the same session code. The session subscribes once, applies updates in order and waits for fresh data during shared reconnects. A cached method may cross the local process boundary. It sends no gameplay request to the server.
 
-Python returns annotated dictionaries. TypeScript returns promises of generated interfaces. JavaScript exposes the same named methods as TypeScript, alongside `call`. In Rust use `game.system_typed(0)?`, in Go use `game.SystemTyped(0)`, in .NET use `game.SystemTyped(0)` and on the JVM use `game.systemTyped(0)`. The original JSON methods remain available for additional fields and untagged replies. The other bindings use their existing JSON representations.
+Python returns annotated dictionaries and exports typed `Action`, `Command`, `Place`, `Change` and `Failure` definitions alongside `Places`, `Actions`, `Frontier` and `Changes` wire builders. TypeScript returns promises of generated interfaces and re-exports the same builders from `client.mts`. JavaScript exposes the same named methods as TypeScript, alongside `call`, and exports the builders from `actions.mjs`. In Rust use typed enums (`Action`, `Command`, `Place`, `Change`, `Failure`) with `*_typed` methods such as `game.prepare_batch_typed(0, &[Action::Undock, Action::Fly(Place::Field)])?`, `game.queue_many_typed(&[batch])?` and `game.pilot_typed(0)?`. In Go use `game.SystemTyped(0)`, in .NET use `game.SystemTyped(0)` and on the JVM use `game.systemTyped(0)`. The original JSON methods remain available for additional fields and untagged replies. The other bindings use their existing JSON representations.
 
-For tooling, `api.json` pairs each method's positional arguments with its result, description and access pattern. The `ids` input is an array of nonnegative integer IDs. In `results.schema.json` the properties of the root object are method names. Validate a result by wrapping it in an object with that name, for example `{"lanes":[1,20]}`. See the two command schemas for action and edit payloads.
+For tooling, `api.json` pairs each method's positional arguments with its result, description and access pattern. The `ids` input is an array of nonnegative integer IDs. In `results.schema.json` the properties of the root object are method names. Validate a result by wrapping it in an object with that name, for example `{"lanes":[1,20]}`. See `queue_many.schema.json`, `edit_queue.schema.json` and `failure.schema.json` for the exact action, queue edit and failure wire shapes.
 
 ### Watch applied updates
 
@@ -235,7 +235,7 @@ Start `LatentSpace --sdk TARGET` as a subprocess. You can invoke the registered 
 
 Replies contain `result` (including null for absent state) or `error` with an optional `code`. For example, a one-pilot roster returns `{"result":[0]}`. Queue submissions return one acceptance, conflict or invalid result per batch. Check each one.
 
-For code generation, read the version and argument lists in `api.json`. The game generates `queue_many.schema.json` and `edit_queue.schema.json` from its Rust input types. Each describes the first argument, including nested actions. The server checks permissions and gameplay rules.
+For code generation, read the version and argument lists in `api.json`. The game generates `queue_many.schema.json`, `edit_queue.schema.json` and `failure.schema.json` from its Rust types. The first two describe action batches and queue edits; `failure.schema.json` describes every queue pause `failure` reason. The server checks permissions and gameplay rules.
 
 ## JavaScript sandbox example
 
