@@ -2945,3 +2945,80 @@ The final report separates these quantities.
 Older logs and live progress reports lack the extra measurements.
 The forced-crash admission test still terminates immediately after
 receipts and verifies retries before removing its private fixture.
+
+### Independent fleet refills
+
+Run the Linux rolling workload with Node 24 and a release fleet-bench
+server. It uses the same routes, initial resources and final accounting
+checks as the mixed soak. SDK connections use direct loopback WebSockets.
+Each subscribed Org controls 100 pilots. This test measures independent
+refills separately from the 24-hour capacity test.
+
+```sh
+cargo build --release --locked --features fleet-bench --bin agentic-space
+for ms in 0 25; do
+  SEED=17 SPREAD_MS=10000 CYCLES=2 BATCH_MS=$ms node tests/rolling.mjs 10000
+done
+```
+
+The seed fixes each pilot's first request offset within the spread.
+Every pilot continues without waiting for other pilots to finish.
+Miners request one trip at a time, then a refueling route. Factory
+pilots submit one trade, build and wait sequence together. Patrols
+split after the repair. When two actions remain the client schedules
+the next chunk, reading the latest queue end before sending. It can
+append the next cycle before the current one finishes. Requests ready
+on the same Org connection share a call. Only one call can be in flight
+per connection. Zero batch delay dispatches on the next timer turn.
+The other setting allows up to 25 ms of intentional client batching.
+This exercises reactive queue replenishment with fixed routes. It
+excludes route changes, cancellations, WAN delays and human idle time.
+
+The output reports p50, p95, p99 and maximum for pilots per request,
+SDK call latency per request and time from eligibility to reply per
+pilot order. The last includes client batching and requests waiting for
+an earlier reply. The startup spread precedes eligibility. `starved`
+counts empty-queue transitions before a pilot finishes its final cycle.
+`stale` counts appends whose accepted revision exceeds the last
+client-observed revision plus one. This detects intervening revision
+changes, including ordinary action completion. The server still uses
+the existing retry protocol and the benchmark checks the actual first
+action ID on every append. There are no competing writers per pilot.
+
+CPU, RSS, application traffic and write counters cover the interval
+from connected clients to all completed routes. Compare per-activity
+rates, total counts, queue starvation and client wait alongside
+receipt latency. Each test checks balances, inventory, completed
+action IDs, queue tails and receipt counts after restart, then reports
+final checkpoint work separately. For faster correctness checks set
+`AGENTIC_BENCH_RATE=4`. This accelerates the simulation clock only.
+Do not project monthly costs from accelerated traffic or tmpfs.
+
+Local release server from #23 on tmpfs, one trial per condition.
+The real-time 500-pilot trials used two cycles and five connections.
+The 10,000-pilot trials used 100 connections, one cycle, a 4,000 ms
+spread and a 4× simulation clock. Both used seed 17. The small and
+large trials shared the host with other work and overlapped each other.
+The Linux disk counter was zero on tmpfs. Write calls include non-file
+writes. Growth includes the WAL before restart. All four checks matched
+the expected final world, with no intermediate starvation or end
+backlog. The smaller runs stored 3,090 receipts each and the larger
+ones stored 30,916 each.
+
+| Pilots / batch ms | Wall / server / controller CPU s | Peak MiB | Calls | Write calls / growth MB | In / out MB | SDK p95 / p99 ms | Eligible to reply p95 / p99 ms | Revision changes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 / 0 | 162.18 / 3.00 / 3.78 | 25.07 | 2585 | 73.14 / 20.81 | 0.34 / 3.85 | 1.50 / 2.02 | 2.89 / 3.41 | 0 |
+| 500 / 25 | 162.19 / 3.63 / 4.30 | 25.73 | 2482 | 73.12 / 17.89 | 0.34 / 3.95 | 2.41 / 3.57 | 26.83 / 27.85 | 0 |
+| 10000 / 0 | 22.17 / 13.18 / 35.79 | 179.88 | 21897 | 609.73 / 27.82 | 3.42 / 79.60 | 44.41 / 75.46 | 90.42 / 134.97 | 171 |
+| 10000 / 25 | 22.22 / 12.53 / 34.99 | 175.93 | 16441 | 580.72 / 27.41 | 3.39 / 71.46 | 40.04 / 62.15 | 96.21 / 136.11 | 154 |
+
+| Pilots / batch ms, activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 / 0 and 25 | 2.5 | 22.1 | 33.2 | 0.1 | 22.0 | 0.1 | 11.0 | 5.5 |
+| 10000 / 0 | 180.4 | 1620.2 | 2432.2 | 7.6 | 1608.9 | 3.8 | 804.4 | 406.0 |
+| 10000 / 25 | 180.0 | 1616.6 | 2426.9 | 7.6 | 1605.3 | 3.8 | 802.7 | 405.1 |
+
+A repeated accelerated 10,000-pilot control reached 53.04 ms SDK p95
+and 52 temporary empty queues before finishing. The client batching
+delay adds time to the decision path even when it shortens SDK call
+time. Neither setting proves the real-time SSD budget.
