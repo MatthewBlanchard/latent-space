@@ -165,6 +165,27 @@ Shared sessions also provide these cache reads. The sandbox reports `SHARED_ONLY
 
 A missing book, account, order, contract or depot returns null. An empty book is a book with no orders.
 
+## Plan a Frontier trip
+
+These reads use the session cache in both sandbox and shared worlds. System IDs are zero-based integers. A missing system, route or observation returns null (Python `None`).
+
+```python
+    home = game.system(0)
+    for site in home["pois"]:
+        print(site["name"], site["fly"])
+    path = game.route(0, 100)
+    if path:
+        print("Jumps", len(path) - 1, "via", path)
+    observation = game.intel(100)
+    if observation and observation["live"]:
+        print(observation["remaining"])
+```
+
+- `system(id)` gives coordinates, star, security, specialty, lanes and points of interest. Look for `discovery` on surveyed systems and `deposits` on belts. A discovery can persist after sensor coverage ends.
+- `lanes(id)` returns just the neighboring IDs. `route(origin, destination)` returns a shortest charted lane path including both endpoints, or a single ID for a zero-jump trip. It ignores fuel, hazards and surveyed wormholes.
+- `intel(id)` returns the session's latest sensor reading. Check `live`, `lastObserved` and `age` (milliseconds since receipt) before acting on it.
+- `catalog()` returns the world's pinned item, ship, module, station and Frontier definitions, including calculated ship travel costs. Read it once per world. For a single hull use `travel("kestrel")`.
+
 ## Working with results
 
 - In Go, test the returned error. Numbers in decoded JSON use `json.Number`. Java returns Gson `JsonElement` and .NET returns `System.Text.Json.JsonElement`.

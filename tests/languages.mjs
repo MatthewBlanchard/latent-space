@@ -130,6 +130,9 @@ with Client(sys.argv[1]) as c:
     use latent_space_sdk::Client;
     fn main() -> std::io::Result<()> {
         let mut game = Client::new(&std::env::args().nth(1).unwrap())?;
+        assert_eq!(game.system(0)?["name"], "New Sol");
+        assert_eq!(game.route(0, 0)?, serde_json::json!([0]));
+        assert_eq!(game.catalog()?["frontier"]["systems"], 2500);
         assert_eq!(game.inspect_queue(0)?["pilot"], 0);
         assert_eq!(game.can_control(0)?, false);
         assert!(game.queue_many(serde_json::json!([{"pilot":0,"request_id":"denied","actions":["Undock"]}])).is_err());
@@ -148,6 +151,16 @@ import sys
 from latent_space import Client
 with Client(sys.argv[1]) as c:
     assert c.can_control(0)
+    home = c.system(0)
+    assert home["name"] == "New Sol" and home["lanes"] == c.lanes(0)
+    assert any(p["fly"] == {"Fly":"Field"} for p in home["pois"])
+    assert c.route(0, home["lanes"][0]) == [0, home["lanes"][0]]
+    path = c.route(0, 2499)
+    assert path[0] == 0 and path[-1] == 2499
+    assert all(b in c.lanes(a) for a,b in zip(path,path[1:]))
+    assert c.system(2500) is None and c.route(2500,0) is None
+    assert c.lanes(2500) is None and c.intel(2499) is None
+    assert c.catalog()["ships"]["kestrel"]["jump_fuel"] == c.travel("kestrel")["jump_fuel"]
     try:
         c.wait_idle(0, 1000, 10)
         raise AssertionError("Expected timeout")
@@ -185,6 +198,7 @@ with Client(sys.argv[1]) as c:
     if trip:
         assert pilot["ore"] == 0 and pilot["credits"] == 2000
     else:
+        assert c.intel(0)["live"]
         revision = c.inspect_queue(0)["revision"]
         edit = c.prepare_edit(0, revision, {"Replace":["Dock"]})
         assert c.inspect_queue(0)["entries"] == []
@@ -197,6 +211,7 @@ with Client(sys.argv[1]) as c:
         except RuntimeError as error:
             assert "request_conflict" in str(error)
         assert c.wait_idle(0, reply["revision"], 5000)["docked"]
+        assert not c.intel(0)["live"]
 `,target,target===writer.path ? "trip" : "undock");
   }
   const live = spawn(bin,["--sdk",writer.path],{cwd,env:clean});

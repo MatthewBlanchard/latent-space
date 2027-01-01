@@ -23,6 +23,11 @@
     "station": ["name:string"],
     "exchange": ["system:number", "place:string"],
     "facility": ["name:string"],
+    "system": ["id:number"],
+    "lanes": ["id:number"],
+    "route": ["origin:number", "destination:number"],
+    "intel": ["id:number"],
+    "catalog": [],
     "travel": ["ship:string"],
     "refuel_quote": ["pilot:number"],
     "mining_trip": []

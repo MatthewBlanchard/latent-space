@@ -49,6 +49,7 @@ try {
       if (results.length === 18) finished.resolve();
     });
     const catalog = await client.request("catalog");
+    assert.deepEqual(client.galaxy.catalog(), catalog);
     assert.equal(catalog.items.prism.requires, "resonator");
     assert.equal(catalog.ships.burrower.gather_ms, 50);
     await client.request("subscribe");
