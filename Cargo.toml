@@ -19,6 +19,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "safe-encode"] }
+zstd = { version = "0.13", default-features = false }
 
 tokio-tungstenite = { version = "0.24", optional = true }
 rquickjs = { version = "0.15", optional = true, features = ["loader", "array-buffer"] }

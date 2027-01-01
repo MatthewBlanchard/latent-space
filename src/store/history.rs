@@ -6,7 +6,11 @@ use std::collections::VecDeque;
 
 const MAX_BYTES: usize = 65536;
 const MAX_EVENTS: i64 = 64;
-const BLOCK: u8 = 2;
+// Reuse the encoder workspace on this writer thread. Each block remains
+// an independent frame so replay can start anywhere in retained history.
+thread_local! {
+    static ENCODER: std::cell::RefCell<zstd::zstd_safe::CCtx<'static>> = Default::default();
+}
 
 #[derive(Default)]
 pub(super) struct History {
@@ -34,8 +38,11 @@ impl History {
             0 => return Ok(()),
             1 => insert(db, id, 1, &self.data[4..])?,
             n => {
-                let mut block = vec![BLOCK];
-                block.extend_from_slice(&lz4_flex::compress_prepend_size(&self.data));
+                let mut block =
+                    Vec::with_capacity(zstd::zstd_safe::compress_bound(self.data.len()));
+                ENCODER
+                    .with_borrow_mut(|ctx| ctx.compress(&mut block, &self.data, -1))
+                    .map_err(|code| anyhow::anyhow!(zstd::zstd_safe::get_error_name(code)))?;
                 insert(db, id, n, &block)?;
             }
         }
@@ -65,13 +72,21 @@ fn visit(data: &[u8], span: i64, mut packet: impl FnMut(&[u8])) -> Result<()> {
         packet(data);
         return Ok(());
     }
+    ensure!((2..=MAX_EVENTS).contains(&span), "invalid history span");
+    let len = zstd::zstd_safe::get_frame_content_size(data)
+        .ok()
+        .flatten()
+        .context("missing history size")?;
     ensure!(
-        (2..=MAX_EVENTS).contains(&span) && data.first() == Some(&BLOCK),
-        "invalid history block"
+        (1..=MAX_BYTES as u64).contains(&len),
+        "invalid history size"
     );
-    let len = size(&data[1..])?;
-    ensure!((1..=MAX_BYTES).contains(&len), "invalid history size");
-    let decoded = lz4_flex::decompress_size_prepended(&data[1..])?;
+    ensure!(
+        zstd::zstd_safe::find_frame_compressed_size(data) == Ok(data.len()),
+        "invalid history frame"
+    );
+    let len = len as usize;
+    let decoded = zstd::bulk::decompress(data, len)?;
     ensure!(decoded.len() == len, "short history block");
     let mut rest = &decoded[..];
     for _ in 0..span {
@@ -319,9 +334,10 @@ mod tests {
         assert_eq!(s.replay_page(2)?, [small.clone(), big]);
         assert_eq!(s.replay_page(4)?, [small]);
         for invalid in [
-            vec![BLOCK],
-            vec![BLOCK, 255, 255, 255, 255],
-            vec![BLOCK, 2, 0, 0, 0, 0],
+            vec![0],
+            zstd::bulk::compress(&vec![0; MAX_BYTES + 1], -1)?,
+            zstd::bulk::compress(&[255, 255, 255, 255], -1)?,
+            zstd::bulk::compress(&[1, 0, 0, 0, wire::PACKET], -1)?.repeat(2),
         ] {
             s.db.execute("UPDATE events SET data=? WHERE id=2", [invalid])?;
             assert!(s.replay_page(1).is_err());
