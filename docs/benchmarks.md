@@ -2502,3 +2502,39 @@ Paced p95 improved in five of eight pairs. Burst p95 improved in four.
 The paced CPU increase and shared host scheduling make the size of any
 sustained improvement uncertain. These local tests exclude physical SSD
 latency, WAN overhead and action completion.
+
+#### Matched mixed activity with committed replies
+
+On the same i5-12600K and tmpfs, run the two-wave shared-ID commands
+from the 1 KiB page comparison. Parent is 470acee, cache is fda14f1,
+early reply is 4423861 including statement reuse. Run paced TLS in
+cache, parent order, then direct bursts in parent, cache, early reply
+order, then paced TLS with early reply. The 100 subscribed connections
+controlled 10,000 pilots. All six runs completed the same 401,496 actions,
+drained queues and recovered 20,000 receipts after restart. Traffic is
+application data. Linux reports zero physical writes for tmpfs. CPU was
+shared with the ongoing SSD test and some shorter restart trials.
+
+| Run | Wall / CPU s | Peak MiB | Controller CPU s | Process writes / write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced parent | 163.12 / 13.27 | 108.85 | 30.93 | 0.00 / 96.70 / 20.33 | 0.21 / 35.94 | 31.36 / 39.38, 44.38 / 48.92 |
+| Paced cache | 163.12 / 8.60 | 107.62 | 25.79 | 0.00 / 99.37 / 17.02 | 0.21 / 36.08 | 40.42 / 43.25, 23.78 / 27.42 |
+| Paced early reply | 163.11 / 13.18 | 109.91 | 32.18 | 0.00 / 98.38 / 16.96 | 0.21 / 35.38 | 40.40 / 67.53, 20.67 / 25.90 |
+| Burst parent | 161.29 / 5.20 | 130.76 | 13.19 | 0.00 / 69.36 / 19.74 | 0.21 / 26.26 | 19.57 / 20.34, 32.85 / 34.79 |
+| Burst cache | 161.27 / 5.43 | 133.54 | 13.37 | 0.00 / 69.78 / 19.56 | 0.21 / 26.44 | 21.86 / 22.60, 28.02 / 28.25 |
+| Burst early reply | 161.29 / 5.18 | 130.64 | 13.24 | 0.00 / 70.60 / 20.01 | 0.21 / 26.25 | 21.38 / 21.67, 27.31 / 27.44 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced parent | 49.04 | 440.37 | 661.06 | 2.06 | 437.28 | 1.03 | 218.64 | 110.35 |
+| Paced cache | 49.04 | 440.36 | 661.05 | 2.06 | 437.27 | 1.03 | 218.63 | 110.35 |
+| Paced early reply | 49.05 | 440.38 | 661.08 | 2.06 | 437.29 | 1.03 | 218.64 | 110.35 |
+| Burst parent | 49.60 | 445.35 | 668.55 | 2.08 | 442.23 | 1.04 | 221.11 | 111.60 |
+| Burst cache | 49.61 | 445.41 | 668.64 | 2.08 | 442.29 | 1.04 | 221.14 | 111.61 |
+| Burst early reply | 49.60 | 445.37 | 668.58 | 2.08 | 442.25 | 1.04 | 221.12 | 111.60 |
+
+Compared with the parent, the worst per-wave receipt p95 fell from
+44.38 to 40.40 ms paced and 32.85 to 27.31 ms for bursts. Paced p99
+increased to 67.53 ms in the first wave. The cache-only CPU result was
+unusually low, with comparable elapsed time and activity counts.
+One sample per mode cannot establish a sustained CPU or latency gain.
