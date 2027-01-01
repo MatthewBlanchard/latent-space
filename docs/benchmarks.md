@@ -2653,3 +2653,103 @@ work 9.00 ms, SQLite commit 3.47 ms, socket work 0.48 ms, transport
 28.38 ms and SDK encoding and decoding 0.17 ms. This was the only
 request over 50 ms in either timing run. The synchronized maximum was
 29.25 ms. These short samples cannot rule out longer storage stalls.
+
+### Production deadline pages
+
+Each production deadline still stores its complete ordered queue in the
+world transaction. The writer now uses the pilot record codec and updates
+an existing timestamp in place. Recovery decodes the queue before normal
+world validation. The SDK sees the original job objects. The mixed job
+test checks all six variants in order after reopening the database and
+rejects a truncated queue. The assembly test also covers an aborted
+checkpoint, retry and completion after restart.
+
+Compare 5584891 and the updated writer using the same temporary filesystem.
+
+```sh
+cargo test --release --locked --features fleet-bench --lib production_deadline_writes -- --ignored --nocapture
+```
+
+The isolated test checkpoints 10,000 production jobs across 5,000
+timestamps in 690 FULL commits. Each deadline gets a second job in the
+next transaction and is removed after 64 groups. This synthetic workload
+measures persistence only. It has no network clients or simulated pilot
+actions. Automatic checkpointing is disabled only in this test to count
+every frame from WAL length. The test checks recovered state after all
+buckets drain. Each of two series used ten alternating pairs of prebuilt
+release test binaries on tmpfs. Both series wrote exactly 5,916 frames
+(6,200,000 bytes) before and 5,205 (5,454,872 bytes) after, down 12%.
+Process disk writes were zero on tmpfs.
+
+| Writer | Median write loop ms, series 1 / 2 | Whole process wall ms | Whole process CPU ms | Peak MiB, series 2 |
+| --- | ---: | ---: | ---: | ---: |
+| JSON | 16.37 / 18.12 | 23.76 / 25.48 | 23.48 / 25.14 | 8.57 |
+| Typed | 15.07 / 15.33 | 22.28 / 22.90 | 22.01 / 22.58 | 8.68 |
+
+CPU includes setup, recovery and test runner overhead. Peak RSS was
+measured per child in the second series. This isolates the production
+table workload. Physical SSD write savings remain unmeasured.
+
+### Mixed activity with typed production queues
+
+The same i5-12600K and tmpfs hosted four sequential fleet-bench runs.
+CPU was shared with a separate SSD soak. Use the two-wave commands in
+the SSD comparison with timing disabled, shared IDs and the default
+inline TLS relay for paced traffic. Each build processed the same 401,496
+actions per run with 10,000 pilots and 100 subscribed Orgs. All queues
+drained and all four restart checks passed. Application traffic excludes
+transport overhead. Process writes were zero on tmpfs. Write calls
+include socket and file traffic.
+
+| Build and traffic | Wall / server CPU s | Peak MiB | Controller CPU s | Write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| JSON pace | 163.07 / 11.70 | 106.01 | 31.59 | 97.65 / 20.29 | 0.21 / 36.23 | 14.29 / 17.47, 27.40 / 33.00 |
+| Typed pace | 163.14 / 11.95 | 111.14 | 32.50 | 98.81 / 16.86 | 0.21 / 36.02 | 23.08 / 24.23, 31.03 / 36.75 |
+| Typed burst | 161.24 / 5.42 | 132.00 | 13.27 | 68.06 / 19.27 | 0.21 / 26.29 | 18.55 / 18.81, 38.01 / 38.45 |
+| JSON burst | 161.33 / 4.92 | 135.26 | 12.50 | 69.50 / 19.76 | 0.21 / 26.32 | 38.53 / 39.13, 31.86 / 32.34 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| JSON pace | 49.06 | 440.49 | 661.25 | 2.06 | 437.40 | 1.03 | 218.70 | 110.38 |
+| Typed pace | 49.04 | 440.31 | 660.98 | 2.06 | 437.22 | 1.03 | 218.61 | 110.33 |
+| Typed burst | 49.62 | 445.50 | 668.77 | 2.08 | 442.38 | 1.04 | 221.19 | 111.64 |
+| JSON burst | 49.59 | 445.25 | 668.39 | 2.08 | 442.12 | 1.04 | 221.06 | 111.57 |
+
+In this single mixed comparison, server CPU rose by 0.25 s paced and
+0.50 s synchronized. Write-call bytes rose 1.2% paced and fell 2.1%
+synchronized. Different grouping and checkpoint timing affect totals.
+To separate storage behavior from arrival jitter, repeat with a fixed
+simulation schedule and no socket traffic.
+
+### Fixed industrial schedule
+
+Use the same updated example on 5584891 and 417d6ed. Run three alternating
+pairs per mode. Shared IDs let the pilot-scoped requests use a common
+timestamp, independent of how fast the host constructs the requests.
+
+```sh
+cargo build --locked --release --features fleet-bench --example frontier_load
+REQUEST_IDS=shared target/release/examples/frontier_load paced
+REQUEST_IDS=shared target/release/examples/frontier_load
+```
+
+The example advances logical time directly with 100 groups of 100 pilots,
+spaced by 2 ms or at one timestamp. It checks 5,000 fills, 5,000 builds,
+10,000 plates delivered, 25,000 ore consumed and 26,250 ore returned
+including the bonus across the field and regional reserves after restart.
+All 12 runs ended with zero backlog. Medians on tmpfs follow. No clients
+or subscribers connected. Process disk writes were zero. Write calls
+count bytes issued during the simulation, excluding setup and restart.
+Admission and advance times measure direct store calls.
+
+| Mode | Wall / CPU s | Peak KiB | Write calls / growth MB | Admission p95 / p99 ms | Advance p95 / p99 ms | Fills and builds per second each |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| JSON paced | 0.495 / 0.50 | 54,148 | 97.330 / 23.924 | 0.581 / 0.629 | 0.319 / 0.869 | 10,101 |
+| Typed paced | 0.481 / 0.49 | 54,476 | 96.598 / 23.948 | 0.544 / 0.603 | 0.315 / 0.860 | 10,395 |
+| JSON synchronized | 0.404 / 0.40 | 41,992 | 47.139 / 20.363 | 0.544 / 0.583 | 32.44 / 83.78 | 12,376 |
+| Typed synchronized | 0.397 / 0.40 | 41,936 | 45.680 / 20.141 | 0.570 / 0.909 | 36.06 / 79.79 | 12,594 |
+
+Write-call bytes repeated exactly within each condition. The reduction
+was 0.75% paced and 3.10% synchronized. The synchronized advance p95
+rose by 3.62 ms. These totals show how much smaller the effect is across
+the industrial workload than for the isolated table.

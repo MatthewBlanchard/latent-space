@@ -76,7 +76,11 @@ fn main() -> Result<()> {
     .trim()
     .parse::<f64>()?;
     let initial = size();
+    // Keep request grouping independent of the host clock in storage comparisons.
+    let shared = (std::env::var("REQUEST_IDS").as_deref() == Ok("shared"))
+        .then(|| agentic_space::store::request_id("industrial"));
     let written = writes();
+    let chars = meter("/proc/self/io", "wchar:");
     let cpu = ticks();
     let start = Instant::now();
     let mut admission = vec![];
@@ -112,7 +116,9 @@ fn main() -> Result<()> {
                 };
                 Batch {
                     pilot,
-                    request_id: agentic_space::store::request_id("industrial"),
+                    request_id: shared
+                        .clone()
+                        .unwrap_or_else(|| agentic_space::store::request_id("industrial")),
                     actions: commands
                         .into_iter()
                         .map(|a| Action::Frontier(Box::new(a)))
@@ -141,9 +147,10 @@ fn main() -> Result<()> {
         [95, 99].map(|p| v[(v.len() * p).div_ceil(100) - 1])
     };
     println!(
-        "paced={paced} wall={wall:.3}s cpu={used:.3}s peak_KiB={} written={} growth={} admit_ms={:?} advance_ms={:?}",
+        "paced={paced} wall={wall:.3}s cpu={used:.3}s peak_KiB={} written={} write_chars={} growth={} admit_ms={:?} advance_ms={:?}",
         meter("/proc/self/status", "VmHWM:"),
         writes() - written,
+        meter("/proc/self/io", "wchar:") - chars,
         size() - initial,
         stats(admission),
         stats(batches)
@@ -163,9 +170,27 @@ fn main() -> Result<()> {
             ensure!(p["profile"]["freight"]["plate"] == 2 && p["credits"] == 0);
         }
     }
-    ensure!(state["field_ore"] == 25000);
+    // Recovery splits the payout between the original field and regional
+    // reserves. Account for the full payout and bonus after reopening.
+    let recovery = &state["frontier"]["recovery"];
+    ensure!(state["ore_balance"]["consumed"] == 25000);
+    ensure!(state["ore_balance"]["circulating"] == 0);
+    ensure!(recovery["pending"] == serde_json::json!({}));
+    ensure!(recovery["paid"]["ore"] == 25000 && recovery["bonus"]["ore"] == 1250);
+    ensure!(state["field_ore"] == recovery["field_returns"]["ore"]);
+    let rules = agentic_space::catalog::Catalog::bundled().frontier.unwrap();
+    let mut returned = state["field_ore"].as_i64().unwrap();
+    for (site, stock) in state["frontier"]["reserves"].as_object().unwrap() {
+        let [iron, specialty] = rules.initial_reserve(site.parse()?);
+        ensure!(stock[1] == specialty);
+        returned += stock[0].as_i64().unwrap() - i64::from(iron);
+    }
+    ensure!(
+        returned == 26250,
+        "unexpected total ore recovery {returned}"
+    );
     println!(
-        "PASS 5000 player fills, 5000 builds, 10000 plates shipped to holds, 25000 ore replenished, zero backlog"
+        "PASS 5000 player fills, 5000 builds, 10000 plates shipped to holds, 26250 ore replenished including bonus, zero backlog"
     );
     Ok(())
 }

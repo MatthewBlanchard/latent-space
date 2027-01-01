@@ -78,11 +78,15 @@ pub(super) fn checkpoint_industry(
         }
         books.execute(params![key, serde_json::to_string(book)?])?;
     }
-    let mut jobs = db.prepare_cached("INSERT OR REPLACE INTO production_jobs VALUES(?,?)")?;
+    // A deadline can gain more jobs before it fires. Keep its row in place
+    // and encode the whole FIFO with the same typed codec as pilot records.
+    let mut jobs = db.prepare_cached(
+        "INSERT INTO production_jobs VALUES(?,?) ON CONFLICT(at_ms) DO UPDATE SET data=excluded.data",
+    )?;
     let mut done = db.prepare_cached("DELETE FROM production_jobs WHERE at_ms=?")?;
     for at in std::mem::take(&mut g.dirty_jobs) {
         if let Some(queue) = g.jobs.get(&at) {
-            jobs.execute(params![i64::try_from(at)?, serde_json::to_string(queue)?])?;
+            jobs.execute(params![i64::try_from(at)?, wire::encode_typed(queue)?])?;
         } else {
             done.execute([i64::try_from(at)?])?;
         }
@@ -178,11 +182,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 61;
+const VERSION: i64 = 64;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 62;
-pub(super) const STEAM: i64 = 63;
+pub(super) const SHARED: i64 = 65;
+pub(super) const STEAM: i64 = 66;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -279,7 +283,7 @@ pub(super) fn initialize(
         CREATE TABLE reserves(site INTEGER PRIMARY KEY, iron INTEGER NOT NULL, specialty INTEGER NOT NULL);
         CREATE TABLE fuel_depots(system INTEGER PRIMARY KEY,data TEXT NOT NULL);
         CREATE TABLE exchanges(station TEXT NOT NULL PRIMARY KEY, data BLOB NOT NULL);
-        CREATE TABLE production_jobs(at_ms INTEGER PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE production_jobs(at_ms INTEGER PRIMARY KEY, data BLOB NOT NULL);
         INSERT INTO clock VALUES(1,0,0,0,0);
     ")?;
     tx.execute(
@@ -321,6 +325,21 @@ pub(super) fn initialize(
     load(&tx)?;
     tx.commit()?;
     Ok(())
+}
+
+fn load_jobs(
+    db: &Connection,
+) -> Result<BTreeMap<u64, std::collections::VecDeque<crate::frontier::Job>>> {
+    let mut queues = BTreeMap::new();
+    let mut jobs = db.prepare("SELECT at_ms,data FROM production_jobs")?;
+    let mut rows = jobs.query([])?;
+    while let Some(row) = rows.next()? {
+        queues.insert(
+            u64::try_from(row.get::<_, i64>(0)?)?,
+            serde_json::from_value(wire::decode(row.get_ref(1)?.as_blob()?)?)?,
+        );
+    }
+    Ok(queues)
 }
 
 pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
@@ -537,14 +556,7 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
             };
             g.exchanges.insert(row.get(0)?, book);
         }
-        let mut jobs = db.prepare("SELECT at_ms,data FROM production_jobs")?;
-        let mut rows = jobs.query([])?;
-        while let Some(row) = rows.next()? {
-            g.jobs.insert(
-                u64::try_from(row.get::<_, i64>(0)?)?,
-                serde_json::from_str(&row.get::<_, String>(1)?)?,
-            );
-        }
+        g.jobs = load_jobs(db)?;
     }
     w.initialize_frontier();
     w.validate_frontier()?;
@@ -611,6 +623,106 @@ mod tests {
         )?;
         drop(s);
         assert!(Store::open(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn deadline_fifo_preserves_mixed_jobs_and_rejects_truncation() -> Result<()> {
+        use crate::frontier::Job;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("deadline.db");
+        let mut s = Store::open(&path)?;
+        let at = 1_234_567_u64;
+        let station = || "0/Port".to_owned();
+        let industry = &mut s.world.industry;
+        for job in [
+            Job::Produce {
+                station: station(),
+                pilot: 0,
+                recipe: "refine".into(),
+            },
+            Job::Review { station: station() },
+            Job::Freight {
+                station: station(),
+                item: "plate".into(),
+                units: 30,
+            },
+            Job::Supply {
+                station: station(),
+                recipe: "refine".into(),
+            },
+            Job::Renew,
+            Job::Hive(999),
+        ] {
+            let g = industry.frontier.as_mut().unwrap();
+            g.jobs.entry(at).or_default().push_back(job);
+            g.dirty_jobs.insert(at);
+            let tx = s.db.transaction()?;
+            checkpoint_industry(&tx, industry, false)?;
+            tx.commit()?;
+        }
+        let expected = serde_json::to_value(&industry.frontier.as_ref().unwrap().jobs[&at])?;
+        drop(s);
+        let db = Connection::open(&path)?;
+        assert_eq!(serde_json::to_value(&load_jobs(&db)?[&at])?, expected);
+        db.execute(
+            "UPDATE production_jobs SET data=substr(data,1,length(data)-1) WHERE at_ms=?",
+            [i64::try_from(at)?],
+        )?;
+        assert!(load_jobs(&db).is_err());
+        Ok(())
+    }
+
+    // Run on an idle filesystem with --release --ignored --nocapture.
+    // Keep the comparison independent of transport timing and checkpoint resets.
+    #[test]
+    #[ignore]
+    fn production_deadline_writes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("jobs.db");
+        let mut store = Store::open(&path)?;
+        let db = &mut store.db;
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0;")?;
+        let industry = &mut store.world.industry;
+        let start = std::time::Instant::now();
+        // Two arrivals per deadline, eight deadlines per group. The second
+        // arrival appends to a saved bucket. Keep up to 512 deadlines live.
+        for tick in 0..=689_u64 {
+            let g = industry.frontier.as_mut().unwrap();
+            for slot in 0..8 {
+                for age in [0, 1, 64] {
+                    let Some(group) = tick.checked_sub(age).filter(|n| *n < 625) else {
+                        continue;
+                    };
+                    let at = 1_000_000 + group * 8 + slot;
+                    if age == 64 {
+                        assert_eq!(g.jobs.remove(&at).unwrap().len(), 2);
+                    } else {
+                        g.jobs
+                            .entry(at)
+                            .or_default()
+                            .push_back(crate::frontier::Job::Produce {
+                                station: format!("{}/Port", slot % 2),
+                                pilot: ((group * 8 + slot) * 2 + age) as usize,
+                                recipe: "refine".into(),
+                            });
+                    }
+                    g.dirty_jobs.insert(at);
+                }
+            }
+            let tx = db.transaction()?;
+            checkpoint_industry(&tx, industry, false)?;
+            tx.commit()?;
+        }
+        let elapsed = start.elapsed();
+        let wal = std::fs::metadata(path.with_extension("db-wal"))?.len();
+        let frames = (wal - 32) / (PAGE_SIZE as u64 + 24);
+        println!(
+            "10000 jobs, 5000 deadlines, 690 commits, {frames} WAL frames, {wal} bytes, {elapsed:?}"
+        );
+        let state = store.state();
+        drop(store);
+        assert_eq!(Store::open(&path)?.state(), state);
         Ok(())
     }
 }
