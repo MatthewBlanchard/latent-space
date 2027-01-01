@@ -74,7 +74,7 @@ impl Store {
         }
         // Check every byte, including timestamps, request identity and cursor,
         // before deleting the recovery record in the same transaction.
-        self.apply_orders(at, &batches, Some(&bytes))?;
+        self.apply_orders(at, &batches, Some(&bytes), &mut |_| {})?;
         Ok(())
     }
 
@@ -160,12 +160,14 @@ impl Store {
             self.advance(now)?;
             if let Some((results, log)) = self.stage_burst(now, batches)? {
                 send(results);
-                self.apply_orders(now, batches, Some(&log))?;
+                self.apply_orders(now, batches, Some(&log), &mut |_| {})?;
                 return Ok(());
             }
         }
-        send(self.submit_encoded(now, batches)?);
-        Ok(())
+        let mut send = Some(send);
+        self.apply_orders(now, batches, None, &mut |results| {
+            send.take().expect("one receipt group per commit")(results);
+        })
     }
 }
 
@@ -180,6 +182,53 @@ mod tests {
                 actions: vec![Action::Undock, Action::Dock],
             })
             .collect()
+    }
+
+    #[test]
+    fn small_receipts_follow_commit_and_precede_feed_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("small.sqlite");
+        let mut s = Store::open(&path)?;
+        let reader = Connection::open(&path)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.on_results(move |rows| {
+            if !rows.is_empty() {
+                tx.send(rows.len()).unwrap();
+            }
+        });
+        let batches = orders(2);
+        // Verify both a standalone transaction and one joined to a due action.
+        for (i, batch) in batches.iter().enumerate() {
+            let now = if i == 0 { 0 } else { s.due().unwrap() };
+            let group = std::slice::from_ref(batch);
+            s.db.execute_batch("CREATE TEMP TRIGGER fail BEFORE UPDATE ON clock BEGIN SELECT RAISE(ABORT,'full'); END;")?;
+            assert!(
+                s.submit_with_receipts(now, group, |_| panic!("premature receipt"))
+                    .is_err()
+            );
+            assert!(rx.try_recv().is_err());
+            s.db.execute_batch("DROP TRIGGER fail")?;
+            let mut delivered = None;
+            s.submit_with_receipts(now, group, |result| {
+                assert!(rx.try_recv().is_err());
+                let count: i64 = reader
+                    .query_row("SELECT count(*) FROM receipts", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, i as i64 + 1);
+                assert!(matches!(result.as_slice(), [Submission::Accepted(_)]));
+                delivered = Some(result);
+            })?;
+            assert_eq!(rx.try_iter().sum::<usize>(), i + 1);
+            let original = delivered.unwrap();
+            s.submit_with_receipts(now, group, |retry| assert_eq!(retry, original))?;
+            assert!(rx.try_recv().is_err());
+        }
+        drop(s);
+        let mut restored = Store::open(&path)?;
+        assert_eq!(restored.cursor(), 3);
+        assert_eq!(restored.submit_encoded(restored.now(), &batches)?.len(), 2);
+        assert_eq!(restored.cursor(), 3);
+        Ok(())
     }
 
     #[test]

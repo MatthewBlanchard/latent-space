@@ -2425,3 +2425,116 @@ waves, transport overhead and final restart verification.
 | Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | First 14 waves | 49.06 | 440.52 | 661.30 | 2.06 | 437.43 | 1.03 | 218.72 | 110.39 |
+
+### Reusing the clock and replay cleanup statements
+
+The writer prepares the same clock update on every commit and deletes
+old replay blocks after the visible cursor exceeds 100,000. Reuse those
+two SQLite statements on the writer connection. Each execution binds
+the current parameters and still checks the previous cursor and pending
+admission log. FULL synchronization, transaction boundaries, replay
+retention and the on-disk format are unchanged.
+
+For sparse admissions on Linux, run
+`cargo run --release --locked --features fleet-bench --example scattered`.
+For the parent (470acee), use the same example and corrected fixture.
+The test seeds 100 Orgs with 100 pilots each. It completes a common
+undock, then measures 10,000 individual, durable queue appends with the
+simulation clock held fixed. The first case appends to one pilot per
+Org. The second rotates across all pilots. Each case compares state
+before and after restart. There are no connections or subscribers.
+This measures the writer alone. It stops before the replay limit.
+
+Local i5-12600K, release, tmpfs, two trials in opposite order. The same
+machine ran the SSD soak. Total time sums the individual submission
+durations in microseconds. The table reports milliseconds for the sum.
+Write calls use Linux wchar. This test cannot measure physical writes.
+
+| Pilot selection | Build | Total ms | p95 µs | p99 µs | Write calls MB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Fixed | Parent | 186.33 / 195.75 | 35 / 36 | 39 / 42 | 95.36 |
+| Fixed | Cached | 172.35 / 176.02 | 34 / 35 | 40 / 41 | 95.36 |
+| Rotating | Parent | 222.86 / 229.28 | 39 / 40 | 43 / 47 | 98.65 |
+| Rotating | Cached | 200.95 / 205.41 | 37 / 38 | 41 / 44 | 98.65 |
+
+A separate experiment raised the packed row span from 25 to 100 pilots.
+With statement reuse, rotating submissions took 244.19 / 239.62 ms
+and wrote 95.95 MB. The larger span saved bytes at the expense of
+scattered updates. The server retains the 25-pilot layout.
+
+### Sending committed receipts before feed preparation
+
+The SQLite writer hands a successful result to the waiting socket task
+immediately after its commit. It can then build sensor, market and pilot
+feeds while the socket worker encodes and flushes the response. A batch
+joined to a settlement transaction gets the same ordering. A retry can
+reuse an already committed receipt. Eligible bursts of at least 500
+orders still use the durable admission log before indexing. No new
+thread, extra commit or asynchronous durability mode is required.
+Consumers should wait for the accepted revision in their SDK cache
+before relying on that state.
+
+To check the order of operations, run
+`cargo test small_receipts_follow_commit_and_precede_feed_work`.
+The test aborts a transaction, then verifies the committed rows from
+a second SQLite connection inside the acknowledgment callback, before
+feed delivery. It covers a standalone batch, a combined settlement,
+retries and restart.
+
+For a forced-restart comparison use the same tmpfs release setup,
+100 subscribed Orgs and shared keys. Run eight pairs per schedule,
+alternating which build runs first. Set `AGENTIC_BIN` to each binary
+and `SPREAD_MS` to 1000 or 0 with
+`WAVES=1 node tests/soak.mjs 10000 --crash`. Each test kills the
+server after all replies, recovers and verifies 10,000 exact retries.
+The baseline is fda14f1. Timing ends at acknowledgment, so the output
+may omit work still pending on the writer. Measurements are medians
+across the eight runs per build, except the worst p95 column.
+
+| Schedule | Receipt timing | p50 / p95 / p99 ms | Worst p95 ms | Wall / CPU s | Peak MiB | Write calls / growth MB | In / out MB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced | After feeds | 9.96 / 25.43 / 33.73 | 33.81 | 1.004 / 0.27 | 44.63 | 7.14 / 7.13 | 0.107 / 3.33 |
+| Paced | Before feeds | 7.49 / 20.00 / 23.97 | 26.70 | 1.000 / 0.29 | 44.64 | 7.12 / 7.12 | 0.107 / 3.26 |
+| Burst | Parent | 17.07 / 23.27 / 23.62 | 34.68 | 0.028 / 0.040 | 49.18 | 0.11 / 0.11 | 0.107 / 0.039 |
+| Burst | Updated | 18.56 / 22.99 / 23.21 | 30.08 | 0.030 / 0.035 | 49.21 | 0.11 / 0.11 | 0.107 / 0.039 |
+
+Paced p95 improved in five of eight pairs. Burst p95 improved in four.
+The paced CPU increase and shared host scheduling make the size of any
+sustained improvement uncertain. These local tests exclude physical SSD
+latency, WAN overhead and action completion.
+
+#### Matched mixed activity with committed replies
+
+On the same i5-12600K and tmpfs, run the two-wave shared-ID commands
+from the 1 KiB page comparison. Parent is 470acee, cache is fda14f1,
+early reply is 4423861 including statement reuse. Run paced TLS in
+cache, parent order, then direct bursts in parent, cache, early reply
+order, then paced TLS with early reply. The 100 subscribed connections
+controlled 10,000 pilots. All six runs completed the same 401,496 actions,
+drained queues and recovered 20,000 receipts after restart. Traffic is
+application data. Linux reports zero physical writes for tmpfs. CPU was
+shared with the ongoing SSD test and some shorter restart trials.
+
+| Run | Wall / CPU s | Peak MiB | Controller CPU s | Process writes / write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced parent | 163.12 / 13.27 | 108.85 | 30.93 | 0.00 / 96.70 / 20.33 | 0.21 / 35.94 | 31.36 / 39.38, 44.38 / 48.92 |
+| Paced cache | 163.12 / 8.60 | 107.62 | 25.79 | 0.00 / 99.37 / 17.02 | 0.21 / 36.08 | 40.42 / 43.25, 23.78 / 27.42 |
+| Paced early reply | 163.11 / 13.18 | 109.91 | 32.18 | 0.00 / 98.38 / 16.96 | 0.21 / 35.38 | 40.40 / 67.53, 20.67 / 25.90 |
+| Burst parent | 161.29 / 5.20 | 130.76 | 13.19 | 0.00 / 69.36 / 19.74 | 0.21 / 26.26 | 19.57 / 20.34, 32.85 / 34.79 |
+| Burst cache | 161.27 / 5.43 | 133.54 | 13.37 | 0.00 / 69.78 / 19.56 | 0.21 / 26.44 | 21.86 / 22.60, 28.02 / 28.25 |
+| Burst early reply | 161.29 / 5.18 | 130.64 | 13.24 | 0.00 / 70.60 / 20.01 | 0.21 / 26.25 | 21.38 / 21.67, 27.31 / 27.44 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced parent | 49.04 | 440.37 | 661.06 | 2.06 | 437.28 | 1.03 | 218.64 | 110.35 |
+| Paced cache | 49.04 | 440.36 | 661.05 | 2.06 | 437.27 | 1.03 | 218.63 | 110.35 |
+| Paced early reply | 49.05 | 440.38 | 661.08 | 2.06 | 437.29 | 1.03 | 218.64 | 110.35 |
+| Burst parent | 49.60 | 445.35 | 668.55 | 2.08 | 442.23 | 1.04 | 221.11 | 111.60 |
+| Burst cache | 49.61 | 445.41 | 668.64 | 2.08 | 442.29 | 1.04 | 221.14 | 111.61 |
+| Burst early reply | 49.60 | 445.37 | 668.58 | 2.08 | 442.25 | 1.04 | 221.12 | 111.60 |
+
+Compared with the parent, the worst per-wave receipt p95 fell from
+44.38 to 40.40 ms paced and 32.85 to 27.31 ms for bursts. Paced p99
+increased to 67.53 ms in the first wave. The cache-only CPU result was
+unusually low, with comparable elapsed time and activity counts.
+One sample per mode cannot establish a sustained CPU or latency gain.
