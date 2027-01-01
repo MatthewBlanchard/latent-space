@@ -598,6 +598,10 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
         .await?;
     let mut ready = json!({"ready":true,"orgId":index,"generation":hub.generation});
     let compact = !shared && hello["plans_v1"] == true;
+    let plan_ids = compact && hello["plans_v2"] == true;
+    if plan_ids {
+        ready["plans_v2"] = true.into();
+    }
     if compact {
         ready["plans_v1"] = true.into();
     }
@@ -609,12 +613,18 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
         .await?;
     #[derive(Deserialize)]
     #[serde(untagged, deny_unknown_fields)]
+    enum RunIds {
+        Shared(String),
+        Individual(Vec<String>),
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
     enum Request {
         Queue {
             batches: Vec<Batch>,
         },
         Runs {
-            runs: Vec<(Vec<agentic_space::Action>, usize, u8, String)>,
+            runs: Vec<(Vec<agentic_space::Action>, usize, u8, RunIds)>,
         },
         Inspect {
             inspect: usize,
@@ -654,11 +664,17 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
                 let request = match request {
                     Ok(Request::Runs { runs }) if compact && bytes.len() <= 65536
                         && runs.iter().map(|r|usize::from(r.2)).sum::<usize>() <= 100
-                        && runs.iter().all(|(actions, start, count, _)| *count>0 && actions.len()<=256 && start.checked_add(usize::from(*count)).is_some()) => {
+                        && runs.iter().all(|(actions, start, count, ids)| *count>0
+                            && match ids { RunIds::Shared(_) => true, RunIds::Individual(v) => plan_ids && v.len() == usize::from(*count) }
+                            && actions.len()<=256 && start.checked_add(usize::from(*count)).is_some()) => {
                         let mut batches = Vec::new();
-                        for (actions, first, count, request_id) in runs {
-                            for pilot in first..first+usize::from(count) {
-                                batches.push(Batch {pilot, request_id:request_id.clone(), actions: actions.clone()});
+                        for (actions, first, count, ids) in runs {
+                            let ids = match ids {
+                                RunIds::Shared(id) => vec![id; usize::from(count)],
+                                RunIds::Individual(ids) => ids,
+                            };
+                            for (offset, request_id) in ids.into_iter().enumerate() {
+                                batches.push(Batch {pilot:first+offset, request_id, actions: actions.clone()});
                             }
                         }
                         Ok(Request::Queue { batches })
@@ -671,7 +687,7 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
                             let mut out=vec![wire::PACKET];
                             wire::object(&mut out,1);
                             wire::key(&mut out,"results");
-                            encode_submissions(out,app.admit(batches).await?,compact)
+                            encode_submissions(out,app.admit(batches).await?,compact,plan_ids)
                         },
                     Ok(Request::Inspect{inspect}) if hub.owns(index,std::iter::once(inspect))=>
                         wire::encode(&json!({"results":app.access(|s|Ok(s.inspect_queue(inspect)))?})),

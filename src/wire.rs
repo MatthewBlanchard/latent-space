@@ -219,17 +219,18 @@ impl<'a> Reader<'a> {
 // Other packet layouts always travel in full.
 pub struct Acceptance<'a> {
     revision_and_type: &'a [u8],
-    time_and_request: &'a [u8],
+    at_ms: u64,
+    pub request: &'a [u8],
     cursor: u64,
     pilot: u64,
     pub actions: &'a [u8],
 }
 impl Acceptance<'_> {
-    pub fn follows(&self, prior: &Self) -> bool {
+    pub fn follows_except_request(&self, prior: &Self) -> bool {
         self.cursor <= (1 << 53) - 1
             && prior.cursor.checked_add(1) == Some(self.cursor)
             && prior.pilot.checked_add(1) == Some(self.pilot)
-            && self.time_and_request == prior.time_and_request
+            && self.at_ms == prior.at_ms
             && self.revision_and_type == prior.revision_and_type
             && self.actions == prior.actions
     }
@@ -262,17 +263,21 @@ pub fn acceptance(packet: &[u8]) -> Option<Acceptance<'_>> {
     string(&mut r, "type")?;
     let revision_and_type = &packet[..packet.len() - r.0.len()];
     let cursor = integer(&mut r, "cursor")?;
+    let at_ms = integer(&mut r, "at_ms")?;
     let start = r.0;
-    integer(&mut r, "at_ms")?;
     string(&mut r, "request_id")?;
-    let time_and_request = &start[..start.len() - r.0.len()];
+    // Keep the encoded string, excluding its field key.
+    let mut field = Reader(&start[..start.len() - r.0.len()]);
+    field.number().ok()?;
+    let request = field.0;
     let pilot = integer(&mut r, "pilot")?;
     if r.number().ok()? != field_id("actions") || r.0.first() != Some(&8) {
         return None;
     }
     Some(Acceptance {
         revision_and_type,
-        time_and_request,
+        at_ms,
+        request,
         cursor,
         pilot,
         actions: r.0,

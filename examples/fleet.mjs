@@ -51,7 +51,7 @@ export function fleet(
 ) {
   const cache = { public: new Map(), org: new Map() };
   const positions = {};
-  let connections = 0, compact = false;
+  let connections = 0, compact = false, planIds = false;
   let orgId,
     socket,
     pending,
@@ -104,7 +104,7 @@ export function fleet(
     socket = open(url);
     socket.binaryType = "arraybuffer";
     socket.onopen = () =>
-      socket.send(encode({ token, relative_v2: true, plans_v1: true, chart_v1:map.galaxy.version??"", ...positions }));
+      socket.send(encode({ token, relative_v2: true, plans_v1: true, plans_v2: true, chart_v1:map.galaxy.version??"", ...positions }));
     socket.onmessage = ({ data }) => {
       onWire(data);
       const bytes = new Uint8Array(data);
@@ -174,6 +174,7 @@ export function fleet(
           changes.push({ pilot: Number(key.slice(6)), value });
       } else if (frame.ready) {
         compact = frame.plans_v1 === true;
+        planIds = frame.plans_v2 === true;
         orgId = frame.orgId;
         positions.generation = frame.generation;
         connections++;
@@ -207,7 +208,7 @@ export function fleet(
   }
   async function queueMany(batches, { retryDisconnect = false } = {}) {
     // Capture the exact request once. A caller may mutate its plan while offline.
-    const bytes = compact ? encodeOrders(batches) : encode({ batches });
+    const bytes = compact ? encodeOrders(batches, planIds) : encode({ batches });
     try {
       return await sendBytes(bytes);
     } catch (error) {
@@ -345,7 +346,7 @@ export function inspectPacket(input, history) {
 
 // Share adjacent action arrays only within one captured submission. Preserve
 // order, per-pilot request IDs, and normal validation of nonstandard input.
-function encodeOrders(batches) {
+function encodeOrders(batches, planIds) {
   if (Array.isArray(batches) && batches.length > 1 && batches.length <= 100) {
     const runs = [];
     let last;
@@ -356,9 +357,14 @@ function encodeOrders(batches) {
           !Object.hasOwn(batch, "pilot") || !Object.hasOwn(batch, "actions") ||
           !Object.hasOwn(batch, "request_id") || Object.keys(batch).length !== 3)
         return encode({ batches });
-      if (last && last[0] === actions && last[1] + last[2] === pilot && last[3] === request_id)
+      if (last && last[0] === actions && last[1] + last[2] === pilot &&
+          (planIds || last[3] === request_id)) {
+        if (last[3] !== request_id) {
+          if (typeof last[3] === "string") last[3] = Array(last[2]).fill(last[3]);
+          last[3].push(request_id);
+        }
         last[2]++;
-      else {
+      } else {
         last = [actions, pilot, 1, request_id];
         runs.push(last);
       }
@@ -377,12 +383,13 @@ function encodeOrders(batches) {
 function expandReceipts(results) {
   let plan, descriptor, previous;
   for (let i = 0; i < results.length; i++) {
-    if (results[i] === null) {
+    const nextId = results[i]?.accepted;
+    if (results[i] === null || typeof nextId === "string") {
       if (!previous || !Number.isSafeInteger(previous.cursor + 1) ||
           !Number.isSafeInteger(previous.pilot + 1)) throw Error("Missing prior acceptance");
       const { revision, first_id, type, cursor, at_ms, request_id, pilot } = previous;
       results[i] = { accepted: {
-        revision, first_id, type, cursor: cursor + 1, at_ms, request_id, pilot: pilot + 1, actions: null,
+        revision, first_id, type, cursor: cursor + 1, at_ms, request_id: nextId ?? request_id, pilot: pilot + 1, actions: null,
       } };
     }
     const receipt = results[i]?.accepted;

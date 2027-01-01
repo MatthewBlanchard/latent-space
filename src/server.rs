@@ -235,9 +235,14 @@ fn envelope(kind: &str, id: Option<&Value>) -> Vec<u8> {
     out
 }
 fn submissions(out: Vec<u8>, results: Vec<EncodedSubmission>) -> Vec<u8> {
-    encode_submissions(out, results, false)
+    encode_submissions(out, results, false, false)
 }
-fn encode_submissions(mut out: Vec<u8>, results: Vec<EncodedSubmission>, compact: bool) -> Vec<u8> {
+fn encode_submissions(
+    mut out: Vec<u8>,
+    results: Vec<EncodedSubmission>,
+    compact: bool,
+    plan_ids: bool,
+) -> Vec<u8> {
     let mut previous = None;
     out.push(8);
     wire::number(&mut out, results.len() as u64);
@@ -252,10 +257,18 @@ fn encode_submissions(mut out: Vec<u8>, results: Vec<EncodedSubmission>, compact
                 let prior = previous.take();
                 previous = next;
                 if let (Some(current), Some(last)) = (&previous, &prior)
-                    && current.follows(last)
+                    && current.follows_except_request(last)
                 {
-                    out.push(0);
-                    continue;
+                    if current.request == last.request {
+                        out.push(0);
+                        continue;
+                    }
+                    if plan_ids {
+                        wire::object(&mut out, 1);
+                        wire::key(&mut out, "accepted");
+                        out.extend_from_slice(current.request);
+                        continue;
+                    }
                 }
                 wire::object(&mut out, 1);
                 wire::key(&mut out, "accepted");

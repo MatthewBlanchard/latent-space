@@ -1865,3 +1865,47 @@ Paced admission CPU fell from 3.50 to 3.30 seconds across four waves. Total pace
 | Undock | 71832 | 440.51 | 440.45 | 445.26 | 445.23 | 440.38 | 440.37 |
 | WaitForIndustry | 8000 | 49.06 | 49.05 | 49.59 | 49.59 | 49.05 | 49.04 |
 | weapon | 168 | 1.03 | 1.03 | 1.04 | 1.04 | 1.03 | 1.03 |
+
+### Distinct request IDs on direct fleet connections
+
+The direct JavaScript fleet client now negotiates `plans_v2`. A run can
+carry a list of IDs for pilots using the same action array. The server
+can return just the changed ID for otherwise consecutive acceptances.
+Every pilot retains a separate retry key, validation and ownership checks.
+Older direct connections and the desktop bridge keep their original formats.
+Separate arrays containing equal actions still use the regular request.
+
+With the same updated client, compare release servers built from f8b8d2b
+and this branch. The former advertises only v1. Run each command with
+`AGENTIC_BIN` pointing to the server under test.
+
+```sh
+export REQUEST_IDS=unique
+for i in 1 2 3; do WAVES=1 node tests/soak.mjs 10000 --crash; done
+SPREAD_MS=1000 WAVES=2 bash tests/soak-tls.sh 10000
+```
+
+Each real-time TLS run used 10,000 pilots, 100 Orgs and 100 subscribed
+connections. Both recovered 20,000 receipt rows and verified world state
+after restart with zero end-of-wave backlog.
+
+| Server | Wall / server CPU s | Server peak MiB | Controller / admission CPU s | Write calls / growth MB | In / out MB | Outbound TLS MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v1 | 163.11 / 15.66 | 124.50 | 33.27 / 1.735 | 168.25 / 20.60 | 5.350 / 36.717 | 41.211 | 38.73 / 46.59, 51.04 / 60.58 |
+| v2 | 163.16 / 15.20 | 112.18 | 32.78 / 1.710 | 170.56 / 20.61 | 0.879 / 36.688 | 41.192 | 41.13 / 48.58, 38.61 / 64.13 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v1 | 49.05 | 440.38 | 661.09 | 2.06 | 437.29 | 1.03 | 218.65 | 110.35 |
+| v2 | 49.03 | 440.25 | 660.88 | 2.06 | 437.16 | 1.03 | 218.58 | 110.32 |
+
+Synchronized SIGKILL tests measured p95 of 85.58, 77.66 and 65.55 ms with
+v1 and 33.35, 34.04 and **69.58 ms** with v2. Each run recovered 10,000
+exact replies. The first two v2 kills caught indexing in progress. The
+third missed 50 ms. The paced v2 p99 also exceeded 50 ms in wave two.
+The reduced request size has little effect on outbound transfer.
+
+These are short tmpfs runs. Physical writes were zero. Write calls include
+non-file bytes and growth includes WAL. The machine shared CPU with the
+SSD soak and some compilation during v2. Allocation counts, WAN overhead,
+sustained SSD latency and real VPS costs remain unmeasured here.
