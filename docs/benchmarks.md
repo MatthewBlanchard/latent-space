@@ -2202,3 +2202,64 @@ rose 0.17 seconds and peak RSS rose 10.24 MiB. The paced runs sent 42.69
 and 42.73 MB of outbound TLS traffic. Projected 30-day IPv4 outbound was
 897 and 899 GB. Projected retained receipt and plan storage rose from
 18.81 to 19.73 GB per 30 days. No sustained latency or SSD claim follows.
+
+### SSD comparison with compact pilots, books and retry keys
+
+Six sequential runs used the same Btrfs NVMe drive with no concurrent
+benchmark, 10,000 active pilots, 100 Orgs and 100 subscribed connections.
+All used release fleet-bench binaries, WAL with FULL sync and the 0b9d135
+harness. Set `AGENTIC_BIN` to the absolute path of the selected server.
+Run updated (0b9d135) then parent (6c58f89) for paced traffic. Reverse
+the order for bursts. Use 700635b with random IDs and 0b9d135 with ordered
+IDs for the history comparison. These model the two SDK versions with
+the same random suffixes.
+
+```sh
+REQUEST_IDS=shared WAVES=2 SPREAD_MS=1000 bash tests/soak-tls.sh 10000
+REQUEST_IDS=shared WAVES=2 node tests/soak.mjs 10000
+REQUEST_IDS=unique HISTORY_WAVES=80 WAVES=2 SPREAD_MS=1000 bash tests/soak-tls.sh 10000
+REQUEST_IDS=ordered HISTORY_WAVES=80 WAVES=2 SPREAD_MS=1000 bash tests/soak-tls.sh 10000
+```
+
+Linux process writes count bytes charged to the server by the kernel.
+They include filesystem effects and exclude other processes and the
+shutdown checkpoint. They do not measure NAND wear. Write calls include
+non-file traffic. Growth includes the database and WAL. In and out count
+application payload. The last column extrapolates the two measured waves
+at a constant rate for 30 days.
+
+| Run | Wall / CPU s | Peak MiB | Controller CPU s | Process writes / write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave | Writes TB / 30 days |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced parent | 163.16 / 15.04 | 107.86 | 33.30 | 350.18 / 166.32 / 20.29 | 0.20 / 35.81 | 56.30 / 77.85, 44.09 / 50.31 | 5.56 |
+| Paced updated | 163.12 / 15.50 | 105.92 | 34.54 | 271.13 / 94.10 / 19.88 | 0.20 / 36.19 | 37.49 / 69.24, 24.20 / 32.33 | 4.31 |
+| Burst parent | 161.32 / 5.54 | 133.07 | 13.15 | 182.08 / 119.45 / 19.77 | 0.20 / 26.44 | 32.12 / 32.86, 29.20 / 29.67 | 2.93 |
+| Burst updated | 161.28 / 5.79 | 126.71 | 13.65 | 119.37 / 68.48 / 19.15 | 0.20 / 26.29 | 35.78 / 35.95, 29.43 / 29.67 | 1.92 |
+| History random | 152.66 / 16.70 | 124.82 | 39.05 | 420.93 / 169.19 / 2.18 | 0.88 / 37.85 | 71.74 / 99.36, 37.78 / 54.33 | 7.15 |
+| History ordered | 152.69 / 16.72 | 111.67 | 38.43 | 314.96 / 104.56 / 2.29 | 1.12 / 38.48 | 23.57 / 27.36, 25.13 / 31.97 | 5.35 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced parent | 49.03 | 440.25 | 660.89 | 2.06 | 437.16 | 1.03 | 218.58 | 110.32 |
+| Paced updated | 49.05 | 440.38 | 661.08 | 2.06 | 437.29 | 1.03 | 218.64 | 110.35 |
+| Burst parent | 49.59 | 445.27 | 668.43 | 2.08 | 442.15 | 1.04 | 221.07 | 111.58 |
+| Burst updated | 49.60 | 445.40 | 668.62 | 2.08 | 442.27 | 1.04 | 221.14 | 111.61 |
+| History random | 52.40 | 470.53 | 706.34 | 2.20 | 467.23 | 1.10 | 233.61 | 117.91 |
+| History ordered | 52.39 | 470.44 | 706.21 | 2.20 | 467.14 | 1.10 | 233.57 | 117.88 |
+
+Each run completed 401,496 timed activities, ended each wave with zero
+backlog and verified state after restart. Fresh runs recovered 20,000
+receipt rows each. History runs recovered 820,000 each, including setup.
+The updated server cut process writes by 23% paced and 34% synchronized
+versus the parent. Server CPU rose 0.46 and 0.25 seconds respectively.
+Worst burst p95 increased 3.66 ms. The paced first wave still had a
+69.24 ms p99. With populated history, ordered IDs cut process writes by
+25% versus random IDs. Retained receipts and plans project to 19.78 GB
+per 30 days versus 18.80 GB. Outbound TLS/TCP payload projects to 647 GB
+for updated paced and 730 GB for ordered history, or 816 and 909 GB
+including modeled IPv4 overhead.
+
+All six updated waves had receipt p95 below 50 ms. These pairs do not
+establish a sustained latency bound or the cost of hosting on a shared
+VPS. An earlier 24-hour attempt on b5610fd was stopped after 120 waves.
+Of those, 56 missed 50 ms p95, peaking at 204.04 ms. It shared CPU with
+other tests for part of the run and did not reach the final restart audit.
