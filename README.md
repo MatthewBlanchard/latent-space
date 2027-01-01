@@ -17,18 +17,11 @@ I love playing SpaceMolt. I built Latent Space as an open source alternative so 
 
 ## Hosting goals
 
-**Hosting 100 players with 100 active pilots each on one VPS for US$30/month looks achievable for mining and trade.** We still need to verify the [full performance target](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) under heavier combat and check the monthly bill, including storage and transfer.
+Our [performance goal](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) is **100 concurrent players running 10,000 active bots** (100 each) on a single VPS for **$30/month or less**.
 
-We tested [a build with uncapped ship visibility](https://github.com/MatthewBlanchard/latent-space/pull/35) on a VPS with two shared vCPUs and 2 GB of RAM. A separate workstation ran 100 subscribed SDK clients. Every 75 seconds on average, all 100 clients submitted orders for their fleets within one second. Across the first 7½ hours of a planned 24-hour run, all 359 rounds finished with no backlog.
+**The fleet size looks achievable. The $30 budget is still an open question.** In [local tests of the proposed storage changes](https://github.com/MatthewBlanchard/latent-space/pull/15), 100 subscribed clients ran 10,000 pilots. When all 100 clients submitted orders together, the server acknowledged 95% of orders within 38 ms in both test waves. With orders spread out over time, some waves still missed our 50 ms target, even with no other benchmarks running.
 
-| What we measured | Result |
-| --- | --- |
-| Game server CPU and memory | 12.4% of one core on average, 168 MiB peak |
-| Time to acknowledge fleet orders (p95) | 33 ms on the server, 78 ms end to end |
-| Outbound game data at this rate | 586 GB per 30 days before network overhead |
-| Cumulative disk writes at this rate | 2.54 TB per 30 days, with a 33 MB database after 7½ hours |
-
-**Remote replies still missed our 50 ms target.** The biggest unknown is how much more traffic a large battle will generate. Of the 10,000 pilots, 8,916 mined, 1,000 traded and manufactured goods, and 84 patrolled. Miners following the same routes are cheap to describe together. We still need to test hundreds of ships maneuvering independently, changing orders mid-flight and fighting in the same place.
+The changes cut disk writes by 56% in a short comparison. At the rate measured in three isolated waves, the server would write about 11 TB over 30 days. That measures cumulative writes. The database grows much more slowly. We still need a full day of mixed gameplay on a VPS to verify latency, disk performance, storage growth and bandwidth costs.
 
 ## Play locally
 
@@ -57,20 +50,17 @@ from latent_space import Actions, Changes, Client, Places
 
 with Client("ws://127.0.0.1:4317/ws") as game:  # set LATENT_TOKEN or token=... for a shared world
     path = game.route(0, 10)  # local cache read (zero network requests)
-    batch = game.prepare_batch(0, [
+    pilot = game.run(0, [
         Actions.undock, Actions.fly(Places.field), Actions.gather,
         Actions.fly(Places.port), Actions.dock, Actions.sell,
-    ])
-    result = game.queue_many([batch])[0]
-    if "accepted" in result:
-        pilot = game.wait_idle(0, result["accepted"]["revision"], 60_000)
-        if pilot.get("failure"):
-            game.edit_queue(game.prepare_edit(0, pilot["revision"], Changes.clear))
+    ], 60_000)
+    if pilot.get("failure"):
+        game.change_queue(0, Changes.clear)
 ```
 
 - **22 languages, generated from Rust.** First-class Python, JavaScript, TypeScript, Rust, Go and C# plus 16 generated bindings, a JSON Lines adapter (`LatentSpace --sdk`), and JSON Schemas (`api.json`, `results.schema.json`, `queue_many.schema.json`, `edit_queue.schema.json`, `failure.schema.json`). Python, JavaScript and TypeScript include `Actions`, `Frontier`, `Places` and `Changes` wire builders; Rust provides typed enums and `*_typed` methods.
 - **Local cache and event-driven waits.** Reads (`chart`, `system`, `route`, `within_jumps`, `pilot`, `book`, `org_storage`) hit the session’s local cache with zero network requests. Wait on `wait_idle`, `wait_change` and `wait_updates` instead of polling.
-- **Durable queues and live edits.** `prepare_batch` and `prepare_edit` allocate idempotent request IDs for crash-safe retries, `queue_many` submits up to 128 batches at once, and `edit_queue` applies revision-checked `Pause`, `Cancel`, `Clear` or `Replace` edits with typed `Failure` reasons.
+- **Simple single-pilot calls or durable fleet batches.** Use `submit`, `run` and `change_queue` for concise single-pilot scripts, or drop down to `prepare_batch` + `queue_many` (up to 128 batches at once) and `prepare_edit` + `edit_queue` for crash-safe idempotent retries and explicit revision checks, with typed `Failure` reasons.
 - **Headless, desktop or practice.** Connect headlessly to a shared world with `LATENT_TOKEN` (or `token=...`) and no viewer running, issue revocable per-tool grants through the desktop client, or iterate safely in a disposable world with `bash trip.sh python --practice`.
 
 ## Try a combat drill

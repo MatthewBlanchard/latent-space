@@ -103,7 +103,7 @@ with Client(sys.argv[1]) as game:
         print(pilot, game.can_control(pilot), game.pilot(pilot), game.inspect_queue(pilot))
 ```
 
-TypeScript methods return promises. For JavaScript use `await c.call("pilot", [0])`. Send requests one at a time. State reads use the cache, queue inspection makes a request. Shared sessions wait for a fresh snapshot on reconnect. Reopen a disconnected sandbox session.
+TypeScript methods return promises. For JavaScript use `await c.pilot(0)` (or `await c.call("pilot", [0])`). Send requests one at a time. State reads use the cache, queue inspection makes a request. Shared sessions wait for a fresh snapshot on reconnect. Reopen a disconnected sandbox session.
 
 ## Lua setup
 
@@ -118,9 +118,32 @@ Use the URL shown by your viewer. The second command prints the number of pilots
 
 Use colon calls such as `game:inspect_queue(0)`. Pilot IDs start at zero, Lua arrays at one. Use dense sequences for arrays, string keys for objects, `sdk.array()` for an empty array and `{}` for an empty object. Missing results return `nil`. Nested JSON nulls use `sdk.null`. Catch errors with `pcall`. Keep one client open for your fleet and use `<close>` or call `game:close()`.
 
-## Prepare and retry orders
+## Send, run and edit orders
 
-For an idle, authorized pilot at port, place this inside the Python context manager. `prepare_batch` copies the actions and creates a fresh request ID. Preparation sends no orders. Save the returned batch before submitting if your controller needs to survive a crash.
+For single-pilot scripts, `run(pilot, actions, timeout_ms)` submits a batch and waits until the pilot is idle or paused, `submit(pilot, actions)` submits one batch and returns its `Acceptance` (raising an error if rejected), and `change_queue(pilot, change)` applies a queue edit using the pilot's current revision:
+
+```python
+from latent_space import Actions, Changes, Frontier, Places
+
+    plan = [
+        Actions.undock,
+        Actions.fly(Places.field),
+        Actions.frontier(Frontier.survey),
+        Actions.gather,
+        Actions.fly(Places.port),
+        Actions.dock,
+        Actions.sell,
+    ]
+    pilot = game.run(0, plan, 60000)
+    if pilot.get("failure"):
+        game.change_queue(0, Changes.clear)
+```
+
+In Python (`latent_space.py`), TypeScript (`client.mts`) and JavaScript (`actions.mjs`), use the generated `Actions`, `Frontier`, `Places` and `Changes` builders instead of hand-writing tagged JSON.
+
+### Durable retries, bulk fleets and explicit revision checks
+
+When your controller needs to survive crashes, submit up to 128 pilots in one round-trip, or enforce strict optimistic concurrency against an exact revision, use the lower-level `prepare_batch` + `queue_many` and `prepare_edit` + `edit_queue` primitives directly. `prepare_batch` copies the actions and creates a fresh request ID without sending orders; save the returned batch before calling `queue_many`:
 
 ```python
     batch = game.prepare_batch(0, game.mining_trip())
@@ -135,25 +158,7 @@ For an idle, authorized pilot at port, place this inside the Python context mana
 
 After a lost reply or a restart, reconnect to the same world and Org and pass the saved batch to `queue_many` again. The server returns the original acceptance even after the pilot finishes. Preparing again creates a new order. Existing controllers can still supply their own stable request IDs.
 
-Use `prepare_edit(pilot, revision, change)` for queue edits. Pass the revision from `inspect_queue` and a change such as `"Pause"` or `{"Cancel": 7}` (or `Changes.pause`, `Changes.cancel(7)`, `Changes.replace([Actions.dock])` in Python, JavaScript and TypeScript). Save and retry the resulting edit in the same way. In Bash pass the change as JSON, for example `latent_prepare_edit 0 1 '"Pause"'`. The server checks permissions, action validity and the expected revision on submission.
-
-In Python (`latent_space.py`), TypeScript (`client.mts`) and JavaScript (`actions.mjs`), you can build actions and edits with the generated `Actions`, `Frontier`, `Places` and `Changes` helpers instead of hand-writing tagged JSON:
-
-```python
-from latent_space import Actions, Changes, Frontier, Places
-
-plan = [
-    Actions.undock,
-    Actions.fly(Places.field),
-    Actions.frontier(Frontier.survey),
-    Actions.gather,
-    Actions.fly(Places.port),
-    Actions.dock,
-    Actions.sell,
-]
-batch = game.prepare_batch(0, plan)
-pause = game.prepare_edit(0, revision, Changes.pause)
-```
+Use `prepare_edit(pilot, revision, change)` with `edit_queue(edit)` when you want to persist an edit intent or fail on `stale_revision` if the pilot advanced since `inspect_queue`. Pass a change such as `"Pause"` or `{"Cancel": 7}` (or `Changes.pause`, `Changes.cancel(7)`, `Changes.replace([Actions.dock])` in Python, JavaScript and TypeScript). In Bash pass the change as JSON, for example `latent_prepare_edit 0 1 '"Pause"'`. The server checks permissions, action validity and the expected revision on submission.
 
 ## React to fleet changes
 
@@ -208,7 +213,7 @@ These reads use the session cache in both sandbox and shared worlds. System IDs 
 
 The exported `API.md` lists every signature, result, access pattern and world restriction. `methods.json` maps each operation to your language. All bindings run the same session code. The session subscribes once, applies updates in order and waits for fresh data during shared reconnects. A cached method may cross the local process boundary. It sends no gameplay request to the server.
 
-Python returns annotated dictionaries and exports typed `Action`, `Command`, `Place`, `Change` and `Failure` definitions alongside `Places`, `Actions`, `Frontier` and `Changes` wire builders. TypeScript returns promises of generated interfaces and re-exports the same builders from `client.mts`. JavaScript exposes the same named methods as TypeScript, alongside `call`, and exports the builders from `actions.mjs`. In Rust use typed enums (`Action`, `Command`, `Place`, `Change`, `Failure`) with `*_typed` methods such as `game.prepare_batch_typed(0, &[Action::Undock, Action::Fly(Place::Field)])?`, `game.queue_many_typed(&[batch])?` and `game.pilot_typed(0)?`. In Go use `game.SystemTyped(0)`, in .NET use `game.SystemTyped(0)` and on the JVM use `game.systemTyped(0)`. The original JSON methods remain available for additional fields and untagged replies. The other bindings use their existing JSON representations.
+Python returns annotated dictionaries and exports typed `Action`, `Command`, `Place`, `Change` and `Failure` definitions alongside `Places`, `Actions`, `Frontier` and `Changes` wire builders. TypeScript returns promises of generated interfaces and re-exports the same builders from `client.mts`. JavaScript exposes the same named methods as TypeScript, alongside `call`, and exports the builders from `actions.mjs`. In Rust use typed enums (`Action`, `Command`, `Place`, `Change`, `Failure`) with `*_typed` methods such as `game.run_typed(0, &[Action::Undock, Action::Fly(Place::Field)], 60_000)?`, `game.change_queue_typed(0, &Change::Clear)?`, `game.prepare_batch_typed(0, ...)?`, `game.queue_many_typed(&[batch])?` and `game.pilot_typed(0)?`. In Go use `game.SystemTyped(0)`, in .NET use `game.SystemTyped(0)` and on the JVM use `game.systemTyped(0)`. The original JSON methods remain available for additional fields and untagged replies. The other bindings use their existing JSON representations.
 
 For tooling, `api.json` pairs each method's positional arguments with its result, description and access pattern. The `ids` input is an array of nonnegative integer IDs. In `results.schema.json` the properties of the root object are method names. Validate a result by wrapping it in an object with that name, for example `{"lanes":[1,20]}`. See `queue_many.schema.json`, `edit_queue.schema.json` and `failure.schema.json` for the exact action, queue edit and failure wire shapes.
 
@@ -233,7 +238,7 @@ The buffer holds up to 256 events per session. On overflow or shared reconnect, 
 
 `chart()` returns the entire static chart in ID order. Cache it by `chart_version()`. Use `systems(ids)` for a subset with current POIs. Bulk reads preserve input order and return null for each missing ID. Filter POIs by `kind` or `dockable` to find planets, moons, belts, stations and structures. Use `poi(system_id, site_id)` for full site details, including available supplies, production, rentals and market data. `industry(id)` provides local utilization and an indicative cost. Get the installation fee from `industry_fee(id, recipe)`.
 
-Shared sessions reject sandbox-only calls with `SANDBOX_ONLY`. Use `catalog().frontier` (or the equivalent dictionary key) for shared rules. The sandbox also exposes `rules()`, `frontier()`, `star(id)`, `state()` and single-batch `queue`. Use `queue_many` for code that runs in either world.
+Shared sessions reject sandbox-only calls with `SANDBOX_ONLY`. Use `catalog().frontier` (or the equivalent dictionary key) for shared rules. The sandbox also exposes `rules()`, `frontier()`, `star(id)`, `state()` and single-batch `queue`. Use `submit`, `run` or `queue_many` for code that runs in either world.
 
 ## Working with results
 

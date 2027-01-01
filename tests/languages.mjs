@@ -175,6 +175,20 @@ with Client(sys.argv[1]) as c:
       const clean = await c.wait_idle(1, r1.revision, 10000);
       assert.equal(clean.failure ?? null, null);
       assert.equal(clean.paused, false);
+      const failed2 = await c.run(1, [Actions.sell], 10000);
+      assert.equal(failed2.failure, "InsufficientCargo");
+      assert.equal(failed2.paused, true);
+      const r2 = await c.change_queue(1, Changes.clear);
+      const clean2 = await c.wait_idle(1, r2.revision, 10000);
+      assert.equal(clean2.failure ?? null, null);
+      assert.equal(clean2.paused, false);
+      const acc2 = await c.submit(1, [Actions.sell]);
+      assert.equal(acc2.pilot, 1);
+      const r3 = await c.change_queue(1, Changes.clear);
+      const clean3 = await c.wait_idle(1, r3.revision, 10000);
+      assert.equal(clean3.failure ?? null, null);
+      assert.equal(clean3.paused, false);
+      await assert.rejects(c.submit(999, [Actions.undock]));
       assert.deepEqual(Actions.fly(Places.orbit(2)), { Fly: { Orbit: 2 } });
       assert.deepEqual(Actions.frontier(Frontier.jump(3)), { Frontier: { Jump: 3 } });
     } finally { c.close(); }
@@ -212,6 +226,15 @@ with Client(sys.argv[1]) as c:
             let r1 = game.edit_queue_typed(&clear)?;
             let idle = game.wait_idle_typed(1, r1.revision, 10_000)?;
             assert_eq!(idle.failure, None);
+            let paused2 = game.run_typed(1, &[Action::Sell], 10_000)?;
+            assert_eq!(paused2.failure, Some(Failure::InsufficientCargo));
+            let r2 = game.change_queue_typed(1, &Change::Clear)?;
+            let idle2 = game.wait_idle_typed(1, r2.revision, 10_000)?;
+            assert_eq!(idle2.failure, None);
+            let acc2 = game.submit_typed(1, &[Action::Sell])?;
+            assert_eq!(acc2.pilot, 1);
+            let r3 = game.change_queue_typed(1, &Change::Clear)?;
+            assert_eq!(game.wait_idle_typed(1, r3.revision, 10_000)?.failure, None);
             return Ok(());
         }
         let mut game = Client::new(&args[1])?;
@@ -221,6 +244,7 @@ with Client(sys.argv[1]) as c:
         assert_eq!(game.inspect_queue(0)?["pilot"], 0);
         assert_eq!(game.can_control(0)?, false);
         assert!(game.queue_many(serde_json::json!([{"pilot":0,"request_id":"denied","actions":["Undock"]}])).is_err());
+        assert!(game.submit(0, serde_json::json!(["Undock"])).is_err());
         Ok(())
     }
   `);
@@ -259,6 +283,10 @@ with Client(url) as c:
     assert c.sync_status()["mode"] == "shared" and c.pilot_ids() == [1] and c.can_control(1)
 with Client(url, token=tok) as c:
     assert c.sync_status()["org_id"] == 1 and c.org_storage("Port") == {}
+    failed = c.run(1, [Actions.sell], 10000)
+    assert failed["failure"] == "InsufficientCargo" and failed["paused"]
+    r = c.change_queue(1, Changes.clear)
+    assert not c.wait_idle(1, r["revision"], 10000)["paused"]
 `,sharedUrl,keys.two],{cwd,env:{...clean,LATENT_TOKEN:keys.two},stdio:"pipe",timeout:15000});
   // Session file ignores LATENT_TOKEN; explicit token rejects file targets; /watch and bad tokens fail cleanly.
   assert.equal(inspect({...clean,LATENT_TOKEN:"invalid"},reader.path),"[0]");

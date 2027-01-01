@@ -153,7 +153,39 @@ export async function openSession(target, options = {}) {
       },
       prepare_edit: (pilot, revision, change) => prepare(pilot, {revision, change}),
       edit_queue: game.editQueue.bind(game),
+      async change_queue(pilot, change) {
+        const current = game.pilot(pilot);
+        if (!current) throw Error("Unknown pilot");
+        let revision = current.revision;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            return await operations.edit_queue(operations.prepare_edit(pilot, revision, change));
+          } catch (error) {
+            if (error?.code !== "stale_revision" || !Number.isSafeInteger(error.revision) || attempt === 2)
+              throw error;
+            revision = error.revision;
+          }
+        }
+      },
       queue_many: batches => game.queueMany(batches, {retryDisconnect:true}),
+      async submit(pilot, actions) {
+        const batch = operations.prepare_batch(pilot, actions);
+        const [outcome] = await operations.queue_many([batch]);
+        if (outcome && typeof outcome === "object" && outcome.accepted) return outcome.accepted;
+        const reason = typeof outcome === "string"
+          ? outcome
+          : outcome?.invalid ?? JSON.stringify(outcome);
+        throw Error("Order rejected: " + reason);
+      },
+      async run(pilot, actions, timeout) {
+        if (timeout < 1 || timeout > 2147483647) throw Error("Invalid pilot or timeout");
+        const deadline = Date.now() + timeout;
+        if (!sandbox && !game.fresh) await game.waitFor(() => game.fresh, timeout);
+        if (!game.pilot(pilot)) throw Error("Invalid pilot or timeout");
+        const accepted = await operations.submit(pilot, actions);
+        const remaining = Math.max(1, deadline - Date.now());
+        return operations.wait_idle(pilot, accepted.revision, remaining);
+      },
       wait_idle(id, revision, timeout) {
         if (!game.pilot(id) || timeout < 1 || timeout > 2147483647)
           throw Error("Invalid pilot or timeout");
