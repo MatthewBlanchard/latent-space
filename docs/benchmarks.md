@@ -2145,3 +2145,60 @@ The two paced trials project 647.49 GB fresh and 714.25 GB with history
 per 30 days of outbound TLS/TCP payload. With modeled IPv4 overhead the
 estimates are 817.47 and 887.38 GB. These exclude initial sync, reconnects
 and unrelated server traffic. The burst trial measured application bytes only.
+
+### Distinct SDK retry keys with populated history
+
+With 32 random hex digits per order, a WAL sample during accelerated setup
+attributed about 496,000 frames to receipt pages, 358,000 to pilots and
+337,000 to events. The sample used periodic dbstat page mappings on tmpfs.
+Page reuse and WAL resets limit accuracy. Scattered receipt updates were
+the largest measured source of page writes in this sample.
+
+The SDK now prepends 12 hex digits of client time to the full random ID
+before an intent can be saved or sent. SQLite packs the resulting 44
+lowercase hex digits into 22 bytes. It compares the entire key and pilot
+on every retry. No cursor, retention, validation, sync or clock rules
+change. Other request IDs keep their existing behavior.
+
+Use the same harness for both release fleet-bench binaries. Run
+`REQUEST_IDS=unique` on 700635b and `REQUEST_IDS=ordered` on the new
+build. Both use the same deterministic random suffixes. The ordered case
+models 100 IDs generated in one millisecond per Org, distributed over the
+configured spread. Clocks are aligned for this comparison. Generating
+IDs is outside the receipt timer. A client generating a large backlog
+ahead of time or using a skewed clock may see different locality.
+
+```sh
+# Set AGENTIC_BIN and REQUEST_IDS for each run.
+HISTORY_WAVES=80 SPREAD_MS=1000 WAVES=2 bash tests/soak-tls.sh 10000
+WAVES=2 node tests/soak.mjs 10000
+WAVES=1 node tests/soak.mjs 10000 --crash
+```
+
+With 10,000 pilots, 100 Orgs and 100 subscribed SDK connections on tmpfs,
+the paced runs recovered 820,000 receipts after restart. Both measured
+two waves at normal speed. Physical writes were zero. The comparison
+shares CPU with a separate SSD soak and excludes setup and final audit.
+
+| Mode and IDs | Wall / server CPU s | Peak MiB | Controller CPU s | Write calls / DB and WAL growth MB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced random | 152.67 / 13.52 | 122.68 | 37.77 | 170.38 / 2.17 | 0.879 / 38.41 | 28.74 / 34.50, 30.21 / 39.35 |
+| Paced ordered | 152.69 / 13.28 | 109.32 | 37.07 | 99.81 / 2.22 | 1.119 / 38.39 | 20.94 / 29.85, 34.33 / 41.55 |
+| Fresh burst random | 161.33 / 4.78 | 128.95 | 12.86 | 73.71 / 19.33 | 0.879 / 27.11 | 39.87 / 39.92, 29.07 / 29.24 |
+| Fresh burst ordered | 161.34 / 4.95 | 139.19 | 12.50 | 71.41 / 19.30 | 1.119 / 27.22 | 35.21 / 35.33, 38.20 / 38.83 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced random | 52.40 | 470.52 | 706.33 | 2.20 | 467.22 | 1.10 | 233.61 | 117.90 |
+| Paced ordered | 52.39 | 470.43 | 706.20 | 2.20 | 467.13 | 1.10 | 233.57 | 117.88 |
+| Burst random | 49.59 | 445.26 | 668.41 | 2.08 | 442.14 | 1.04 | 221.07 | 111.58 |
+| Burst ordered | 49.59 | 445.23 | 668.37 | 2.08 | 442.11 | 1.04 | 221.05 | 111.57 |
+
+Each finished 401,496 timed activities with zero backlog. Fresh synchronized
+runs recovered 20,000 receipts each. A forced kill with an ordered burst
+pending recovered 10,000 exact replies. Paced write-call bytes (including
+non-file writes) fell 41.4%. Worst paced p95 increased 4.12 ms. Burst CPU
+rose 0.17 seconds and peak RSS rose 10.24 MiB. The paced runs sent 42.69
+and 42.73 MB of outbound TLS traffic. Projected 30-day IPv4 outbound was
+897 and 899 GB. Projected retained receipt and plan storage rose from
+18.81 to 19.73 GB per 30 days. No sustained latency or SSD claim follows.

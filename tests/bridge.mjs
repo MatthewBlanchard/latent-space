@@ -83,7 +83,7 @@ try {
   const batch = await planner.call("prepare_batch", [0, actions]);
   actions[1].Fly = "Port";
   assert.deepEqual(batch.actions,trip);
-  assert.match(batch.request_id,/^[a-f0-9]{32}$/);
+  assert.match(batch.request_id,/^[a-f0-9]{44}$/);
   assert.notEqual((await planner.call("prepare_batch",[0,trip])).request_id,batch.request_id);
   writeFileSync(dir+"/intent.json",JSON.stringify(batch));
   planner.close();

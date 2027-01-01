@@ -11,7 +11,7 @@ import { bandwidth } from "./bandwidth.mjs";
 import { tlsMeter } from "./tls-meter.mjs";
 const meter = bandwidth();
 const requestIds = process.env.REQUEST_IDS ?? "shared";
-assert.ok(["shared", "unique"].includes(requestIds));
+assert.ok(["shared", "unique", "ordered"].includes(requestIds));
 const crash = process.argv.includes("--crash");
 let relay;
 let accounted = 0;
@@ -180,9 +180,13 @@ async function runWave(wave) {
     done: Promise.withResolvers(),
   });
   // Generate reproducible SDK-shaped IDs outside the admission timer.
-  const ids = requestIds === "unique"
-    ? Array.from({ length: pilots }, (_, i) => hash("sha256", wave + "/" + i).slice(0, 32))
-    : null;
+  const ids = requestIds === "shared" ? null : Array.from({ length: pilots }, (_, i) => {
+    const random = hash("sha256", wave + "/" + i).slice(0, 32);
+    if (requestIds === "unique") return random;
+    // Model independent clients preparing 100 intents in the same millisecond.
+    const offset = Math.floor(spread * Math.floor(i / 100) / orgs);
+    return (1700000000000 + wave * 81000 + offset).toString(16).padStart(12, "0") + random;
+  });
   const before = measure(),
     receipt = [],
     stages = [];

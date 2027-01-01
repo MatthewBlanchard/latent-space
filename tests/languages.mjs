@@ -113,7 +113,7 @@ with Client(sys.argv[1]) as c:
     assert.ok(raw[4].error && raw[5].error);
     assert.deepEqual(raw.slice(6).map(({result})=>{
       const {request_id,...fields} = result;
-      assert.match(request_id,/^[a-f0-9]{32}$/);
+      assert.match(request_id,/^[a-f0-9]{44}$/);
       assert.ok(!ids.has(request_id));
       ids.add(request_id);
       return fields;
