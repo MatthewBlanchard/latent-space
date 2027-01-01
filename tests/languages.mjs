@@ -6,6 +6,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSyn
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { manager } from "./grants.mjs";
+import { contract } from "./contract.mjs";
 import { bindings } from "./bindings.mjs";
 import { server } from "./world.mjs";
 
@@ -58,6 +59,9 @@ try {
     }
     assert.equal(spellings.JavaScript,'call("'+name+'", args)');
   }
+  const schema = read("results.schema.json");
+  assert.deepEqual(Object.keys(schema.properties).sort(),Object.keys(api.methods).sort());
+  assert.deepEqual(Object.keys(schema.$defs).sort(),Object.keys({...api.models,...api.unions}).sort());
   assert.ok(read("queue_many.schema.json").$defs.Command);
   assert.ok(read("edit_queue.schema.json").$defs.Change);
   const file = await launch({LATENT_WS:await host.ready,LATENT_TOKEN:keys.one});
@@ -70,6 +74,8 @@ try {
   copyFileSync(bin,moved);
   const sandbox = await launch({},moved);
   assert.equal(readlinkSync(link),moved);
+  await contract(cwd,api,reader.path,false);
+  await contract(cwd,api,sandbox,true);
   const inspect = (env, target=reader.path) => execFileSync("/usr/bin/python3",["-c",`
 from latent_space import Client
 import sys
@@ -187,6 +193,8 @@ with Client(sys.argv[1]) as c:
             assert "shared world" in str(error)
     actions = c.mining_trip() if trip else ["Undock"]
     batch = [{"pilot":0,"request_id":"lang-1","actions":actions}]
+    if not trip:
+        c.start_updates()
     accepted = c.queue_many(batch)
     assert c.queue_many(batch) == accepted
     if not trip:
@@ -199,6 +207,9 @@ with Client(sys.argv[1]) as c:
         assert pilot["ore"] == 0 and pilot["credits"] == 2000
     else:
         assert c.intel(0)["live"]
+        updates = c.wait_updates(5000)
+        assert not updates["reset"] and updates["events"]
+        assert c.queue(0, "lang-1", actions) == accepted[0]["accepted"]
         revision = c.inspect_queue(0)["revision"]
         edit = c.prepare_edit(0, revision, {"Replace":["Dock"]})
         assert c.inspect_queue(0)["entries"] == []
