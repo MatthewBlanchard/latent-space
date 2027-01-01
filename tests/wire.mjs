@@ -14,6 +14,8 @@ const values = [
   null, false, true, 0, 246, 247, 16383, 16384, 65536, 2097151, 2097152, 2**49, Number.MAX_SAFE_INTEGER,
   1n<<53n, (1n<<64n)-1n, -(1n<<63n), -1, 1.25, "é", "🚀", "\ufeff",
   { pilot: 7, ["__proto__"]: 8, "dynamic/1": [], empty: {} },
+  // Same lengths and endpoint bytes, including a multibyte interior.
+  { issued: 1, ixxued: 2, iéued: 3, part_remainder: 4, sales: 5, saves: 6 },
   Object.fromEntries(fields.map((k, i) => [k, i])),
 ];
 const plan = ["Undock", { Fly:"Field" }, "Gather"];
@@ -35,6 +37,8 @@ sys.stdout.buffer.write(encode(items))
 assert.deepEqual(python, Buffer.from(wire));
 for (let n = 0; n < wire.length; n++) assert.throws(() => decode(wire.subarray(0, n)));
 for (const bad of [
+  [5,7,1,0,5,115,255,108,101,115,0], // malformed literal resembling "sales"
+  [5,7,2,0,5,115,97,108,101,115,0,0,5,115,97,108,101,115,0],
   [5,6,2,65,255], [5,6,2,65],
   [5,7,2,1,0,1,0], [5,6,1,255], [5,0,0], [5,3,128,0],
   [5,3,255,0], [5,3,255,255,0], [5,3,128,128],

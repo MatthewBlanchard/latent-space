@@ -87,6 +87,13 @@ export function encode(value) {
   return Uint8Array.from(bytes);
 }
 
+// Gameplay v1 sends these frequent industry keys as literal UTF-8.
+// Index only public schema names, never strings supplied by a connection.
+// Length and endpoint bytes select a candidate. Check the interior exactly.
+const literalFields = new Map();
+for (const name of "issued mined part_remainder procurement project_progress projects rent_remainder reserved review sales savings spent taxes treasury rentals items".split(" ")) {
+  literalFields.set((name.length << 16) + (name.charCodeAt(0) << 8) + name.charCodeAt(name.length - 1), name);
+}
 export function reader(buffer) {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   let p = 0;
@@ -130,8 +137,19 @@ export function reader(buffer) {
     if (n > bytes.length - p) throw Error("Truncated collection");
     return n;
   }
-  function string() {
+  function string(field = false) {
     const n = length();
+    if (field && n >= 4 && n <= 16) {
+      const hit = literalFields.get((n << 16) + (bytes[p] << 8) + bytes[p + n - 1]);
+      if (hit) {
+        let i = 1;
+        while (i < n - 1 && bytes[p + i] === hit.charCodeAt(i)) i++;
+        if (i === n - 1) {
+          p += n;
+          return hit;
+        }
+      }
+    }
     // Avoid a subarray and native decoder call for short ASCII identifiers.
     if (n <= 16) {
       let s = "";
@@ -173,7 +191,7 @@ export function reader(buffer) {
         const obj = {}, n = length();
         for (let i = 0; i < n; i++) {
           const id = number();
-          const key = id === 0 ? string() : fields[id - 1];
+          const key = id === 0 ? string(true) : fields[id - 1];
           if (key === undefined || Object.hasOwn(obj, key)) throw Error("Invalid field");
           const value = read(depth + 1);
           if (key === "__proto__") Object.defineProperty(obj, key, { value, enumerable:true, writable:true, configurable:true });

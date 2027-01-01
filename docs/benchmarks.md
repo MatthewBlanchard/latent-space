@@ -2263,3 +2263,50 @@ establish a sustained latency bound or the cost of hosting on a shared
 VPS. An earlier 24-hour attempt on b5610fd was stopped after 120 waves.
 Of those, 56 missed 50 ms p95, peaking at 204.04 ms. It shared CPU with
 other tests for part of the run and did not reach the final restart audit.
+
+The subsequent 24-hour run on 0b9d135 missed 50 ms receipt p95 in four
+of the first 14 waves. Worst p95 was 54.74 ms. Linux server writes
+projected to 4.54 TB per 30 days of active waves. Every queue drained.
+This partial sample excludes restart verification. A wait-channel sampler
+started in wave two. Some later waves shared CPU with the low-priority
+tmpfs tests below. The first miss preceded those tests.
+
+### Reusing literal field names in the JavaScript decoder
+
+Many public district updates in gameplay v1 contain the same unnumbered
+keys. The reader checks a fixed set of public schema strings by length
+and first and last byte, then verifies every interior byte. Other names
+still pass through strict UTF-8 decoding. This retains no per-connection
+strings and changes neither the protocol nor the subscription scope.
+
+Replaying 5,176 captured payloads into 100 fleet clients produced the
+same digest over all 40,217 decoded frames. Eight alternating pairs of
+Node processes each ran one digest pass and five timed passes. The median
+of per-process medians dropped from 186 to 164.5 ms elapsed and from
+247.5 to 227 ms CPU. Median sampled RSS rose from 343.5 to 353 MiB.
+This includes the test harness and repeated creation of fleets.
+
+For the socket comparison use the shared-ID commands in the SSD section
+on tmpfs, with 0b9d135 as the server for both clients. Use examples/
+from 7aad07d then the updated client for paced traffic and reverse the
+order for synchronized traffic. Both run at nice 14 alongside the SSD
+trial. Each recovered 20,000 receipts with identical counts across
+401,496 activities and zero backlog. Physical writes were zero on tmpfs.
+
+| Client | Wall / server CPU s | Peak server MiB | Controller CPU s | Write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced previous | 163.12 / 13.78 | 106.18 | 32.97 | 90.56 / 15.91 | 0.203 / 35.87 | 39.04 / 44.15, 38.96 / 52.02 |
+| Paced updated | 163.10 / 12.92 | 106.57 | 33.44 | 94.05 / 19.88 | 0.203 / 35.95 | 29.83 / 33.95, 35.47 / 38.52 |
+| Burst previous | 161.37 / 4.78 | 132.50 | 12.83 | 67.15 / 18.95 | 0.203 / 26.35 | 31.64 / 31.69, 26.54 / 26.83 |
+| Burst updated | 161.26 / 4.92 | 130.13 | 12.95 | 66.73 / 18.71 | 0.203 / 26.53 | 20.65 / 21.49, 25.83 / 26.39 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced previous | 49.04 | 440.36 | 661.05 | 2.06 | 437.27 | 1.03 | 218.63 | 110.35 |
+| Paced updated | 49.05 | 440.43 | 661.15 | 2.06 | 437.34 | 1.03 | 218.67 | 110.36 |
+| Burst previous | 49.57 | 445.13 | 668.21 | 2.08 | 442.00 | 1.04 | 221.00 | 111.54 |
+| Burst updated | 49.61 | 445.45 | 668.70 | 2.08 | 442.33 | 1.04 | 221.16 | 111.62 |
+
+Paced TLS traffic was 40.27 and 40.40 MB respectively. Controller CPU
+rose slightly in both socket trials despite lower CPU in isolated replay.
+These short pairs do not establish sustained latency on SSD.
