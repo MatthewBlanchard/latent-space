@@ -22,13 +22,13 @@ const waves = Number(process.env.WAVES ?? 2),
   hours = Number(process.env.HOURS ?? 0);
 const spread = Number(process.env.SPREAD_MS ?? 0),
   rate = Number(process.env.AGENTIC_BENCH_RATE ?? 1);
-assert.ok([500, 10000].includes(pilots));
-assert.ok([0, 1000].includes(spread));
+assert.ok([500, 5000, 9000, 10000].includes(pilots));
+assert.ok(Number.isInteger(spread) && spread >= 0 && spread <= 1000);
 assert.ok(Number.isInteger(rate) && rate >= 1 && rate <= 100);
 assert.ok(Number.isInteger(waves) && waves >= 1 && waves <= 1500);
 assert.ok(hours >= 0 && hours <= 24);
 if (hours) assert.ok(rate === 1 && process.env.WAVES === undefined);
-if (crash) assert.ok(waves === 1 && !hours && !spread && rate === 1);
+if (crash) assert.ok(waves === 1 && !hours && rate === 1);
 const reserve = hours ? Math.ceil(hours * 60) + 1 : waves;
 const keys = Array.from({ length: 101 }, () => randomBytes(24).toString("hex"));
 const env = {
@@ -206,7 +206,7 @@ async function runWave(wave) {
     const end = clock();
     receipt.push(end - t);
     const at = replies[0].accepted.at_ms / rate;
-    stages.push({ before: at - t, after: end - at });
+    stages.push({ before: at - t, after: end - at, at, sent: t });
     if (crash) retry[org] = { batches, replies };
     assert.equal(replies.length, 100);
     for (const [j, { accepted: r }] of replies.entries()) {
@@ -257,7 +257,20 @@ async function runWave(wave) {
     assert.equal(audit.prepare("SELECT count(*) n FROM receipts").get().n, pilots);
     assert.equal(audit.prepare("SELECT count(*) n FROM admission_log").get().n, 0);
     audit.close();
-    console.log(JSON.stringify({ receiptMs: percentiles(receipt), pending, retried:pilots }));
+    // Separate slow client dispatch from a wave split across writer turns.
+    // Equal timestamps can coincide, so this is a lower bound on groups.
+    const sentAt = stages.map(s => s.sent);
+    const acceptedAt = stages.map(s => s.at);
+    console.log(JSON.stringify({
+      receiptMs: percentiles(receipt), pending, retried: pilots,
+      dispatchMs: Math.max(...sentAt) - Math.min(...sentAt),
+      writerSpanMs: Math.max(...acceptedAt) - Math.min(...acceptedAt),
+      writerTimestamps: new Set(acceptedAt).size,
+      wall, admissionCpu, cpu: end.user + end.sys - before.user - before.sys,
+      peakMiB: end.peakMiB, written: end.writes - before.writes,
+      writeChars: end.writeChars - before.writeChars, growth: end.size - before.size,
+      inbound: end.inbound - before.inbound, outbound: end.outbound - before.outbound,
+    }));
     return;
   }
   const traffic = meter.take(end.outbound - before.outbound);

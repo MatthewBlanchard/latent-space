@@ -1909,3 +1909,104 @@ These are short tmpfs runs. Physical writes were zero. Write calls include
 non-file bytes and growth includes WAL. The machine shared CPU with the
 SSD soak and some compilation during v2. Allocation counts, WAN overhead,
 sustained SSD latency and real VPS costs remain unmeasured here.
+
+### Burst timing and socket worker count
+
+The original writer waited up to 21 ms once a group reached 500 pilots.
+When a trailing request missed that cutoff it could wait for thousands of
+orders to finish indexing. Once the group is half full the new writer waits
+for a 4 ms lull, bounded between 10 and 28 ms from the **oldest** enqueue.
+A full group proceeds immediately. Smaller groups retain the original
+limits. A request carried across a commit keeps its original arrival time.
+
+The direct server defaults to at most two Tokio socket workers. The main
+writer and the simulation pool keep their existing roles. Set
+`TOKIO_WORKER_THREADS` to override the socket worker count. The comparison
+host exposes 16 logical CPUs and shared CPU with an older SSD soak.
+
+Use the same harness with release fleet-bench servers on tmpfs. Compare
+155f4dd with the new deadline using 16 socket workers, alternating order
+per pair. Run 10 pairs with distinct IDs for each 10,000-pilot arrival
+pattern, six pairs for each smaller fleet and six with shared IDs at
+10,000 pilots. Each subscribed connection controls 100 pilots.
+
+```sh
+export WAVES=1 TOKIO_WORKER_THREADS=16
+for pilots in 5000 9000 10000; do
+  REQUEST_IDS=unique node tests/soak.mjs "$pilots" --crash
+done
+REQUEST_IDS=unique SPREAD_MS=26 node tests/soak.mjs 10000 --crash
+REQUEST_IDS=shared node tests/soak.mjs 10000 --crash
+```
+
+| Pilots and arrivals | Pairs | Median receipt p95 ms, old / new | Worst p95 ms, old / new | Runs at or above 50 ms, old / new |
+| --- | ---: | ---: | ---: | ---: |
+| 5,000 simultaneous | 6 | 35.92 / 22.78 | 41.34 / 28.69 | 0 / 0 |
+| 9,000 simultaneous | 6 | 47.36 / 38.69 | 70.90 / 63.48 | 2 / 1 |
+| 10,000 simultaneous | 10 | 37.48 / 35.04 | 63.32 / 63.97 | 3 / 2 |
+| 10,000 over 26 ms | 10 | 60.05 / 44.97 | 73.32 / 57.61 | 8 / 2 |
+| 10,000 simultaneous, shared IDs | 6 | 32.33 / 32.45 | 36.27 / 42.52 | 0 / 0 |
+
+Each build returned all 344,000 original receipts after forced restarts.
+Multiple writer timestamps occurred in nine baseline and two updated runs.
+Equal timestamps can hide separate commits. Total measured admission wall
+time fell from 2.163 to 1.761 s, server CPU from 2.87 to 2.80 s, and
+controller CPU from 3.53 to 3.16 s. Peak server RSS rose from 60.8 to
+61.8 MiB. Inbound payload was 13.11 MB on both, outbound 11.97 and
+11.27 MB. The kills caught 30 and 36 pending admission logs respectively.
+Write calls before kill totaled 33.26 and 18.19 MB. These stop at different
+stages of indexing and exclude recovery. Only complete waves can compare
+total writes.
+
+Repeat the 10,000-pilot distinct-ID crash tests on the revised deadline
+with 2, 4 and 16 socket workers, eight repetitions per spread and worker
+count. The CPU sample uses Linux process ticks and is coarse for short
+bursts.
+
+| Workers | Total wall / server CPU s | Peak MiB | Median p95 ms, simultaneous / 26 ms | Worst p95 ms, simultaneous / 26 ms | Misses in 16 runs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 16 | 0.847 / 1.46 | 59.6 | 40.34 / 42.60 | 60.51 / 51.68 | 4 |
+| 4 | 0.756 / 0.72 | 59.1 | 31.86 / 40.79 | 65.31 / 48.13 | 1 |
+| 2 | 0.781 / 0.66 | 60.0 | 29.04 / 38.31 | 43.65 / 51.88 | 1 |
+
+All 480,000 retries matched. Two workers had the lowest server CPU and
+median p95 in both arrival patterns. One staggered burst still missed.
+
+For complete waves, run the baseline with 16 workers and the new deadline
+with 2. The tests used the explicit runtime override before making two
+workers the default. Both versions used identical clients and seeds.
+
+```sh
+export REQUEST_IDS=unique WAVES=2
+SPREAD_MS=1000 bash tests/soak-tls.sh 10000
+SPREAD_MS=0 node tests/soak.mjs 10000
+```
+
+| Mode | Wall / server CPU s | Peak MiB | Controller / admission CPU s | Write calls / DB and WAL growth MB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TLS paced baseline | 163.16 / 15.12 | 113.0 | 33.52 / 1.591 | 169.86 / 20.69 | 0.879 / 36.69 | 44.61 / 67.18, 36.04 / 45.28 |
+| TLS paced updated | 163.15 / 12.60 | 108.8 | 31.62 / 1.407 | 170.55 / 20.69 | 0.879 / 36.56 | 34.13 / 42.14, 30.89 / 35.38 |
+| Burst baseline | 161.29 / 5.76 | 140.7 | 13.29 / 0.161 | 124.04 / 20.01 | 0.879 / 27.34 | 37.00 / 39.56, 32.73 / 36.43 |
+| Burst updated | 161.32 / 4.92 | 132.1 | 12.96 / 0.109 | 124.18 / 19.90 | 0.879 / 27.25 | 41.32 / 42.35, 33.10 / 33.27 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TLS paced baseline | 49.03 | 440.26 | 660.91 | 2.06 | 437.17 | 1.03 | 218.59 | 110.32 |
+| TLS paced updated | 49.03 | 440.28 | 660.94 | 2.06 | 437.19 | 1.03 | 218.60 | 110.33 |
+| Burst baseline | 49.60 | 445.36 | 668.56 | 2.08 | 442.24 | 1.04 | 221.12 | 111.60 |
+| Burst updated | 49.59 | 445.27 | 668.42 | 2.08 | 442.14 | 1.04 | 221.07 | 111.58 |
+
+Every run completed 401,496 activities, ended each wave with zero backlog
+and verified 20,000 receipts and world state after restart. Paced outbound
+TLS bytes fell from 41.21 to 41.06 MB. Server CPU fell 17% paced and 15%
+synchronized. Worst synchronized p95 rose by 4.32 ms. Write calls include
+non-file bytes and rose 0.4% paced and 0.1% synchronized. Physical writes
+were zero on tmpfs. These short runs do not establish sustained SSD latency,
+physical write savings, WAN overhead or VPS cost.
+
+A final release check without a worker override ran ten simultaneous and
+ten 26 ms crash tests with unique IDs. All 200,000 retries matched, 19 kills
+caught a pending log, and 18 runs passed. Simultaneous median and worst p95
+were 30.20 and 60.88 ms. Two simultaneous runs missed, with one split
+across writer timestamps after client dispatch took 34.63 ms. The staggered
+runs measured 37.44 and 44.46 ms respectively.
