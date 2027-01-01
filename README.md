@@ -17,11 +17,18 @@ I love playing SpaceMolt. I built Latent Space as an open source alternative so 
 
 ## Hosting goals
 
-Our [performance goal](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) is **100 concurrent players running 10,000 active bots** (100 each) on a single VPS for **$30/month or less**.
+**Hosting 100 players with 100 active pilots each on one VPS for US$30/month looks achievable for mining and trade.** We still need to verify the [full performance target](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) under heavier combat and check the monthly bill, including storage and transfer.
 
-**The fleet size looks achievable. The $30 budget is still an open question.** In [local tests of the proposed storage changes](https://github.com/MatthewBlanchard/latent-space/pull/15), 100 subscribed clients ran 10,000 pilots. When all 100 clients submitted orders together, the server acknowledged 95% of orders within 38 ms in both test waves. With orders spread out over time, some waves still missed our 50 ms target, even with no other benchmarks running.
+We tested [a build with uncapped ship visibility](https://github.com/MatthewBlanchard/latent-space/pull/35) on a VPS with two shared vCPUs and 2 GB of RAM. A separate workstation ran 100 subscribed SDK clients. Every 75 seconds on average, all 100 clients submitted orders for their fleets within one second. Across the first 7½ hours of a planned 24-hour run, all 359 rounds finished with no backlog.
 
-The changes cut disk writes by 56% in a short comparison. At the rate measured in three isolated waves, the server would write about 11 TB over 30 days. That measures cumulative writes. The database grows much more slowly. We still need a full day of mixed gameplay on a VPS to verify latency, disk performance, storage growth and bandwidth costs.
+| What we measured | Result |
+| --- | --- |
+| Game server CPU and memory | 12.4% of one core on average, 168 MiB peak |
+| Time to acknowledge fleet orders (p95) | 33 ms on the server, 78 ms end to end |
+| Outbound game data at this rate | 586 GB per 30 days before network overhead |
+| Cumulative disk writes at this rate | 2.54 TB per 30 days, with a 33 MB database after 7½ hours |
+
+**Remote replies still missed our 50 ms target.** The biggest unknown is how much more traffic a large battle will generate. Of the 10,000 pilots, 8,916 mined, 1,000 traded and manufactured goods, and 84 patrolled. Miners following the same routes are cheap to describe together. We still need to test hundreds of ships maneuvering independently, changing orders mid-flight and fighting in the same place.
 
 ## Play locally
 
