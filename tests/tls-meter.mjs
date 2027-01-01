@@ -7,7 +7,9 @@ import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { createServer } from "node:tls";
 
-export async function tlsMeter(url, count) {
+import { Worker, parentPort, workerData } from "node:worker_threads";
+
+async function listen(url) {
   const upstream = new URL(url);
   assert.equal(upstream.hostname, "127.0.0.1");
   const relay = createServer({
@@ -28,6 +30,25 @@ export async function tlsMeter(url, count) {
   relay.listen(0, "127.0.0.1");
   await once(relay, "listening");
   const port = relay.address().port;
+  return { port, close: () => relay.close() };
+}
+
+if (workerData?.soakRelay) {
+  const { port } = await listen(workerData.soakRelay);
+  parentPort.postMessage(port);
+}
+
+export async function tlsMeter(url, count) {
+  // Optionally separate the proxy from the event loop driving all 100 SDKs.
+  let listener;
+  if (process.env.SOAK_TLS_WORKER === "1") {
+    const worker = new Worker(new URL(import.meta.url), { workerData: { soakRelay: url } });
+    const [port] = await once(worker, "message");
+    listener = { port, close: () => worker.terminate() };
+  } else {
+    listener = await listen(url);
+  }
+  const { port } = listener;
   function sample() {
     const stats = execFileSync("ss", ["-tinH4", "sport", "=", ":" + port], {encoding:"utf8"});
     function total(name) {
@@ -38,8 +59,8 @@ export async function tlsMeter(url, count) {
     return { bytes: total("bytes_sent"), segments: total("segs_out") };
   }
   return {
-    url: "wss://127.0.0.1:" + port + upstream.pathname,
+    url: "wss://127.0.0.1:" + port + new URL(url).pathname,
     sample,
-    close: () => relay.close(),
+    close: listener.close,
   };
 }

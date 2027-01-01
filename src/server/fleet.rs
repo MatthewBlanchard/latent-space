@@ -633,6 +633,8 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
             edit: agentic_space::store::Edit,
         },
     }
+    #[cfg(feature = "admission-timing")]
+    let trace = std::env::var("AGENTIC_BENCH_TIMING").as_deref() == Ok("1");
     let mut flush = None;
     loop {
         tokio::select! {
@@ -652,6 +654,8 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
             _=org_rx.changed()=>org.sync(&mut socket,&mut org_pos,false,&mut org_base).await?,
             message=socket.recv()=>{
                 let Some(Ok(Message::Binary(bytes)))=message else {return Ok(())};
+                #[cfg(feature = "admission-timing")]
+                let started = Instant::now();
                 if shared && bytes.as_ref() == [REFRESH] {
                     // A late local subscriber needs a new baseline. Leave the
                     // live cursors untouched so current observers miss nothing.
@@ -681,6 +685,11 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
                     }
                     other => other,
                 };
+                #[cfg(feature = "admission-timing")]
+                let first = match &request {
+                    Ok(Request::Queue {batches}) if trace => batches.first().map(|b| b.pilot),
+                    _ => None,
+                };
                 let reply=match request {
                     Ok(Request::Queue{batches}) if (1..=100).contains(&batches.len()) && hub.owns(index,batches.iter().map(|b|b.pilot))=>
                         {
@@ -699,7 +708,13 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
                 if shared {
                     packet.insert(0, REPLY);
                 }
+                #[cfg(feature = "admission-timing")]
+                let elapsed = started.elapsed();
                 socket.send(Message::Binary(packet.into())).await?;
+                #[cfg(feature = "admission-timing")]
+                if let Some(pilot) = first {
+                    eprintln!("SOCKET [{pilot},{}]", elapsed.as_micros());
+                }
             }
         }
     }

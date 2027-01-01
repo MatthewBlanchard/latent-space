@@ -2425,6 +2425,22 @@ waves, transport overhead and final restart verification.
 | Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | First 14 waves | 49.06 | 440.52 | 661.30 | 2.06 | 437.43 | 1.03 | 218.72 | 110.39 |
+| First 60 waves | 49.99 | 448.83 | 673.76 | 2.10 | 445.68 | 1.05 | 222.84 | 112.47 |
+
+The same run stopped after 60 completed waves to free the SSD for the
+early-reply comparison. Wave 52 missed the receipt target at 50.83 ms
+p95. Across all waves the worst p99 was 66.02 ms and the maximum was
+68.76 ms. The worst wave p95 upper bounds from due time to SDK were
+118.66 ms for Dock and 172.35 ms for Deposit. Each combines scheduling
+and delivery, so it cannot isolate either release target. Other local
+compilation and tmpfs tests shared CPU during parts of this run.
+
+Over 4,801.34 active seconds the server used 434.27 CPU seconds and
+125.29 MiB peak RSS. Process writes reached 9,266.07 MB (5.00 TB per
+30 days), write calls 3,217.61 MB and application traffic 6.42 MB in
+and 1,021.95 MB out. Database plus WAL grew by 28.85 MB to 31.59 MB.
+Waves 11–60 ended with 110,000 receipts each. All queues drained.
+This partial run did not reach the final restart audit.
 
 ### Reusing the clock and replay cleanup statements
 
@@ -2538,3 +2554,59 @@ Compared with the parent, the worst per-wave receipt p95 fell from
 increased to 67.53 ms in the first wave. The cache-only CPU result was
 unusually low, with comparable elapsed time and activity counts.
 One sample per mode cannot establish a sustained CPU or latency gain.
+
+### Locating slow queue receipts
+
+Use the timing feature only for diagnostics. The standard performance run
+uses the fleet-bench release without timing, with the default inline relay.
+
+```sh
+cargo build --locked --release --features admission-timing --bin agentic-space
+export AGENTIC_BIN="$PWD/target/release/agentic-space"
+AGENTIC_BENCH_TIMING=1 SPREAD_MS=1000 WAVES=2 bash tests/soak-tls.sh 10000 >paced.jsonl 2>paced.log
+node tests/admission-timing.mjs paced.log
+AGENTIC_BENCH_TIMING=1 WAVES=2 node tests/soak.mjs 10000 >burst.jsonl 2>burst.log
+node tests/admission-timing.mjs burst.log
+node --test tests/admission-timing.test.mjs
+```
+
+The report joins each Org's first pilot and acceptance timestamp to its
+writer group, and uses socket order within each pilot across waves. It
+expects one request per Org per wave. It subtracts elapsed durations, so
+clock offsets between processes do not matter. Inspect individual rows
+when explaining a slow reply. Percentiles across columns cannot be added.
+
+* Encode and decode include SDK work before sending and after the reply
+  arrives, including dispatch.
+* Queue includes batching, waiting on prior groups and acquiring the store.
+* Commit sums SQLite commit calls during admission, including catch-up
+  transactions. It can include checkpoint work and descheduling. Other
+  time in the writer before releasing replies appears under writer.
+* Socket includes request parsing, scheduling and response encoding outside
+  the writer. Transport covers the remaining time, including socket queues,
+  flushing, the relay and the client event loop.
+* The crash test retries after restart. Those extra writer records have no
+  matching first-attempt measurements and are counted separately.
+
+Set `SOAK_TLS_WORKER=1` to run the same TLS listener in a separate Node
+worker. The controller's process CPU still includes the relay. Compare
+both modes on the same build and filesystem. Leave the variable unset for
+historical comparisons. Both still run all SDKs on a single event loop.
+
+Eight alternating pairs on local tmpfs used the diagnostic release with
+`AGENTIC_BENCH_TIMING=1 SPREAD_MS=1000 WAVES=1 bash tests/soak-tls.sh 10000 --crash`.
+Each trial killed the server after 100 subscribed Orgs received their
+replies. All 160,000 pilot retries matched after restart. The trial skips
+gameplay observers and ends before measuring sustained activity or backlog.
+Values are medians across trials, with latency percentiles taken per trial.
+
+| Relay | Wall / server CPU s | Controller admission CPU s | Server peak MiB | Write calls / growth MB | In / out MB | Receipt p95 / p99 ms | Transport p95 ms | Commit p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Inline | 1.000 / 0.245 | 0.819 | 42.91 | 6.75 / 6.74 | 0.107 / 3.196 | 29.21 / 38.00 | 16.92 | 0.37 |
+| Worker | 0.999 / 0.285 | 1.072 | 43.30 | 7.27 / 7.26 | 0.107 / 3.282 | 17.55 / 27.27 | 8.20 | 0.36 |
+
+The worker cut p95 in all eight pairs but used more CPU. Median distinct
+writer timestamps rose from 85 to 95.5 as arrival spacing changed.
+This shows sensitivity to the load generator. It cannot attribute a
+specific SSD stall or establish a production improvement. Concurrent local
+benchmarks shared CPU. Process disk writes were zero on tmpfs.

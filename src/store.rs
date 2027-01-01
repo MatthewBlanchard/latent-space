@@ -16,6 +16,32 @@ pub(crate) fn test_key(label: impl std::fmt::Display) -> String {
 mod schema;
 mod workers;
 pub use controls::{Change, Edit};
+// Admissions and catch-up run synchronously on the same writer thread.
+// Only diagnostic builds time SQLite commits, including automatic checkpoints.
+#[cfg(feature = "admission-timing")]
+thread_local! {
+    static COMMITS: std::cell::Cell<(u64, std::time::Duration)> = const {
+        std::cell::Cell::new((0, std::time::Duration::ZERO))
+    };
+}
+
+#[cfg(feature = "admission-timing")]
+pub fn take_commit_timing() -> (u64, std::time::Duration) {
+    COMMITS.take()
+}
+
+fn commit(tx: rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    #[cfg(feature = "admission-timing")]
+    let start = std::time::Instant::now();
+    tx.commit()?;
+    #[cfg(feature = "admission-timing")]
+    {
+        let (count, elapsed) = COMMITS.get();
+        COMMITS.set((count + 1, elapsed + start.elapsed()));
+    }
+    Ok(())
+}
+
 pub const COMMIT_LIMIT: usize = 10_000;
 
 // Small, transaction-local cache for fleets interleaving orders from several
@@ -528,7 +554,7 @@ impl Store {
                 tx.prepare_cached("DELETE FROM events WHERE id<=?")?
                     .execute([cursor - schema::HISTORY])?;
             }
-            tx.commit()?;
+            commit(tx)?;
             Ok(value)
         })();
         if result.is_err() {

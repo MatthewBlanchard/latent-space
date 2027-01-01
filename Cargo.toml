@@ -35,6 +35,7 @@ steam-server = ["dep:reqwest"]
 steam-client = ["desktop", "dep:rustls", "tokio-tungstenite/rustls-tls-webpki-roots"]
 desktop = ["dep:rquickjs", "dep:tokio-tungstenite", "dep:cc", "dep:pkg-config"]
 fleet-bench = []
+admission-timing = ["fleet-bench"]
 scheduler-bench = []
 
 [profile.release]

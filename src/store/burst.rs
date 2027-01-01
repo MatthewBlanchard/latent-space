@@ -143,7 +143,7 @@ impl Store {
             )? == 1,
             "stale admission"
         );
-        tx.commit()?;
+        commit(tx)?;
         Ok(Some((results, log)))
     }
 
