@@ -431,10 +431,13 @@ benchmark: try {
   await verify(clients, plans, reserve, wave, spent);
   const db = new DatabaseSync(path, { readOnly: true });
   // Check every unexpired cohort and bound cleanup lag independently of replay.
+  const source = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='receipt_keys'").get()
+    ? "(SELECT coalesce(k.request_id,r.key_id) request_id FROM receipts r LEFT JOIN receipt_keys k ON r.key_id=k.id)"
+    : "receipts";
   const retained = new Map(db.prepare(
     // The baseline binary stores named keys as text. Both carry the same timestamp.
     "SELECT CASE typeof(request_id) WHEN 'text' THEN substr(request_id,1,12) " +
-    "ELSE hex(substr(request_id,1,6)) END stamp, count(*) n FROM receipts GROUP BY stamp",
+    `ELSE hex(substr(request_id,1,6)) END stamp, count(*) n FROM ${source} GROUP BY stamp`,
   ).all().map(({stamp,n}) => [parseInt(stamp,16), n]));
   const receipts = [...retained.values()].reduce((sum,n) => sum+n, 0);
   const cutoff = Date.now() - 900000;

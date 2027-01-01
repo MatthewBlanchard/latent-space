@@ -74,6 +74,63 @@ pub(super) fn key(id: &str) -> Vec<u8> {
     out
 }
 
+// SQLite compares integer aliases separately from literal blob keys. Only
+// intern a fresh fleet key. A later fleet must keep using an existing literal.
+// The cache lives for one transaction, including recovery from a staged burst.
+pub(super) struct Keys {
+    shared: bool,
+    mapped: bool,
+    cached: Option<rusqlite::types::Value>,
+}
+
+impl Keys {
+    pub fn new(db: &Connection, batches: &[Batch]) -> Result<Self> {
+        let shared = batches.len() >= 32
+            && batches
+                .iter()
+                .all(|b| b.request_id == batches[0].request_id);
+        let mapped = db
+            .prepare_cached("SELECT 1 FROM receipt_keys LIMIT 1")?
+            .exists([])?;
+        Ok(Self {
+            shared,
+            mapped,
+            cached: None,
+        })
+    }
+
+    pub fn intern(&mut self, db: &Connection, key: Vec<u8>) -> Result<rusqlite::types::Value> {
+        use rusqlite::types::Value::{Blob, Integer};
+        if let Some(value) = &self.cached {
+            return Ok(value.clone());
+        }
+        let id = if self.mapped {
+            db.prepare_cached("SELECT id FROM receipt_keys WHERE request_id=?")?
+                .query_row([&key], |r| r.get::<_, i64>(0))
+                .optional()?
+        } else {
+            None
+        };
+        let value = if let Some(id) = id {
+            Integer(id)
+        } else if self.shared
+            && !db
+                .prepare_cached("SELECT 1 FROM receipts WHERE key_id=? LIMIT 1")?
+                .exists([&key])?
+        {
+            db.prepare_cached("INSERT INTO receipt_keys(request_id) VALUES(?)")?
+                .execute([key])?;
+            Integer(db.last_insert_rowid())
+        } else {
+            Blob(key)
+        };
+        if self.shared {
+            self.cached = Some(value.clone());
+        }
+        Ok(value)
+    }
+}
+
 // One range probe can rule out every pre-existing receipt in a fresh
 // fleet. Both key formats begin with the same six big-endian time bytes.
 // Callers must separately exclude duplicate pilots inside the transaction.
@@ -96,7 +153,7 @@ pub(super) fn may_exist(db: &Connection, batches: &[Batch]) -> Result<bool> {
         };
         return Ok(db
             .prepare_cached(
-                "SELECT 1 FROM receipts WHERE request_id=? AND pilot BETWEEN ? AND ? LIMIT 1",
+                "SELECT 1 FROM receipts WHERE key_id=coalesce((SELECT id FROM receipt_keys WHERE request_id=?1),?1) AND pilot BETWEEN ? AND ? LIMIT 1",
             )?
             .exists(params![key(&first.request_id), lo as i64, hi])?);
     }
@@ -108,7 +165,7 @@ pub(super) fn may_exist(db: &Connection, batches: &[Batch]) -> Result<bool> {
         earliest = earliest.min(created);
     }
     Ok(db
-        .prepare_cached("SELECT 1 FROM receipts WHERE request_id >= ? LIMIT 1")?
+        .prepare_cached("SELECT 1 FROM receipts WHERE key_id >= ?1 UNION ALL SELECT 1 FROM receipt_keys WHERE request_id >= ?1 LIMIT 1")?
         .exists([&earliest.to_be_bytes()[2..]])?)
 }
 
@@ -127,15 +184,25 @@ impl Store {
         let limit = &upper[2..];
         if !self
             .db
-            .prepare_cached("SELECT 1 FROM receipts WHERE request_id < ? LIMIT 1")?
+            .prepare_cached("SELECT 1 FROM receipts WHERE key_id >= x'' AND key_id < ?1 UNION ALL SELECT 1 FROM receipt_keys WHERE request_id < ?1 LIMIT 1")?
             .exists([limit])?
         {
             return Ok(false);
         }
         let tx = self.db.transaction()?;
-        let n = tx.execute("DELETE FROM receipts WHERE (request_id,pilot) IN
-            (SELECT request_id,pilot FROM receipts WHERE request_id < ? ORDER BY request_id,pilot LIMIT ?)",
-            params![limit, CHUNK as i64])?;
+        // Bound the combined cleanup across both key representations.
+        let raw = tx.execute(
+            "DELETE FROM receipts WHERE (key_id,pilot) IN
+             (SELECT key_id,pilot FROM receipts WHERE key_id>=x'' AND key_id<? ORDER BY key_id,pilot LIMIT ?)",
+            params![limit,CHUNK as i64],
+        )?;
+        let n = raw
+            + tx.execute(
+                "DELETE FROM receipts WHERE (key_id,pilot) IN
+            (SELECT r.key_id,r.pilot FROM receipt_keys k CROSS JOIN receipts r ON r.key_id=k.id
+             WHERE k.request_id < ? ORDER BY k.request_id,r.pilot LIMIT ?)",
+                params![limit, (CHUNK - raw) as i64],
+            )?;
         ensure!(tx.execute("UPDATE clock SET receipt_floor=? WHERE id=1 AND receipt_floor<=? AND NOT EXISTS(SELECT 1 FROM admission_log)", params![i64::try_from(cutoff)?, i64::try_from(cutoff)?])? == 1,"stale receipt cleanup");
         tx.commit()?;
         self.receipt_floor = cutoff;
@@ -212,6 +279,7 @@ mod tests {
         s.db.execute_batch("DROP TRIGGER fail")?;
         assert!(!s.expire_receipts()?);
         assert!(!s.db.prepare("SELECT 1 FROM receipts")?.exists([])?);
+        assert!(!s.db.prepare("SELECT 1 FROM receipt_keys")?.exists([])?);
         assert!(s.db.prepare("SELECT 1 FROM receipt_plans")?.exists([])?);
         let state = s.state();
         drop(s);
@@ -237,6 +305,51 @@ mod tests {
         s.advance(40000)?;
         assert!(!s.db.prepare("SELECT 1 FROM receipt_plans")?.exists([])?);
         assert_eq!(s.world.delivered(), 10);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_key_survives_partial_expiry_and_crosses_request_shapes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("shared.sqlite");
+        let seed = Store::open(&path)?;
+        seed.db.execute_batch(
+            "WITH RECURSIVE ids(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM ids WHERE i<513)
+             INSERT INTO pilots(id,data) SELECT i,data FROM ids,pilots WHERE id=0;",
+        )?;
+        drop(seed);
+        let mut s = Store::open(&path)?;
+        s.receipt_clock = || START;
+        let fleet: Vec<_> = (0..CHUNK).map(batch).collect();
+        let replies = s.submit_encoded(0, &fleet)?;
+        assert!(replies.iter().all(|r| matches!(r, Submission::Accepted(_))));
+        let last = s.submit_encoded(0, &[batch(CHUNK)])?;
+        let single = Batch {
+            request_id: format!("{START:012x}:single"),
+            ..batch(0)
+        };
+        s.submit(0, single)?;
+        assert_eq!(s.cursor(), (CHUNK + 2) as i64);
+        drop(s);
+        let mut s = Store::open(&path)?;
+        s.receipt_clock = || START;
+        assert_eq!(s.submit_encoded(0, &fleet[..1])?, replies[..1]);
+        assert_eq!(s.submit_encoded(0, &[batch(CHUNK)])?, last);
+        assert_eq!(s.cursor(), (CHUNK + 2) as i64);
+        s.receipt_clock = || START + WINDOW_MS;
+        assert!(s.expire_receipts()?);
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM receipts", [], |r| r.get::<_, i64>(0))?,
+            2
+        );
+        assert!(s.db.prepare("SELECT 1 FROM receipt_keys")?.exists([])?);
+        assert!(!s.expire_receipts()?);
+        assert!(!s.db.prepare("SELECT 1 FROM receipt_keys")?.exists([])?);
+        s.receipt_clock = || START;
+        assert_eq!(
+            s.submit(0, batch(CHUNK))?,
+            Submission::Invalid("receipt_expired")
+        );
         Ok(())
     }
 
@@ -281,6 +394,7 @@ mod tests {
         assert!(!s.expire_receipts()?);
         assert_eq!(s.edit_queue(0, edit())?["error"], "receipt_expired");
         assert!(!s.db.prepare("SELECT 1 FROM receipts")?.exists([])?);
+        assert!(!s.db.prepare("SELECT 1 FROM receipt_keys")?.exists([])?);
         Ok(())
     }
 }

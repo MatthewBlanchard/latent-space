@@ -92,7 +92,7 @@ impl Store {
         let tx = self.db.transaction()?;
         let check_prior = receipts::may_exist(&tx, batches)?;
         let mut prior =
-            tx.prepare_cached("SELECT 1 FROM receipts WHERE pilot=? AND request_id=?")?;
+            tx.prepare_cached("SELECT 1 FROM receipts WHERE pilot=? AND key_id=coalesce((SELECT id FROM receipt_keys WHERE request_id=?2),?2)")?;
         let mut plan: Option<&[Action]> = None;
         let mut actions = Vec::new();
         let mut results = Vec::with_capacity(batches.len());

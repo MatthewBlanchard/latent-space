@@ -7,6 +7,15 @@ use agentic_space::{
 use anyhow::{Result, ensure};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+fn write_chars() -> Result<u64> {
+    let io = std::fs::read_to_string("/proc/self/io")?;
+    Ok(io
+        .lines()
+        .find_map(|s| s.strip_prefix("wchar: "))
+        .unwrap()
+        .parse()?)
+}
+
 fn main() -> Result<()> {
     for group in [100, 10000] {
         for shared in [true, false] {
@@ -18,6 +27,7 @@ fn main() -> Result<()> {
             let mut ack = Vec::new();
             let mut indexed = Vec::new();
             let mut saved = None;
+            let before = write_chars()?;
             // Hold simulation time fixed. Each pilot appends to its existing queue.
             for wave in 0..=10 {
                 let batches: Vec<_> = (0..10000)
@@ -61,7 +71,12 @@ fn main() -> Result<()> {
                 }
             }
             ensure!(store.cursor() == 110000);
+            let written = write_chars()? - before;
             drop(store);
+            println!(
+                "group={group} shared={shared} write_chars={written} db_bytes={}",
+                path.metadata()?.len()
+            );
             let mut reopened = Store::open(&path)?;
             let (first, rows) = saved.unwrap();
             ensure!(reopened.submit_encoded(0, &first)? == rows && reopened.cursor() == 110000);

@@ -97,6 +97,7 @@ impl RecentPlans {
 }
 
 struct Admission<'a, 'b> {
+    keys: receipts::Keys,
     plans: &'b mut RecentPlans,
     plan: rusqlite::CachedStatement<'a>,
     check_prior: bool,
@@ -1027,6 +1028,7 @@ impl Store {
         let mut write = |db: &Connection, w: &mut World, cursor: &mut i64| {
             let mut replies = Vec::with_capacity(batches.len());
             let mut statements = Admission {
+                keys: receipts::Keys::new(db, batches)?,
                 plans: &mut plans,
                 plan: db.prepare_cached("INSERT INTO receipt_plans(id,actions) VALUES(?,?)")?,
                 // A staged burst already excluded repeated pilots. General
@@ -1036,12 +1038,12 @@ impl Store {
                 prior: db.prepare_cached(
                     "SELECT r.plan_id,p.actions,r.revision,r.first_id,r.cursor,r.at_ms
                      FROM receipts r LEFT JOIN receipt_plans p ON p.id=r.plan_id
-                     WHERE pilot=? AND request_id=?",
+                     WHERE pilot=? AND key_id=coalesce((SELECT id FROM receipt_keys WHERE request_id=?2),?2)",
                 )?,
                 append: db.prepare_cached(schema::APPEND_SQL)?,
                 db,
                 history: history::History::default(),
-                receipt: db.prepare_cached("INSERT INTO receipts(pilot,request_id,plan_id,revision,first_id,cursor,at_ms) VALUES(?,?,?,?,?,?,?)")?,
+                receipt: db.prepare_cached("INSERT INTO receipts(pilot,key_id,plan_id,revision,first_id,cursor,at_ms) VALUES(?,?,?,?,?,?,?)")?,
             };
             // Admission changes only the addressed pilot's queue. A cached
             // pilot stays valid until another submission for that pilot, which
@@ -1200,7 +1202,7 @@ impl Store {
         sql.history.push(sql.db, *cursor, &event)?;
         sql.receipt.execute(params![
             b.pilot as i64,
-            key,
+            sql.keys.intern(sql.db, key)?,
             plan_id,
             i64::try_from(p.record.revision)?,
             i64::try_from(first_id)?,

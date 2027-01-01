@@ -141,6 +141,7 @@ function finalReport() {
   // Older builds kept receipts permanently. Current ones report measured
   // live pages including both plan indexes, without extrapolating them.
   const receiptBytes = end.pages.receipts + (end.pages.receipt_plans ?? 0)
+    + (end.pages.receipt_keys ?? 0) + (end.pages.sqlite_autoindex_receipt_keys_1 ?? 0)
     + (end.pages.receipt_plan_users ?? 0) + (end.pages.queued_plan_users ?? 0);
   const bytesPerOrder = receiptBytes / end.receipts;
   const durationMet = !historyWaves && end.elapsed >= 86400 && start.pilots === 10000;
