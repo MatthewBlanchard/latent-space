@@ -198,6 +198,12 @@ impl Deadlines {
             }
         }
     }
+    pub(crate) fn ordered_tree(&self) -> Option<&BTreeSet<Key>> {
+        match &self.0 {
+            Backend::Tree(tree) => Some(tree),
+            _ => None,
+        }
+    }
     pub(crate) fn iter(&self) -> Box<dyn Iterator<Item = &Key> + '_> {
         match &self.0 {
             Backend::Worker(..) => unreachable!("only detached stores support snapshots"),
