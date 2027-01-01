@@ -387,6 +387,13 @@ benchmark: try {
       .all()
       .map(({ name, bytes }) => [name, bytes]),
   );
+  const pilotLayout = db.prepare(
+    "SELECT count(*) AS rows, sum(span) AS pilots, max(span) AS maxSpan, " +
+    "sum(length(CAST(data AS BLOB))) AS payloadBytes FROM pilots",
+  ).get();
+  pilotLayout.pageBytes = db.prepare("PRAGMA page_size").get().page_size;
+  assert.equal(pilotLayout.pilots, pilots);
+  assert.ok(pilotLayout.payloadBytes > 0 && pilotLayout.payloadBytes <= pages.pilots);
   const { cursor } = db.prepare("SELECT cursor FROM clock").get();
   const history = Math.min(100000, cursor);
   const { stored, firstSpan } = db.prepare(
@@ -408,6 +415,7 @@ benchmark: try {
       tail,
       history,
       pages,
+      pilotLayout,
       counters,
       perSecond,
       receipts,

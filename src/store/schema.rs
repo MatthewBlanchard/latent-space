@@ -4,7 +4,7 @@ use anyhow::Context;
 use std::cmp::Reverse;
 
 // Small writes to scattered pilot rows should not dirty a full 4 KiB page.
-pub(super) const PAGE_SIZE: i64 = 2048;
+pub(super) const PAGE_SIZE: i64 = 1024;
 // Larger books remain plain JSON. Bound allocation before decompressing a save.
 const MAX_BOOK: usize = 16 * 1024 * 1024;
 pub(super) const HISTORY: i64 = 100_000;
@@ -175,11 +175,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 49;
+const VERSION: i64 = 52;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 50;
-pub(super) const STEAM: i64 = 51;
+pub(super) const SHARED: i64 = 53;
+pub(super) const STEAM: i64 = 54;
 
 pub(super) fn initialize(
     db: &mut Connection,

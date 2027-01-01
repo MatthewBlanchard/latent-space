@@ -2010,3 +2010,73 @@ caught a pending log, and 18 runs passed. Simultaneous median and worst p95
 were 30.20 and 60.88 ms. Two simultaneous runs missed, with one split
 across writer timestamps after client dispatch took 34.63 ms. The staggered
 runs measured 37.44 and 44.46 ms respectively.
+
+### Smaller pilot records and 1 KiB SQLite pages
+
+After shared actions, adjacent pilots can have the same record and deadline
+time with consecutive scheduler ordinals. Store the first ordinal and the
+run length in that case. Reversed or skipped ordinals and changed deadlines
+start new runs. Idle pilots with identical records can share one run. The
+writer checks each record for equality. The reader requires exactly 25
+pilots per packed row and checks ordinal overflow. Independent queues, retry
+receipts and the order in which pilots run are unchanged.
+
+Try LZ4 on packed rows of 512 bytes through 16 KiB and keep it only when
+smaller. Scattered, divergent and oversized records can use individual rows.
+The 16 MiB page cache and 12/16 MiB passive and fallback checkpoint thresholds
+are unchanged. The smaller pages reduce the cost of updating sparse rows.
+SQLite still uses synchronous FULL. The soak now reports row count, maximum
+span, payload and page size after restart in `pilotLayout`.
+
+#### Repeat the comparison
+
+Use the same harness with release fleet-bench servers from 6c58f89 and this
+revision. Set `AGENTIC_BIN` to each saved binary. Run in reverse order for
+the second traffic pattern. Each wave exercises 10,000 pilots controlled by
+100 Orgs on 100 subscribed SDK connections.
+
+```sh
+REQUEST_IDS=shared WAVES=2 SPREAD_MS=1000 bash tests/soak-tls.sh 10000 > paced.jsonl
+REQUEST_IDS=shared WAVES=2 node tests/soak.mjs 10000 > burst.jsonl
+node tests/soak-report.mjs paced.jsonl
+node tests/soak-report.mjs burst.jsonl
+for mode in shared unique; do
+  REQUEST_IDS=$mode WAVES=1 node tests/soak.mjs 10000 --crash
+done
+```
+
+The initial paced trials sampled journal page numbers against SQLite dbstat.
+They issued 164.2 MB of write calls for the baseline, 162.3 MB with deadline
+runs alone, 157.0 MB with 25 pilots per block, 133.0 MB after compression,
+and 94.0 MB with 1 KiB pages. A compressed 50-pilot variant with 2 KiB pages
+issued 131.2 MB. Several trials overlapped compilation. CPU varied from
+6.23 to 12.84 seconds. The table below uses separate runs with the profiler
+off and no concurrent compilation.
+
+| Mode | Wall / server CPU s | Peak MiB | Controller CPU s | Write calls / DB and WAL growth MB | Pilot pages KB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced baseline | 163.13 / 13.62 | 104.6 | 32.94 | 168.26 / 20.41 | 524 | 0.203 / 36.09 | 48.39 / 53.81, 31.98 / 42.44 |
+| Paced updated | 163.12 / 12.60 | 106.6 | 32.43 | 92.79 / 19.86 | 191 | 0.203 / 36.12 | 30.65 / 39.05, 26.45 / 28.79 |
+| Burst baseline | 161.27 / 4.85 | 129.7 | 13.11 | 119.70 / 19.77 | 561 | 0.203 / 26.45 | 32.66 / 32.69, 23.47 / 23.52 |
+| Burst updated | 161.28 / 4.55 | 130.3 | 12.47 | 67.06 / 19.19 | 189 | 0.203 / 26.31 | 32.61 / 32.79, 29.32 / 29.75 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced baseline | 49.04 | 440.33 | 661.01 | 2.06 | 437.24 | 1.03 | 218.62 | 110.34 |
+| Paced updated | 49.04 | 440.37 | 661.07 | 2.06 | 437.28 | 1.03 | 218.64 | 110.35 |
+| Burst baseline | 49.61 | 445.40 | 668.63 | 2.08 | 442.28 | 1.04 | 221.14 | 111.61 |
+| Burst updated | 49.60 | 445.39 | 668.60 | 2.08 | 442.26 | 1.04 | 221.13 | 111.61 |
+
+All four runs completed the same 401,496 activities with zero end-of-wave
+backlog, verified world state and recovered 20,000 receipt rows apiece.
+Paced outbound TLS traffic was 40.69 and 40.65 MB. Peak memory rose
+2.0 MiB paced and 0.6 MiB synchronized. Linux write-call bytes include
+non-file writes. Physical writes were zero on tmpfs. A separate SSD soak
+shared CPU. The 45% paced and 44% burst reductions in issued bytes need
+physical SSD confirmation. Sustained latency and VPS cost remain open.
+
+Two forced kills with pending admission logs recovered all 20,000 original
+replies. Receipt p95 was 32.21 ms for shared IDs and 35.06 ms for distinct
+IDs. The four-worker release tests `durable_mining` and `durable_navigation`
+with 10,000 pilots and no subscribers matched baseline digests of ordered
+replay bytes and full world state after reopening.

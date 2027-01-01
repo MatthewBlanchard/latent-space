@@ -163,6 +163,7 @@ function finalReport() {
     writeSyscallBytes: end.writeChars,
     dbPlusWalGrowth: end.growth,
     retainedPagesBytes: end.pages,
+    pilotLayout: end.pilotLayout,
     inbound: end.inbound,
     outbound: end.outbound,
     outboundByType,
