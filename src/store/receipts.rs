@@ -74,6 +74,44 @@ pub(super) fn key(id: &str) -> Vec<u8> {
     out
 }
 
+// One range probe can rule out every pre-existing receipt in a fresh
+// fleet. Both key formats begin with the same six big-endian time bytes.
+// Callers must separately exclude duplicate pilots inside the transaction.
+pub(super) fn may_exist(db: &Connection, batches: &[Batch]) -> Result<bool> {
+    if batches.len() < 32 {
+        return Ok(true);
+    }
+    let first = &batches[0];
+    if batches.iter().all(|b| b.request_id == first.request_id) {
+        if timestamp(&first.request_id).is_none() {
+            return Ok(true);
+        }
+        let (lo, hi) = batches
+            .iter()
+            .fold((first.pilot, first.pilot), |(lo, hi), b| {
+                (lo.min(b.pilot), hi.max(b.pilot))
+            });
+        let Ok(hi) = i64::try_from(hi) else {
+            return Ok(true);
+        };
+        return Ok(db
+            .prepare_cached(
+                "SELECT 1 FROM receipts WHERE request_id=? AND pilot BETWEEN ? AND ? LIMIT 1",
+            )?
+            .exists(params![key(&first.request_id), lo as i64, hi])?);
+    }
+    let mut earliest = u64::MAX;
+    for batch in batches {
+        let Some(created) = timestamp(&batch.request_id) else {
+            return Ok(true);
+        };
+        earliest = earliest.min(created);
+    }
+    Ok(db
+        .prepare_cached("SELECT 1 FROM receipts WHERE request_id >= ? LIMIT 1")?
+        .exists([&earliest.to_be_bytes()[2..]])?)
+}
+
 impl Store {
     pub(super) fn window(&self) -> Window {
         Window {
@@ -117,6 +155,27 @@ mod tests {
             request_id: format!("{START:012x}:mine"),
             actions: TRIP.to_vec(),
         }
+    }
+
+    #[test]
+    fn range_probe_checks_the_earliest_timestamp_in_either_key_format() -> Result<()> {
+        let mut s = Store::open(":memory:")?;
+        s.receipt_clock = || START;
+        let mut requests: Vec<_> = (0..32).map(batch).collect();
+        for b in &mut requests {
+            b.request_id = format!("{:012x}{:032x}", START + 1, b.pilot);
+        }
+        let mut earlier = batch(0);
+        earlier.request_id = format!("{START:012x}{:032x}", 7);
+        s.submit(0, earlier)?;
+        assert!(!may_exist(&s.db, &requests)?);
+        requests[17].request_id = format!("{START:012x}:named");
+        assert!(may_exist(&s.db, &requests)?);
+        requests[17].request_id = format!("{:012x}{:032x}", START - 1, 8);
+        assert!(may_exist(&s.db, &requests)?);
+        requests[17].request_id = "malformed".into();
+        assert!(may_exist(&s.db, &requests)?);
+        Ok(())
     }
 
     #[test]

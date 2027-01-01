@@ -2753,3 +2753,163 @@ Write-call bytes repeated exactly within each condition. The reduction
 was 0.75% paced and 3.10% synchronized. The synchronized advance p95
 rose by 3.62 ms. These totals show how much smaller the effect is across
 the industrial workload than for the isolated table.
+
+### Indexed checks for repeat fleets
+
+For at least 32 orders, the writer can rule out prior receipts with
+one indexed lookup in the same SQLite transaction. A shared ID needs
+only the range of pilot IDs in the group. With different IDs, any
+receipt at or after the earliest client timestamp triggers the normal
+individual checks. This is conservative for clock skew and equal
+timestamps. Malformed keys also take the normal path. The general
+writer requires strictly increasing pilot IDs to avoid missing a retry
+inserted earlier in the transaction. Staged bursts already enforce
+unique pilots. Receipt expiry, insertion, recovery and FULL commits
+are unchanged.
+
+Compare a53eb5e with 63162b1 on one filesystem. The repeat benchmark
+creates 10,000 pilots without sockets and holds simulation time fixed.
+One warm-up wave establishes the first queue revision. Each measured
+wave appends two actions per pilot. The 110,000 accepted requests are
+intentional backlog. Reopening and replaying the first group must return
+identical receipts without advancing the cursor.
+
+```sh
+cargo run --release --locked --features fleet-bench --example receipt_probe
+```
+
+First series of three alternating pairs on local tmpfs. Each row shows
+medians over three trials, each with ten measured waves. Shared IDs are
+identical across pilots in each wave. Distinct IDs share a timestamp
+and have deterministic pilot-specific suffixes. The 100-order case
+has 1,000 groups per trial. The 10,000-order case has ten, so both
+upper percentiles equal its maximum. Receipt time ends at the durable
+callback. Indexed time also includes applying the staged log. Neither
+includes network or SDK work.
+
+| Group and IDs | Receipt total ms, old / new | Receipt p95 µs | Receipt p99 µs | Indexed total ms | Indexed p95 µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100 shared | 350.25 / 307.55 | 412 / 368 | 449 / 388 | 350.35 / 307.66 | 412 / 368 |
+| 100 distinct | 363.51 / 362.88 | 417 / 419 | 455 / 449 | 363.63 / 362.98 | 417 / 419 |
+| 10,000 shared | 49.36 / 14.51 | 5,345 / 1,608 | 5,345 / 1,608 | 344.41 / 259.43 | 39,278 / 30,947 |
+| 10,000 distinct | 57.28 / 19.99 | 6,388 / 2,353 | 6,388 / 2,353 | 360.42 / 277.66 | 45,086 / 33,696 |
+
+The 100-order distinct case sees receipts from earlier groups with the
+same timestamp, so most requests still take individual checks. The direct
+test does not measure physical writes or peak database size.
+
+A second series of three alternating pairs measured the entire child
+process including startup, setup, reopening and verification across all
+four cases. Median elapsed / CPU seconds were 1.905 / 1.898 before and
+1.742 / 1.737 after. Peak RSS was 55.55 / 55.91 MiB before / after.
+The OS reported 4,800 / 5,024 output blocks per process despite placing
+the main databases on tmpfs. Their destination was not isolated. Median
+receipt totals fell 68.5% for large shared groups, 63.9% for large
+distinct groups and 10.9% for small shared groups. Small distinct groups
+took 1.4% longer.
+
+### Mixed traffic with indexed receipt checks
+
+Two real-time waves per build and traffic pattern on tmpfs using the
+commands from the SSD comparison without instrumentation. The parent
+is 789bbcd. The same 100 subscribed Orgs submitted 10,000 orders per
+wave. Each run completed 401,496 actions, drained all queues and passed
+the restart audit. CPU was shared with the SSD test. Process writes
+were zero, and in / out measure application bytes.
+
+| Build and traffic | Wall / server CPU s | Peak MiB | Controller CPU s | Write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Range pace | 163.09 / 12.54 | 104.97 | 33.89 | 97.23 / 20.41 | 0.21 / 36.14 | 20.48 / 28.80, 24.03 / 29.08 |
+| Parent pace | 163.08 / 12.67 | 108.65 | 31.36 | 96.33 / 20.40 | 0.21 / 35.86 | 24.17 / 27.79, 27.36 / 46.60 |
+| Parent burst | 161.26 / 5.48 | 131.77 | 13.73 | 72.31 / 19.90 | 0.21 / 26.55 | 30.14 / 30.97, 38.36 / 39.25 |
+| Range burst | 161.29 / 5.47 | 130.23 | 13.66 | 70.14 / 19.87 | 0.21 / 26.23 | 29.28 / 30.45, 28.15 / 28.52 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Range pace | 49.05 | 440.44 | 661.17 | 2.06 | 437.35 | 1.03 | 218.67 | 110.37 |
+| Parent pace | 49.05 | 440.46 | 661.21 | 2.06 | 437.37 | 1.03 | 218.69 | 110.37 |
+| Parent burst | 49.61 | 445.45 | 668.69 | 2.08 | 442.32 | 1.04 | 221.16 | 111.62 |
+| Range burst | 49.60 | 445.35 | 668.54 | 2.08 | 442.22 | 1.04 | 221.11 | 111.60 |
+
+The higher of the two receipt p95s fell from 27.36 to 24.03 ms paced
+and from 38.36 to 29.28 ms synchronized. The first updated burst also
+reached 157.91 ms p95 from scheduled undock time to the SDK, including
+intentional scheduling, settlement and delivery. The worst corresponding
+upper bound across all activities for the parent was 119.20 ms. These
+combined bounds do not isolate action-start or post-commit latency.
+Separate SIGKILL runs replayed 10,000 exact replies each. The synchronized
+run interrupted a pending admission log before indexing completed.
+
+### Sustained early reply measurements
+
+The early reply build 0df13ca ran 41 complete paced TLS waves on the
+local Btrfs SSD with 10,000 pilots and 100 subscribed Orgs. Wave 36
+missed the receipt threshold at 61.74 ms p95 and 80.34 ms p99.
+The other 40 passed. All queues drained. The highest per-activity
+due-to-SDK p95 upper bound was 88.04 ms for jumps. During 3,310.51
+active seconds the server used 274.64 CPU seconds, peaked at 126.71 MiB
+RSS, wrote 6,241.65 MB in Linux process writes (4.89 TB per 30 days)
+and issued 2,181.42 MB in write calls. Database and WAL growth was
+28.59 MB. Application payload was 4.39 MB in and 698.27 MB out.
+The receipt count peaked at 110,000. Compilation and tmpfs benchmarks
+shared CPU during parts of this test. The run stopped to free the SSD
+before the full-day restart audit.
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First 41 waves | 49.54 | 444.81 | 667.74 | 2.08 | 441.69 | 1.04 | 220.85 | 111.46 |
+
+### SSD comparison of production queues and receipt lookups
+
+The base is be7a5c0 without diagnostic instrumentation, Jobs is 789bbcd
+and Range is 63162b1. Each release build used fleet-bench with the same
+shared-ID workload, normal clock, FULL WAL, 100 subscribed Orgs and
+10,000 pilots on the local Btrfs SSD. Run in table order with the two-wave
+commands above. Paced uses the inline TLS relay, burst uses synchronized
+direct WebSockets. All six runs verified the same 401,496 actions and
+20,000 retained receipts after restart with zero end-of-wave backlog.
+The write projections extrapolate Linux process counters and exclude
+the shutdown checkpoint. In and out are application bytes.
+
+| Build and traffic | Wall / server CPU s | Peak MiB | Controller CPU s | Process writes / write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave | Writes TB / 30 days |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Range paced | 163.12 / 14.77 | 108.70 | 34.12 | 266.01 / 99.57 / 17.15 | 0.21 / 36.37 | 27.22 / 36.68, 21.29 / 27.94 | 4.23 |
+| Jobs paced | 163.09 / 11.22 | 106.12 | 28.76 | 266.63 / 96.26 / 20.31 | 0.21 / 35.61 | 36.60 / 53.30, 32.28 / 46.43 | 4.24 |
+| Base paced | 163.10 / 13.05 | 108.30 | 31.91 | 277.92 / 99.40 / 20.63 | 0.21 / 35.70 | 43.01 / 75.79, 27.32 / 34.44 | 4.42 |
+| Base burst | 161.28 / 5.99 | 129.07 | 13.69 | 124.62 / 70.49 / 19.76 | 0.21 / 26.54 | 34.48 / 35.34, 38.65 / 40.10 | 2.00 |
+| Jobs burst | 161.29 / 5.85 | 130.28 | 13.89 | 124.64 / 69.63 / 19.70 | 0.21 / 26.44 | 21.49 / 21.88, 33.33 / 33.82 | 2.00 |
+| Range burst | 161.31 / 6.38 | 131.16 | 13.84 | 124.31 / 69.14 / 19.67 | 0.21 / 26.34 | 22.45 / 23.08, 28.88 / 29.18 | 2.00 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Range paced | 49.04 | 440.37 | 661.07 | 2.06 | 437.28 | 1.03 | 218.64 | 110.35 |
+| Jobs paced | 49.05 | 440.44 | 661.17 | 2.06 | 437.35 | 1.03 | 218.67 | 110.37 |
+| Base paced | 49.05 | 440.43 | 661.16 | 2.06 | 437.34 | 1.03 | 218.67 | 110.36 |
+| Base burst | 49.60 | 445.39 | 668.61 | 2.08 | 442.27 | 1.04 | 221.13 | 111.61 |
+| Jobs burst | 49.60 | 445.37 | 668.57 | 2.08 | 442.24 | 1.04 | 221.12 | 111.60 |
+| Range burst | 49.59 | 445.30 | 668.47 | 2.08 | 442.17 | 1.04 | 221.09 | 111.59 |
+
+Production queues reduced paced process writes by 4.1% versus base.
+The range check changed writes by less than 0.3% versus Jobs in both
+patterns. Worst receipt p95 improved from 36.60 to 27.22 ms paced and
+33.33 to 28.88 ms synchronized. Relative to Jobs, server CPU rose
+3.55 seconds paced and 0.53 seconds synchronized. Paced controller CPU
+also rose by 5.36 seconds. The direct CPU saving did not carry over
+to this mixed comparison. One run per condition does not establish
+the cause of the difference.
+
+The highest per-activity scheduled-to-SDK p95 on the range build was
+78.49 ms paced and 143.57 ms synchronized. This upper bound includes
+scheduling, simulation and delivery. These measurements cannot establish
+the separate action-start and commit-to-SDK targets or sustained capacity.
+
+### Individual fleet reply latency
+
+Both progress and completed reports include `fleetReplies`. One end-to-end
+reply covers one Org's queue request for 100 pilots. The report gives
+the total number of requests, the slowest reply and the number taking
+at least 50, 100 and 200 ms. New runs count unrounded samples. Earlier
+logs retain only rounded p50, p95, p99 and maximum times. For those logs
+the report gives minimum and maximum possible counts using the measured
+percentile ranks. A value rounded to exactly the threshold is ambiguous.
+The existing per-wave p95 target is unchanged.

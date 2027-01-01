@@ -8,6 +8,7 @@ import { fleet } from "../examples/fleet.mjs";
 import { server, sample } from "./world.mjs";
 import { routes, prepare, verify } from "./soak-plans.mjs";
 import { bandwidth } from "./bandwidth.mjs";
+import { countSlowReplies } from "./soak-latency.mjs";
 import { tlsMeter } from "./tls-meter.mjs";
 const meter = bandwidth();
 const requestIds = process.env.REQUEST_IDS ?? "shared";
@@ -285,6 +286,7 @@ async function runWave(wave) {
     const sentAt = stages.map(s => s.sent);
     const acceptedAt = stages.map(s => s.at);
     console.log(JSON.stringify({
+      slowReplies: countSlowReplies(receipt),
       receiptMs: percentiles(receipt), pending, retried: pilots,
       dispatchMs: Math.max(...sentAt) - Math.min(...sentAt),
       writerSpanMs: Math.max(...acceptedAt) - Math.min(...acceptedAt),
@@ -344,6 +346,7 @@ async function runWave(wave) {
       between,
       backlog,
       retainedReceipts,
+      slowReplies: countSlowReplies(receipt),
       receiptMs: percentiles(receipt),
       // Bound each leg with the same inter-clock interval as action delivery.
       // Before includes transport and batching. After includes catch-up, the

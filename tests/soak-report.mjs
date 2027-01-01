@@ -1,5 +1,6 @@
 // Usage: node tests/soak-report.mjs target/soak.jsonl
 import assert from "node:assert/strict";
+import { fleetReplies } from "./soak-latency.mjs";
 import { readFileSync } from "node:fs";
 
 // Live measurements only: node tests/soak-report.mjs target/soak.jsonl --progress [first-wave]
@@ -98,6 +99,7 @@ if (progress) {
     historyWaves,
     pilots: start.pilots, subscribers: start.subscribers,
     firstWave: from, lastWave: lines.length, activeSeconds: seconds,
+    fleetReplies: fleetReplies(waves, start.orgs),
     worstWaveReceiptP95Ms: maximum("receiptMs", 1),
     worstWaveReceiptP99Ms: maximum("receiptMs", 2),
     wavesAtOrOver50Ms: waves.filter(w => w.receiptMs[1] >= 50).map(w => w.wave),
@@ -162,6 +164,7 @@ function finalReport() {
     waves: end.waves,
     elapsed: end.elapsed,
     durationAndFleetSizeMet: durationMet,
+    fleetReplies: fleetReplies(lines, start.orgs),
     worstWaveReceiptP95Ms: maxAdmission,
     allWavesUnder50Ms: maxAdmission < 50,
     wavesAtOrOver50Ms: lines.filter(w => w.receiptMs[1] >= 50).length,

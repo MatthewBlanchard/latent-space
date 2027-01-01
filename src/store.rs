@@ -99,6 +99,7 @@ impl RecentPlans {
 struct Admission<'a, 'b> {
     plans: &'b mut RecentPlans,
     plan: rusqlite::CachedStatement<'a>,
+    check_prior: bool,
     prior: rusqlite::CachedStatement<'a>,
     append: rusqlite::CachedStatement<'a>,
     db: &'a Connection,
@@ -1028,6 +1029,10 @@ impl Store {
             let mut statements = Admission {
                 plans: &mut plans,
                 plan: db.prepare_cached("INSERT INTO receipt_plans(id,actions) VALUES(?,?)")?,
+                // A staged burst already excluded repeated pilots. General
+                // admissions can retry a key inserted earlier in this group.
+                check_prior: (expected.is_none() && !batches.windows(2).all(|p| p[0].pilot < p[1].pilot))
+                    || receipts::may_exist(db, batches)?,
                 prior: db.prepare_cached(
                     "SELECT r.plan_id,p.actions,r.revision,r.first_id,r.cursor,r.at_ms
                      FROM receipts r LEFT JOIN receipt_plans p ON p.id=r.plan_id
@@ -1123,7 +1128,7 @@ impl Store {
             }
         }
         let key = receipts::key(&b.request_id);
-        if w.pilots[b.pilot].record.queue_end != 0 {
+        if sql.check_prior && w.pilots[b.pilot].record.queue_end != 0 {
             let mut rows = sql.prior.query(params![b.pilot as i64, key])?;
             if let Some(row) = rows.next()? {
                 if row.get::<_, Option<i64>>(0)?.is_none() {
