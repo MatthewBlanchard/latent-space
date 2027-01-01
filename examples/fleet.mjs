@@ -8,22 +8,33 @@ import { refuelQuote, checkQueue, mergeStations, facilityView } from "./client.m
 function mergeBook(book, { changes, trades }) {
   if (!book) return;
   const orders = book.orders.slice();
-  const index = new Map(orders.map((o, i) => [o.id, i]));
+  // Most deltas only touch one order. A linear lookup avoids allocating an
+  // index and a pair for every unchanged order. Index larger change sets once.
+  const index = changes.length > 4 ? new Map() : null;
+  if (index) {
+    for (let i = 0; i < orders.length; i++) index.set(orders[i].id, i);
+  }
   for (const row of changes) {
     const [id, item, buy, price, units, npc] = row;
-    const i = index.get(id);
+    let i;
+    if (index) i = index.get(id);
+    else {
+      for (let j = 0; j < orders.length; j++) {
+        if (orders[j].id === id) { i = j; break; }
+      }
+    }
     if (row.length === 1) {
       if (i === undefined) return;
       const tail = orders.pop();
-      index.delete(id);
+      index?.delete(id);
       if (i < orders.length) {
         orders[i] = tail;
-        index.set(tail.id, i);
+        index?.set(tail.id, i);
       }
     } else {
       const order = { id, item, buy, price, units, npc };
       if (i === undefined) {
-        index.set(id, orders.length);
+        index?.set(id, orders.length);
         orders.push(order);
       } else orders[i] = order;
     }

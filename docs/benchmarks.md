@@ -1768,3 +1768,40 @@ Paced receipt latency still missed the target in one of two waves for every buil
 | weapon | 168 | 1.03 | 1.03 | 1.03 | 1.04 | 1.04 | 1.04 |
 
 Five additional 10,000-pilot synchronized SIGKILL trials on the updated build each left a pending admission log. All 50,000 retries returned their original receipts after restart. Their p95 values were 32.30, 27.19, 31.13, 44.66 and 43.42 ms. Process termination does not simulate a host power failure.
+
+### SDK admission and market updates
+
+The mixed benchmark runs 100 independent SDK connections and the TLS relay on the same Node event loop. Its end-to-end receipt timer includes decoding and dispatch on that thread. On the ongoing SSD run of `b5610fd`, sampling the controller's Linux wait channel during the first 1.2 seconds of waves 7–15 found intervals above 100 ms with no reported sleep in all three waves that missed 50 ms p95. The six faster waves showed shorter intervals. This includes time runnable but waiting for CPU. It does not attribute all delays to the SDK. In a different wave, the game writer spent about 212 ms waiting on the filesystem across that window, with a receipt p95 of 91.86 ms.
+
+A Node CPU profile during admission pointed to wire decoding and order-book updates. The updated SDK handles two- and three-byte integers directly and avoids constructing an order index for four or fewer changes. It still copies the order array before applying changes so previously returned views remain stable. An offline replay of 5,176 captured WebSocket payloads through both SDKs produced matching digests over 40,217 JSON-serialized frames.
+
+The following runs used the same release server from `b5610fd`, 10,000 pilots, 100 subscribed clients and two real-time waves apiece. Use the two-wave commands above with `AGENTIC_BIN` pointing to that release and the current benchmark script in both checkouts. Only the files in `examples/` differ. Run paced TLS traffic first, then synchronized WebSocket traffic, then repeat paced in reverse build order. The tests used tmpfs to keep the SSD dedicated to the separate 24-hour run. CPU was shared. No physical write projection can be inferred from these tests.
+
+Admission CPU is the controller's process CPU time from scheduling the first submission until all its replies have been checked, summed across waves. Controller total includes the SDKs, the load generator, verification in the measured interval and the TLS relay where used. Peak memory, write system call bytes and database plus WAL growth refer to the server. Traffic is application payload.
+
+| Run | Wall s | Admission CPU s | Controller CPU s | Server CPU s | Peak MiB | wchar MB | Growth MB | In MB | Out MB | Receipt p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| Paced baseline | 163.06 | 1.762 | 35.2 | 14.69 | 112.8 | 168.446 | 20.458 | 0.203 | 35.823 | 49.14 / 63.85, 60.14 / 68.32 |
+| Paced updated | 163.09 | 1.659 | 35.5 | 15.76 | 110.6 | 169.293 | 20.55 | 0.203 | 35.865 | 34.27 / 36.66, 33.26 / 36.99 |
+| Burst baseline | 161.32 | 0.094 | 14.16 | 5.8 | 135.8 | 121.675 | 19.955 | 0.203 | 26.551 | 43.98 / 47.11, 29.72 / 31.67 |
+| Burst updated | 161.34 | 0.096 | 13.28 | 5.79 | 133.7 | 122.295 | 20.205 | 0.203 | 26.479 | 34.25 / 35.33, 38.44 / 40.72 |
+| Repeat updated | 163.11 | 1.64 | 33.16 | 15.45 | 111.1 | 165.055 | 17.203 | 0.203 | 35.723 | 46.51 / 51.35, 41.05 / 51.1 |
+| Repeat baseline | 163.12 | 1.735 | 33.7 | 15.28 | 110.4 | 166.89 | 20.484 | 0.203 | 36.101 | 42.67 / 53.05, 45.15 / 48.38 |
+
+Paced admission CPU fell from 3.50 to 3.30 seconds across four waves. Total paced controller CPU was nearly unchanged. Paced server CPU increased from 29.97 to 31.21 seconds despite using the same server executable. The repeat did not reproduce the first pair’s full latency gain. The updated SDK met the receipt target in all six short waves. This does not verify sustained latency on disk. All end backlogs were zero. Every run passed its restart audit with the same counts by activity.
+
+| Activity | Total | Paced baseline/s | Paced updated/s | Burst baseline/s | Burst updated/s | Repeat updated/s | Repeat baseline/s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Build | 8000 | 49.06 | 49.05 | 49.59 | 49.59 | 49.05 | 49.04 |
+| Deposit | 35664 | 218.71 | 218.68 | 221.07 | 221.05 | 218.65 | 218.64 |
+| Dock | 71832 | 440.51 | 440.45 | 445.26 | 445.23 | 440.38 | 440.37 |
+| Fly | 107832 | 661.28 | 661.19 | 668.42 | 668.37 | 661.09 | 661.06 |
+| Gather | 71328 | 437.42 | 437.36 | 442.14 | 442.11 | 437.29 | 437.28 |
+| Jump | 336 | 2.06 | 2.06 | 2.08 | 2.08 | 2.06 | 2.06 |
+| Limit | 8000 | 49.06 | 49.05 | 49.59 | 49.59 | 49.05 | 49.04 |
+| Refuel | 18000 | 110.39 | 110.37 | 111.58 | 111.57 | 110.35 | 110.35 |
+| RepairHull | 168 | 1.03 | 1.03 | 1.04 | 1.04 | 1.03 | 1.03 |
+| Target | 336 | 2.06 | 2.06 | 2.08 | 2.08 | 2.06 | 2.06 |
+| Undock | 71832 | 440.51 | 440.45 | 445.26 | 445.23 | 440.38 | 440.37 |
+| WaitForIndustry | 8000 | 49.06 | 49.05 | 49.59 | 49.59 | 49.05 | 49.04 |
+| weapon | 168 | 1.03 | 1.03 | 1.04 | 1.04 | 1.03 | 1.03 |

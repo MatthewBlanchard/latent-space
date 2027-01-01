@@ -11,7 +11,7 @@ import { server } from "./world.mjs";
 
 const values = [
   "", "0123456789abcdef", "0123456789abcdefg", "abc🚀", "abcé",
-  null, false, true, 0, 246, 247, 65536, 2**49, Number.MAX_SAFE_INTEGER,
+  null, false, true, 0, 246, 247, 16383, 16384, 65536, 2097151, 2097152, 2**49, Number.MAX_SAFE_INTEGER,
   1n<<53n, (1n<<64n)-1n, -(1n<<63n), -1, 1.25, "é", "🚀", "\ufeff",
   { pilot: 7, ["__proto__"]: 8, "dynamic/1": [], empty: {} },
   Object.fromEntries(fields.map((k, i) => [k, i])),
@@ -37,6 +37,7 @@ for (let n = 0; n < wire.length; n++) assert.throws(() => decode(wire.subarray(0
 for (const bad of [
   [5,6,2,65,255], [5,6,2,65],
   [5,7,2,1,0,1,0], [5,6,1,255], [5,0,0], [5,3,128,0],
+  [5,3,255,0], [5,3,255,255,0], [5,3,128,128],
   [5,3,...Array(9).fill(255),2], [5,7,1,255,127,0],
   [5,...Array(65).fill([8,1]).flat(),0],
 ]) assert.throws(() => decode(Uint8Array.from(bad)));

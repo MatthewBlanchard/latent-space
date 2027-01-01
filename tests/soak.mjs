@@ -51,6 +51,7 @@ function measure() {
   const io = readFileSync("/proc/" + host.pid + "/io", "utf8");
   return {
     ...stat,
+    controller: process.cpuUsage(),
     inbound,
     outbound,
     rssMiB:
@@ -180,6 +181,7 @@ async function runWave(wave) {
   let lower = -Infinity,
     upper = Infinity;
   const retry = [];
+  const admissionStart = process.cpuUsage();
   const sent = clients.map(async (c, org) => {
     if (spread)
       await sleep(
@@ -208,10 +210,15 @@ async function runWave(wave) {
       upper = Math.min(upper, end - r.at_ms / rate);
     }
   });
+  let admissionCpu;
+  const measured = Promise.all(sent).then(() => {
+    const { user, system } = process.cpuUsage(admissionStart);
+    admissionCpu = (user + system) / 1e6;
+  });
   let timer;
   try {
     await Promise.race([
-      Promise.all(crash ? sent : [...sent, w.done.promise]),
+      crash ? measured : Promise.all([measured, w.done.promise]),
       new Promise((_, reject) => {
         timer = setTimeout(
           () => reject(Error("incomplete wave " + wave + " at " + w.finished)),
@@ -275,6 +282,7 @@ async function runWave(wave) {
       peakMiB: end.peakMiB,
       rssMiB: end.rssMiB,
       peak,
+      admissionCpu,
       written: end.writes - before.writes,
       writeChars: end.writeChars - before.writeChars,
       growth: end.size - before.size,
@@ -389,6 +397,7 @@ benchmark: try {
       peakMiB: end.peakMiB,
       rssMiB: end.rssMiB,
       peak,
+      controllerCpu: (end.controller.user + end.controller.system - start.controller.user - start.controller.system) / 1e6,
       written: end.writes - start.writes,
       writeChars: end.writeChars - start.writeChars,
       growth: end.size - start.size,
