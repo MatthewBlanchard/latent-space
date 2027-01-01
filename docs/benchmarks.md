@@ -2858,3 +2858,47 @@ before the full-day restart audit.
 | Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | First 41 waves | 49.54 | 444.81 | 667.74 | 2.08 | 441.69 | 1.04 | 220.85 | 111.46 |
+
+### SSD comparison of production queues and receipt lookups
+
+The base is be7a5c0 without diagnostic instrumentation, Jobs is 789bbcd
+and Range is 63162b1. Each release build used fleet-bench with the same
+shared-ID workload, normal clock, FULL WAL, 100 subscribed Orgs and
+10,000 pilots on the local Btrfs SSD. Run in table order with the two-wave
+commands above. Paced uses the inline TLS relay, burst uses synchronized
+direct WebSockets. All six runs verified the same 401,496 actions and
+20,000 retained receipts after restart with zero end-of-wave backlog.
+The write projections extrapolate Linux process counters and exclude
+the shutdown checkpoint. In and out are application bytes.
+
+| Build and traffic | Wall / server CPU s | Peak MiB | Controller CPU s | Process writes / write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave | Writes TB / 30 days |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Range paced | 163.12 / 14.77 | 108.70 | 34.12 | 266.01 / 99.57 / 17.15 | 0.21 / 36.37 | 27.22 / 36.68, 21.29 / 27.94 | 4.23 |
+| Jobs paced | 163.09 / 11.22 | 106.12 | 28.76 | 266.63 / 96.26 / 20.31 | 0.21 / 35.61 | 36.60 / 53.30, 32.28 / 46.43 | 4.24 |
+| Base paced | 163.10 / 13.05 | 108.30 | 31.91 | 277.92 / 99.40 / 20.63 | 0.21 / 35.70 | 43.01 / 75.79, 27.32 / 34.44 | 4.42 |
+| Base burst | 161.28 / 5.99 | 129.07 | 13.69 | 124.62 / 70.49 / 19.76 | 0.21 / 26.54 | 34.48 / 35.34, 38.65 / 40.10 | 2.00 |
+| Jobs burst | 161.29 / 5.85 | 130.28 | 13.89 | 124.64 / 69.63 / 19.70 | 0.21 / 26.44 | 21.49 / 21.88, 33.33 / 33.82 | 2.00 |
+| Range burst | 161.31 / 6.38 | 131.16 | 13.84 | 124.31 / 69.14 / 19.67 | 0.21 / 26.34 | 22.45 / 23.08, 28.88 / 29.18 | 2.00 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Range paced | 49.04 | 440.37 | 661.07 | 2.06 | 437.28 | 1.03 | 218.64 | 110.35 |
+| Jobs paced | 49.05 | 440.44 | 661.17 | 2.06 | 437.35 | 1.03 | 218.67 | 110.37 |
+| Base paced | 49.05 | 440.43 | 661.16 | 2.06 | 437.34 | 1.03 | 218.67 | 110.36 |
+| Base burst | 49.60 | 445.39 | 668.61 | 2.08 | 442.27 | 1.04 | 221.13 | 111.61 |
+| Jobs burst | 49.60 | 445.37 | 668.57 | 2.08 | 442.24 | 1.04 | 221.12 | 111.60 |
+| Range burst | 49.59 | 445.30 | 668.47 | 2.08 | 442.17 | 1.04 | 221.09 | 111.59 |
+
+Production queues reduced paced process writes by 4.1% versus base.
+The range check changed writes by less than 0.3% versus Jobs in both
+patterns. Worst receipt p95 improved from 36.60 to 27.22 ms paced and
+33.33 to 28.88 ms synchronized. Relative to Jobs, server CPU rose
+3.55 seconds paced and 0.53 seconds synchronized. Paced controller CPU
+also rose by 5.36 seconds. The direct CPU saving did not carry over
+to this mixed comparison. One run per condition does not establish
+the cause of the difference.
+
+The highest per-activity scheduled-to-SDK p95 on the range build was
+78.49 ms paced and 143.57 ms synchronized. This upper bound includes
+scheduling, simulation and delivery. These measurements cannot establish
+the separate action-start and commit-to-SDK targets or sustained capacity.
