@@ -49,7 +49,8 @@ pub enum Submission<T = Value> {
 }
 
 pub type EncodedSubmission = Submission<Vec<u8>>;
-type OrderWrite<'a> = dyn FnMut(&Connection, &mut World, &mut i64) -> Result<()> + 'a;
+type OrderWrite<'a> =
+    dyn FnMut(&Connection, &mut World, &mut i64) -> Result<Vec<EncodedSubmission>> + 'a;
 
 // Receipt plans are immutable and outlive queue and event pruning.
 // Use exact action equality, including any spelling preserved on replay.
@@ -501,16 +502,16 @@ impl Store {
 
     // The server holds exclusive access through commit. On any failed write,
     // reload the authoritative rows before the next reader can see memory.
-    fn persist(
+    fn persist<T>(
         &mut self,
-        write: impl FnOnce(&Connection, &mut World, &mut i64) -> Result<()>,
-    ) -> Result<()> {
+        write: impl FnOnce(&Connection, &mut World, &mut i64) -> Result<T>,
+    ) -> Result<T> {
         let mut cursor = self.cursor;
         let result = (|| {
             let tx = self.db.transaction()?;
-            write(&tx, &mut self.world, &mut cursor)?;
+            let value = write(&tx, &mut self.world, &mut cursor)?;
             if cursor == self.cursor {
-                return Ok(());
+                return Ok(value);
             }
             let changed = tx.prepare_cached(
                 "UPDATE clock SET now_ms=?,sequence=?,cursor=? WHERE id=1 AND cursor=? AND NOT EXISTS(SELECT 1 FROM admission_log)",
@@ -528,7 +529,7 @@ impl Store {
                     .execute([cursor - schema::HISTORY])?;
             }
             tx.commit()?;
-            Ok(())
+            Ok(value)
         })();
         if result.is_err() {
             (self.world, self.cursor) =
@@ -551,7 +552,7 @@ impl Store {
         self.advance_ordered(now, true)
     }
     fn advance_ordered(&mut self, now: u64, waves: bool) -> Result<()> {
-        self.advance_with(now, waves, None)
+        self.advance_with(now, waves, None, &mut |_| unreachable!())
     }
 
     // Keep catch-up bounded. Only the final group can share its FULL commit
@@ -561,10 +562,10 @@ impl Store {
         now: u64,
         waves: bool,
         mut orders: Option<&mut OrderWrite<'_>>,
+        acknowledge: &mut dyn FnMut(Vec<EncodedSubmission>),
     ) -> Result<()> {
         let streaming = self.listener.is_some();
         let mut committed = Vec::new();
-        let admitting = orders.is_some();
         while self.due().is_some_and(|at| at <= now) {
             let mut settled_at = 0;
             let mut station_dirty = false;
@@ -578,7 +579,7 @@ impl Store {
                 .exchange_listener
                 .as_ref()
                 .map(|_| crate::frontier::FeedChanges::default());
-            self.persist(|db, w, cursor| {
+            let accepted = self.persist(|db, w, cursor| {
                 let mut pilots = std::collections::BTreeSet::new();
                 let mut items = std::collections::BTreeSet::new();
                 let mut bins = std::collections::BTreeSet::new();
@@ -898,11 +899,16 @@ impl Store {
                 // below must still describe the last settlement time.
                 settled_at = w.now;
                 if let Some(write) = orders.as_mut() && Self::next_due(w).is_none_or(|at| at > now) {
-                    write(db, w, cursor)?;
-                    orders = None;
+                    return write(db, w, cursor).map(Some);
                 }
-                Ok(())
+                Ok(None)
             })?;
+            // The socket worker can send the receipt while this writer builds
+            // the feed. Never release it from inside the transaction.
+            let admitted = accepted.is_some();
+            if let Some(replies) = accepted {
+                acknowledge(replies);
+            }
             if let (Some(feed), Some(publish)) = (feed_changes, &mut self.exchange_listener) {
                 let mut updates = feed.updates(&self.world);
                 let intel = self
@@ -933,13 +939,13 @@ impl Store {
                 publish(&mut committed);
                 committed.clear();
             }
-            if admitting && orders.is_none() {
+            if admitted {
                 // Newly submitted work belongs to the next scheduler turn.
                 return Ok(());
             }
         }
         if let Some(write) = orders {
-            self.persist(write)?;
+            acknowledge(self.persist(write)?);
         }
         Ok(())
     }
@@ -967,20 +973,22 @@ impl Store {
         now: u64,
         batches: &[Batch],
     ) -> Result<Vec<EncodedSubmission>> {
-        ensure!(
-            (1..=COMMIT_LIMIT).contains(&batches.len()),
-            "invalid commit group size"
-        );
-        ensure!(now >= self.now(), "clock moved backwards");
-        self.apply_orders(now, batches, None)
+        let mut result = Vec::new();
+        self.apply_orders(now, batches, None, &mut |r| result = r)?;
+        Ok(result)
     }
     fn apply_orders(
         &mut self,
         now: u64,
         batches: &[Batch],
         expected: Option<&[u8]>,
-    ) -> Result<Vec<EncodedSubmission>> {
-        let mut replies = Vec::with_capacity(batches.len());
+        acknowledge: &mut dyn FnMut(Vec<EncodedSubmission>),
+    ) -> Result<()> {
+        ensure!(
+            (1..=COMMIT_LIMIT).contains(&batches.len()),
+            "invalid commit group size"
+        );
+        ensure!(now >= self.now(), "clock moved backwards");
         let streaming = self.listener.is_some();
         let mut updates: Vec<CommittedResult> =
             Vec::with_capacity(if streaming { batches.len() } else { 0 });
@@ -989,7 +997,8 @@ impl Store {
         let mut plans = std::mem::take(&mut self.plans);
         // An already committed burst must finish indexing even after a long outage.
         let window = expected.is_none().then(|| self.window());
-        self.advance_with(now, true, Some(&mut |db, w, cursor| {
+        let mut write = |db: &Connection, w: &mut World, cursor: &mut i64| {
+            let mut replies = Vec::with_capacity(batches.len());
             let mut statements = Admission {
                 plans: &mut plans,
                 plan: db.prepare_cached("INSERT INTO receipt_plans(id,actions) VALUES(?,?)")?,
@@ -1045,13 +1054,17 @@ impl Store {
             dirty.dedup();
             pilot_blocks::save(db, w, &dirty)?;
             if let Some(expected) = expected {
-                ensure!(burst::matches(expected, &replies), "admission replay mismatch");
+                ensure!(
+                    burst::matches(expected, &replies),
+                    "admission replay mismatch"
+                );
                 let base = *cursor - batches.len() as i64;
                 let cleared = db.execute("DELETE FROM admission_log WHERE base=?", [base])?;
                 ensure!(cleared == 1, "missing admission log");
             }
-            Ok(())
-        }))?;
+            Ok(replies)
+        };
+        self.advance_with(now, true, Some(&mut write), acknowledge)?;
         plans.drop_large_front();
         self.plans = plans;
         if !updates.is_empty()
@@ -1059,7 +1072,7 @@ impl Store {
         {
             publish(&mut updates);
         }
-        Ok(replies)
+        Ok(())
     }
 
     fn accept(

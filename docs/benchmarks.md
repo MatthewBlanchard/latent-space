@@ -2461,3 +2461,44 @@ A separate experiment raised the packed row span from 25 to 100 pilots.
 With statement reuse, rotating submissions took 244.19 / 239.62 ms
 and wrote 95.95 MB. The larger span saved bytes at the expense of
 scattered updates. The server retains the 25-pilot layout.
+
+### Sending committed receipts before feed preparation
+
+The SQLite writer hands a successful result to the waiting socket task
+immediately after its commit. It can then build sensor, market and pilot
+feeds while the socket worker encodes and flushes the response. A batch
+joined to a settlement transaction gets the same ordering. A retry can
+reuse an already committed receipt. Eligible bursts of at least 500
+orders still use the durable admission log before indexing. No new
+thread, extra commit or asynchronous durability mode is required.
+Consumers should wait for the accepted revision in their SDK cache
+before relying on that state.
+
+To check the order of operations, run
+`cargo test small_receipts_follow_commit_and_precede_feed_work`.
+The test aborts a transaction, then verifies the committed rows from
+a second SQLite connection inside the acknowledgment callback, before
+feed delivery. It covers a standalone batch, a combined settlement,
+retries and restart.
+
+For a forced-restart comparison use the same tmpfs release setup,
+100 subscribed Orgs and shared keys. Run eight pairs per schedule,
+alternating which build runs first. Set `AGENTIC_BIN` to each binary
+and `SPREAD_MS` to 1000 or 0 with
+`WAVES=1 node tests/soak.mjs 10000 --crash`. Each test kills the
+server after all replies, recovers and verifies 10,000 exact retries.
+The baseline is fda14f1. Timing ends at acknowledgment, so the output
+may omit work still pending on the writer. Measurements are medians
+across the eight runs per build, except the worst p95 column.
+
+| Schedule | Receipt timing | p50 / p95 / p99 ms | Worst p95 ms | Wall / CPU s | Peak MiB | Write calls / growth MB | In / out MB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced | After feeds | 9.96 / 25.43 / 33.73 | 33.81 | 1.004 / 0.27 | 44.63 | 7.14 / 7.13 | 0.107 / 3.33 |
+| Paced | Before feeds | 7.49 / 20.00 / 23.97 | 26.70 | 1.000 / 0.29 | 44.64 | 7.12 / 7.12 | 0.107 / 3.26 |
+| Burst | Parent | 17.07 / 23.27 / 23.62 | 34.68 | 0.028 / 0.040 | 49.18 | 0.11 / 0.11 | 0.107 / 0.039 |
+| Burst | Updated | 18.56 / 22.99 / 23.21 | 30.08 | 0.030 / 0.035 | 49.21 | 0.11 / 0.11 | 0.107 / 0.039 |
+
+Paced p95 improved in five of eight pairs. Burst p95 improved in four.
+The paced CPU increase and shared host scheduling make the size of any
+sustained improvement uncertain. These local tests exclude physical SSD
+latency, WAN overhead and action completion.
