@@ -778,12 +778,7 @@ mod tests {
                 let g = w.industry.frontier.as_mut().unwrap();
                 g.regional_ore += u64::from(delivery);
                 let x = g.exchanges.get_mut(key).unwrap();
-                *x.accounts
-                    .get_mut(&0)
-                    .unwrap()
-                    .goods
-                    .entry("ore".into())
-                    .or_default() += delivery;
+                *x.accounts.get_mut(&0).unwrap().goods.balance("ore") += delivery;
                 w.frontier_action(
                     0,
                     &Limit {

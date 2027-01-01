@@ -167,7 +167,7 @@ impl World {
         let mut install = false;
         for (k, own, n, price) in bill {
             if own > 0 {
-                take(&mut x.accounts.get_mut(&id).unwrap().goods, k, own).unwrap();
+                x.accounts.get_mut(&id).unwrap().goods.take(k, own).unwrap();
                 x.changed_accounts.insert(id);
             }
             if n > 0 {

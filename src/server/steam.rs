@@ -202,7 +202,7 @@ mod tests {
         let hub = fleet::Hub::steam(verifier(&base))?;
         game.access(|s| {
             hub.restore_travel(s)?;
-            s.restore_fleet(|org, k, v| hub.restore(org, k, v))
+            hub.restore_fleet(s)
         })?;
         let routes = fleet::router(game, hub);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

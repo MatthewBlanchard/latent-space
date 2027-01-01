@@ -3123,3 +3123,198 @@ page restored 400 rows in both candidate runs. The 896-byte limit
 matches the old maximum. Oversized groups still split into separate rows.
 Forced process exits after admission recovered 10,000 replies per trial.
 SDK p95 was 24.13 ms synchronized and 27.96 ms paced over TLS.
+
+## Accumulated station holdings
+
+A mining loop that always returns home barely grows the number of accounts.
+Set `STORED_AT=10` to give each pilot a balance of plates at ten other
+stations before the server starts. At 10,000 pilots this adds 100,000 private
+accounts to the same 100 markets where trade and production run. Every wave
+and the final restart check all those balances through the SDK. The fixture
+keeps the active pilots' orders, ore supply and production recipes unchanged.
+It models one dimension of an established economy. It does not simulate months
+of market activity, more open orders or extra players.
+
+Use the same release binary settings, filesystem and SDK on both sides.
+Run the harness from this branch with `AGENTIC_BIN` pointing to either server.
+The opening measurement includes starting the server and connecting every
+subscriber. It excludes the initial fixture setup.
+
+```sh
+cargo build --locked --release --features admission-timing --bin agentic-space
+for spread in 0 1000; do
+  for stored in 0 10; do
+    log="target/holdings-$stored-$spread.jsonl"
+    STORED_AT=$stored SPREAD_MS=$spread WAVES=1 node tests/soak.mjs 10000 > "$log"
+    node tests/soak-report.mjs "$log"
+  done
+done
+HISTORY_WAVES=1 STORED_AT=10 SPREAD_MS=1000 WAVES=1 node tests/soak.mjs 10000 > target/holdings-warm.jsonl
+node tests/soak-report.mjs target/holdings-warm.jsonl
+```
+
+Small exchanges store accounts in one compressed book. When a market with
+more than 64 accounts is first saved during gameplay, the same transaction
+writes its accounts into individually keyed rows. Later commits update
+only the affected owners. A fresh fixture measures that initial split too.
+The history run completes a warm-up wave and restarts before the timed wave
+so that the split has already happened.
+
+### Workstation comparison
+
+One rate-1 sample per row, 10,000 pilots, 100 local subscribers and a tmpfs
+database. The parent was `64cf9a7`. Burst submissions start together, paced
+submissions span one second. The empty control refers to zero **extra**
+holdings. The other rows add 100,000. Warm rows use the history run above.
+Some samples overlapped other local work, including other tmpfs runs. Timing
+and batching vary. These measurements cannot establish VPS latency or
+physical write volume.
+
+Writes are Linux `wchar` during the wave, including non-file writes.
+Checkpoint is the separate final checkpoint's `wchar`. Growth includes
+the WAL. Market storage counts exchange and station account pages after
+restart. Outbound excludes initial sync, about 0.39 MB for the control,
+1.48 MB with extra holdings and 1.98 MB for warm runs. All byte columns
+use decimal MB except peak process memory in MiB.
+
+| Market / submissions | Open ms | Wall s | CPU s | Peak MiB | Writes | Growth | Outbound | SDK p95 ms | p99 ms | Market storage | Checkpoint |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Control burst (parent) | 170.58 | 81.40 | 3.01 | 139.96 | 26.13 | 14.53 | 15.40 | 33.53 | 34.61 | 0.10 | 2.71 |
+| Control paced (parent) | 267.79 | 81.53 | 2.84 | 129.02 | 34.94 | 19.43 | 20.12 | 14.64 | 21.38 | 0.10 | 3.39 |
+| Packed burst | 569.11 | 80.69 | 3.45 | 266.84 | 56.81 | 15.88 | 15.37 | 43.13 | 43.41 | 0.62 | 2.75 |
+| Split burst | 547.51 | 80.83 | 2.58 | 266.74 | 41.39 | 19.77 | 15.37 | 32.06 | 32.71 | 5.77 | 3.45 |
+| Packed paced | 566.00 | 81.61 | 6.13 | 252.64 | 67.90 | 17.59 | 20.02 | 8.20 | 13.76 | 0.61 | 3.71 |
+| Split paced | 665.40 | 81.60 | 4.71 | 259.41 | 49.76 | 16.85 | 20.13 | 14.90 | 22.41 | 5.72 | 3.41 |
+| Packed warm paced | 632.29 | 81.58 | 5.47 | 247.44 | 75.05 | 0.00 | 19.71 | 12.00 | 18.38 | 0.62 | 0.28 |
+| Split warm paced | 528.46 | 81.60 | 5.43 | 261.29 | 45.07 | 2.28 | 19.94 | 21.28 | 31.99 | 5.85 | 3.88 |
+
+Each timed wave finished 200,748 events with zero queued batches left and
+passed the restart audit. Divide these counts by wall seconds for each
+row's rates by activity. There were 53,916 flights, 35,916 undocks and
+35,916 docks, 35,664 gathers, 17,832 deposits, 9,000 refuels, 4,000 each
+of limit orders, builds and industry waits, 168 jumps, 168 targets,
+84 weapon events and 84 repairs.
+
+In the warm run, writes fell 40% during gameplay and 35% including the
+final checkpoint. More market pages stayed allocated. Paced reply p95
+increased in both comparisons. The burst had the opposite result, so
+repeat on isolated hardware before attributing a latency change to storage.
+Account rows still occupy memory and contribute to initial sync for the
+owning Org. Neither the original nor the split layout expires player assets.
+
+### Login with accumulated holdings
+
+Use the same server settings as above. Run the same SDK against both
+release binaries by setting `AGENTIC_BIN` to each absolute path in turn.
+
+```sh
+for stored in 0 10 50; do
+  STORED_AT=$stored node tests/holdings-login.mjs
+done
+```
+
+The server now seeds restored balances directly into each Org's latest
+snapshot state, one account at a time. A new feed generation starts without
+replay entries for old balances. Private snapshots can group accounts by
+station, with consecutive pilot IDs encoded as gaps. The SDK expands every
+entry locally. A live update replaces the corresponding encoded balance
+and appends an ordinary replay entry.
+
+The login test records server RSS at bind and after 100 subscribed SDK
+clients are ready. Open time and server CPU include server startup. Login
+traffic sums WebSocket payloads through readiness. The test checks every
+seeded balance, Org isolation, equality with a client omitting the new
+option, replay from a prior cursor after withdrawing ore, and a fresh login
+after the withdrawal. It excludes the scout and database setup from timings.
+It does not measure allocator calls, client memory or physical I/O.
+
+Local tmpfs measurements with 10,000 pilots compare commit `765c339` to
+grouped snapshots. Rows show medians of three runs except for the 500,000
+account stress case, sampled once per build. Plate quantities repeat, which
+helps compression. More varied inventories may require more bytes.
+
+| Extra accounts | Build | Idle MiB | Connected MiB | Open ms | Server CPU s | Login MB |
+|---:|---|---:|---:|---:|---:|---:|
+| 0 | Before | 23.348 | 30.750 | 203.664 | 0.100 | 0.389 |
+| 0 | Grouped | 22.473 | 30.148 | 156.419 | 0.060 | 0.387 |
+| 100,000 | Before | 216.422 | 226.355 | 531.378 | 0.260 | 1.484 |
+| 100,000 | Grouped | 83.070 | 91.449 | 437.839 | 0.150 | 0.720 |
+| 500,000 | Before | 967.973 | 992.328 | 2038.196 | 1.110 | 5.837 |
+| 500,000 | Grouped | 334.152 | 346.527 | 1437.261 | 0.530 | 0.847 |
+
+The same mixed gameplay runs with 100,000 extra holdings produced the
+following results. Compare against the split rows above. Each passed the
+same 200,748-event audit with no backlog and verified balances on restart.
+These are individual samples with overlapping local work. Peak memory fell
+in all three cases, but paced CPU rose from 4.71 to 6.15 seconds and warm
+CPU from 5.43 to 6.66 seconds. The paced and warm runs overlapped each other
+and some login tests. An isolated repeat is needed to attribute the CPU
+difference. Snapshot grouping only changes login traffic. Live updates
+still carry full account keys.
+
+| Submissions | Open ms | Wall s | CPU s | Peak MiB | Writes MB | Growth MB | Outbound MB | SDK p95 ms | p99 ms | Checkpoint MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Burst | 376.07 | 80.66 | 2.54 | 205.86 | 41.99 | 20.26 | 15.41 | 25.07 | 26.46 | 3.46 |
+| Paced | 405.50 | 81.58 | 6.15 | 195.55 | 49.68 | 17.01 | 19.91 | 12.36 | 14.84 | 3.39 |
+| Warm paced | 440.69 | 81.60 | 6.66 | 203.56 | 46.32 | 2.38 | 19.99 | 18.30 | 22.87 | 0.17 |
+
+### Compact station inventories and startup
+
+Compare `3e61377` with the compact implementation using the login commands
+above, the same SDK, and three runs per build and size. For a less repetitive
+case, also run `STORED_AT=10 node tests/holdings-login.mjs --varied`.
+This adds circuit, parts and fuel balances with different quantities to
+each seeded plate inventory. All four stacks are checked through the SDK.
+
+Station inventories now keep stack counts in a sorted vector. Insertions
+and deletions can shift other stacks in that account, so this favors small
+inventories. The serialized form remains an ordered map. During startup,
+each station groups its orders by pilot in a single pass and writes account
+views directly to the private feed without building a JSON tree per account.
+Live settlements and restored accounts use the same fields.
+
+Local release medians on tmpfs, with 100 subscribed clients on 10,000 pilots.
+Idle RSS is measured before the clients connect. CPU includes server startup
+through login. Other local jobs overlapped these samples. The process time
+counter has 10 ms resolution. Small differences in timings are inconclusive.
+
+| Extra balances | Build | Boot ms | Idle MiB | Open ms | CPU s | Connected MiB | Login MB |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 0 | Before | 47.71 | 22.00 | 198.78 | 0.06 | 29.05 | 0.39 |
+| 0 | Compact | 41.62 | 22.28 | 191.92 | 0.06 | 29.85 | 0.39 |
+| 100,000 | Before | 137.19 | 82.55 | 501.65 | 0.18 | 91.24 | 0.72 |
+| 100,000 | Compact | 105.12 | 52.35 | 454.68 | 0.12 | 60.89 | 0.72 |
+| 100,000 varied | Before | 189.59 | 91.76 | 593.17 | 0.22 | 102.63 | 2.09 |
+| 100,000 varied | Compact | 147.90 | 73.63 | 525.10 | 0.18 | 84.81 | 2.09 |
+| 500,000 | Before | 588.49 | 333.61 | 1779.69 | 0.65 | 347.91 | 0.85 |
+| 500,000 | Compact | 365.87 | 181.17 | 1548.19 | 0.40 | 194.98 | 0.85 |
+
+All 24 login runs verified balances, isolation, replay and fresh login
+after withdrawal. Payload sizes were unchanged across builds for each
+fixture. Inventory variety was material to compression. The four-stack
+case sent 2.09 MB across all clients, compared with 0.72 MB for plates
+alone at the same count of 100,000 accounts.
+
+For gameplay, use the same `STORED_AT=10` one-wave commands above, without
+history warm-up. Each row is a single sample. These jobs overlapped other
+local benchmarks and builds. Writes and checkpoint columns are syscall
+bytes in MB. This test does not measure physical writes.
+
+| Build and submissions | Wall s | CPU s | Peak MiB | Writes | Growth MB | Outbound MB | SDK p95 ms | p99 ms | Checkpoint |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Before burst | 80.66 | 2.80 | 160.79 | 41.29 | 19.70 | 15.35 | 27.41 | 27.64 | 3.44 |
+| Compact burst | 80.69 | 2.49 | 170.44 | 42.45 | 20.64 | 15.49 | 38.47 | 39.04 | 3.49 |
+| Before paced | 81.59 | 3.95 | 189.11 | 49.76 | 16.71 | 20.14 | 15.45 | 28.29 | 3.49 |
+| Compact paced | 81.65 | 5.21 | 172.20 | 51.16 | 21.51 | 20.15 | 29.86 | 40.59 | 2.65 |
+| Before paced repeat | 81.61 | 5.84 | 194.68 | 49.60 | 17.24 | 20.06 | 34.72 | 59.03 | 3.24 |
+| Compact paced repeat | 81.61 | 5.16 | 171.34 | 49.46 | 17.10 | 20.08 | 23.76 | 26.67 | 3.24 |
+
+The paced repeat ran the builds consecutively without other local test
+jobs from this comparison. CPU and latency moved in the opposite direction
+from the overlapping paced samples. Neither comparison establishes a
+general latency or disk improvement. Connected memory was consistently
+lower with accumulated holdings, though peak memory during the burst rose
+by 9.65 MiB. All six samples completed the same activity counts listed
+above (200,748 events each), with zero end-of-wave backlog and successful
+restart verification. A separate accelerated three-wave check verified
+602,244 events and retained holdings after restart.

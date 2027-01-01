@@ -254,6 +254,8 @@ The fleet SDK keeps the same `exchange()` interface for snapshots and incrementa
 
 ### Market transport
 
+The fleet SDK requests `account_groups: true` at login. On direct fleet sockets, a private snapshot can then contain `account_groups` keyed by station (for example, `0/Port`). Each value alternates a pilot ID gap and a complete account. Start at pilot zero for each station and add each gap to get that account's pilot ID. The SDK expands the groups into the usual `account/{station}/{pilot}` entries before delivering callbacks. Live changes, replay, desktop relay snapshots and clients that omit this option keep individual keys.
+
 The [binary gameplay protocol](guide.md#binary-gameplay-v1) carries the chart, commands, replies, snapshots, settlements and deltas. Every connected Org receives every public book. Reading `exchange()` remains synchronous and local.
 
 Market v1 uses unsigned base-128 integers, UTF-8 strings with byte lengths, and one dictionary per record. A record contains the baseline flag, public version, book key, counted order rows and counted trades. Order flags mark presence, buy side and NPC status. A removal carries just zero flags and the order ID. An item reference of zero adds a string to the dictionary. Later references start at one. Each record is independent, so a reconnect can resume inside a previous batch. The SDK rejects truncated messages before applying them and requests fresh binary snapshots on decoder failure.

@@ -462,6 +462,20 @@ impl Store {
         }
         self.exchange_listener = Some(Box::new(publish));
     }
+    pub fn restore_accounts(
+        &self,
+        mut put: impl FnMut(usize, &str, usize, axum::body::Bytes),
+    ) -> Result<()> {
+        if let Some(g) = self.world.galaxy() {
+            for (station, book) in &g.exchanges {
+                book.restore_accounts(|id, body| {
+                    put(self.world.pilots[id].record.org, station, id, body);
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn restore_fleet(&self, mut put: impl FnMut(usize, String, Value)) -> Result<()> {
         for (id, pilot) in self.world.pilots.iter().enumerate() {
             let org = pilot.record.org;
@@ -1586,6 +1600,60 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn busy_market_only_writes_changed_balances_and_recovers_atomically() -> Result<()> {
+        use crate::frontier::Command;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("holdings");
+        let s = Store::open(&path)?;
+        let accounts: std::collections::BTreeMap<_, _> = (0..65)
+            .map(|id| (id, json!({"goods":{"plate":3},"credits":0})))
+            .collect();
+        for id in 2..65 {
+            s.db.execute(
+                "INSERT INTO pilots(id,data) SELECT ?,data FROM pilots WHERE id=0",
+                [id],
+            )?;
+        }
+        s.db.execute(
+            "UPDATE exchanges SET data=json_set(data,'$.accounts',json(?)) WHERE station='0/Port'",
+            [serde_json::to_string(&accounts)?],
+        )?;
+        drop(s);
+        let load = |label| Batch {
+            pilot: 0,
+            request_id: test_key(label),
+            actions: vec![Action::Frontier(Box::new(Command::Load {
+                item: "plate".into(),
+                units: 1,
+            }))],
+        };
+        let mut s = Store::open(&path)?;
+        s.submit(0, load("first"))?;
+        s.advance(1000)?;
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM station_accounts", [], |r| r
+                .get::<_, i64>(0))?,
+            65
+        );
+        drop(s);
+        let mut s = Store::open(&path)?;
+        s.submit(1000, load("next"))?;
+        let before = s.state();
+        s.db.execute_batch("CREATE TEMP TRIGGER idle BEFORE INSERT ON station_accounts WHEN new.pilot<>0 BEGIN SELECT RAISE(ABORT,'idle account rewritten'); END;
+            CREATE TEMP TRIGGER fail_book BEFORE INSERT ON exchanges BEGIN SELECT RAISE(ABORT,'disk'); END;")?;
+        assert!(s.advance(2000).is_err());
+        assert_eq!(s.state(), before);
+        s.db.execute_batch("DROP TRIGGER fail_book;")?;
+        s.advance(2000)?;
+        let after = s.state();
+        let a = &after["frontier"]["exchanges"]["0/Port"]["accounts"];
+        assert_eq!(a["0"]["goods"]["plate"], 1);
+        assert_eq!(a["64"]["goods"]["plate"], 3);
+        drop(s);
+        assert_eq!(Store::open(&path)?.state(), after);
+        Ok(())
+    }
     #[test]
     fn exchange_commit_failure_restores_escrow_and_order_ids() -> Result<()> {
         use crate::frontier::Command;

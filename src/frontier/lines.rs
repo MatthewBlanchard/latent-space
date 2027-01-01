@@ -66,7 +66,7 @@ impl Exchange {
             self.district.as_mut().unwrap().tax(5000);
             self.civic_changed = true;
             for (k, n) in [("plate", 10), ("circuit", 2)] {
-                take(&mut a.goods, k, n)?;
+                a.goods.take(k, n)?;
             }
             self.lines.insert(
                 id,
@@ -88,12 +88,12 @@ impl Exchange {
             match c {
                 UpgradeLine => {
                     require(l.level < 5 && l.ready <= now, "line busy or fully upgraded")?;
-                    take(&mut a.goods, "plate", 5 * l.level)?;
+                    a.goods.take("plate", 5 * l.level)?;
                     l.level += 1;
                 }
                 ServiceLine => {
                     require(l.ready <= now && l.wear > 0, "busy or already serviced")?;
-                    take(&mut a.goods, "parts", l.wear.div_ceil(20))?;
+                    a.goods.take("parts", l.wear.div_ceil(20))?;
                     l.wear = 0;
                 }
                 SetRent(price) => {
@@ -229,7 +229,12 @@ impl Galaxy {
                 && x.orders.len() < 4096
             {
                 let n = stock - v.reserve;
-                take(&mut x.accounts.get_mut(&id).unwrap().goods, output, n).unwrap();
+                x.accounts
+                    .get_mut(&id)
+                    .unwrap()
+                    .goods
+                    .take(output, n)
+                    .unwrap();
                 self.serial += 1;
                 let used = x.cross(
                     Order {
@@ -279,7 +284,7 @@ impl Galaxy {
             x.district.as_mut().unwrap().tax(def.fee);
             x.civic_changed = true;
             for (k, n) in &def.inputs {
-                take(&mut a.goods, k, *n).unwrap();
+                a.goods.take(k, *n).unwrap();
             }
             let l = x.lines.get_mut(&id).unwrap();
             l.policy.as_mut().unwrap().batches -= 1;
@@ -336,8 +341,9 @@ mod tests {
             ("plate".into(), 15),
             ("circuit".into(), 2),
             ("parts".into(), 1),
-        ]);
-        x.accounts.get_mut(&1).unwrap().goods = Stock::from([("ore".into(), 15)]);
+        ])
+        .into();
+        x.accounts.get_mut(&1).unwrap().goods = Stock::from([("ore".into(), 15)]).into();
         w.frontier_action(
             0,
             &OpenLine {

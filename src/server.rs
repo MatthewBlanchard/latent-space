@@ -716,7 +716,7 @@ async fn serve_world(
             let feed = h.clone();
             app.access(|s| {
                 feed.restore_travel(s)?;
-                s.restore_fleet(|org, key, value| feed.restore(org, key, value))?;
+                feed.restore_fleet(s)?;
                 let markets = feed.clone();
                 s.on_exchanges(move |updates, intel| markets.exchange(updates, intel));
                 let station_feed = feed.clone();

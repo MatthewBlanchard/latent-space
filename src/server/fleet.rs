@@ -133,6 +133,7 @@ struct Log {
     public_batch: Option<(usize, usize, Bytes)>,
     version: usize,
     latest: BTreeMap<String, Bytes>,
+    accounts: BTreeMap<String, BTreeMap<usize, Bytes>>,
     stations: Option<Value>,
     history: VecDeque<Delivery>,
     // Only hot keys have a basis. Evict with the version ring, independent
@@ -167,6 +168,22 @@ fn body(v: &Value) -> Bytes {
     out.into()
 }
 impl Log {
+    fn remember(&mut self, key: String, value: Bytes) {
+        if let Some((station, id)) = key
+            .strip_prefix("account/")
+            .and_then(|k| k.rsplit_once('/'))
+            && let Ok(pilot) = id.parse::<usize>()
+            && pilot.to_string() == id
+        {
+            self.accounts
+                .entry(station.to_owned())
+                .or_default()
+                .insert(pilot, value);
+        } else {
+            self.latest.insert(key, value);
+        }
+    }
+
     fn append(&mut self, key: String, latest: Bytes, frame: Vec<u8>, public: bool) {
         let window = if public { 1024 } else { 256 };
         let slot = self.version % window;
@@ -206,7 +223,7 @@ impl Log {
                 self.slots.remove(&(previous % window));
             }
         }
-        self.latest.insert(key, latest);
+        self.remember(key, latest);
         self.public_batch = None;
         self.history.push_back(Delivery { full, relative });
         if self.history.len() > 1024 {
@@ -240,13 +257,40 @@ impl Log {
         }
         frames
     }
-    fn snapshot(&mut self, feed: &str) -> Bytes {
+    fn snapshot(&mut self, feed: &str, grouped: bool) -> Bytes {
         if let Some(frame) = &self.public_snapshot {
             return frame.clone();
         }
         let mut out = header(feed, self.version, true, 64);
         wire::key(&mut out, "snapshot");
-        wire::object(&mut out, self.latest.len());
+        let grouped = grouped && feed == "org" && !self.accounts.is_empty();
+        let extra = if grouped {
+            1
+        } else {
+            self.accounts.values().map(BTreeMap::len).sum()
+        };
+        wire::object(&mut out, self.latest.len() + extra);
+        if grouped {
+            wire::key(&mut out, "account_groups");
+            wire::object(&mut out, self.accounts.len());
+        }
+        for (station, accounts) in &self.accounts {
+            if grouped {
+                wire::key(&mut out, station);
+                out.push(8); // Array of alternating pilot ID gaps and full account values.
+                wire::number(&mut out, (2 * accounts.len()) as u64);
+            }
+            let mut previous = 0;
+            for (&id, value) in accounts {
+                if grouped {
+                    wire::write(&mut out, &json!(id - previous));
+                    previous = id;
+                } else {
+                    wire::key(&mut out, &format!("account/{station}/{id}"));
+                }
+                out.extend_from_slice(value);
+            }
+        }
         for (k, v) in &self.latest {
             wire::key(&mut out, k);
             out.extend_from_slice(v);
@@ -324,6 +368,7 @@ impl Feed {
         after: &mut Option<usize>,
         reconnect: bool,
         baseline: &mut usize,
+        grouped: bool,
     ) -> Result<()> {
         let frames: Vec<Bytes> = {
             let mut log = self.log.lock().unwrap();
@@ -338,7 +383,7 @@ impl Feed {
                 }
                 _ => {
                     *baseline = (*baseline).max(log.version);
-                    vec![log.snapshot(self.name)]
+                    vec![log.snapshot(self.name, grouped)]
                 }
             };
             *after = Some(log.version);
@@ -421,14 +466,26 @@ impl Hub {
             }
         }
     }
+    pub(super) fn restore_fleet(&self, store: &Store) -> Result<()> {
+        store.restore_fleet(|org, key, value| self.restore(org, key, value))?;
+        store.restore_accounts(|org, station, id, body| {
+            self.orgs[org]
+                .log
+                .lock()
+                .unwrap()
+                .accounts
+                .entry(station.to_owned())
+                .or_default()
+                .insert(id, body);
+        })
+    }
     pub(super) fn restore(&self, org: usize, key: String, value: Value) {
         self.register(org, &key);
         self.orgs[org]
             .log
             .lock()
             .unwrap()
-            .latest
-            .insert(key, body(&value));
+            .remember(key, body(&value));
     }
     pub(super) fn exchange(
         &self,
@@ -580,6 +637,7 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
     }
     let batch_books = std::env::var_os("AGENTIC_BATCH_BOOKS").is_some();
     // Replay always starts independently. A snapshot also resets the basis.
+    let grouped = hello["account_groups"] == true && !shared;
     let relative = hello["relative_v2"] == true && !shared;
     let mut public_base = if relative {
         public_pos.unwrap_or(0)
@@ -592,9 +650,9 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
         usize::MAX
     };
     hub.public
-        .sync(&mut socket, &mut public_pos, true, &mut public_base)
+        .sync(&mut socket, &mut public_pos, true, &mut public_base, false)
         .await?;
-    org.sync(&mut socket, &mut org_pos, true, &mut org_base)
+    org.sync(&mut socket, &mut org_pos, true, &mut org_base, grouped)
         .await?;
     let mut ready = json!({"ready":true,"orgId":index,"generation":hub.generation});
     let compact = !shared && hello["plans_v1"] == true;
@@ -643,15 +701,15 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
                 if batch_books && market {
                     flush = Some(tokio::time::Instant::now() + Duration::from_millis(25));
                 } else {
-                    hub.public.sync(&mut socket,&mut public_pos,false,&mut public_base).await?;
+                    hub.public.sync(&mut socket,&mut public_pos,false,&mut public_base, false).await?;
                 }
             }
             _=async { tokio::time::sleep_until(flush.unwrap()).await }, if flush.is_some() => {
                 flush = None;
                 public_rx.borrow_and_update();
-                hub.public.sync(&mut socket,&mut public_pos,false,&mut public_base).await?;
+                hub.public.sync(&mut socket,&mut public_pos,false,&mut public_base, false).await?;
             }
-            _=org_rx.changed()=>org.sync(&mut socket,&mut org_pos,false,&mut org_base).await?,
+            _=org_rx.changed()=>org.sync(&mut socket,&mut org_pos,false,&mut org_base, grouped).await?,
             message=socket.recv()=>{
                 let Some(Ok(Message::Binary(bytes)))=message else {return Ok(())};
                 #[cfg(feature = "admission-timing")]
@@ -660,8 +718,8 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
                     // A late local subscriber needs a new baseline. Leave the
                     // live cursors untouched so current observers miss nothing.
                     socket.send(Message::Binary(vec![REFRESH].into())).await?;
-                    hub.public.sync(&mut socket, &mut None, true, &mut public_base).await?;
-                    org.sync(&mut socket, &mut None, true, &mut org_base).await?;
+                    hub.public.sync(&mut socket, &mut None, true, &mut public_base, false).await?;
+                    org.sync(&mut socket, &mut None, true, &mut org_base, grouped).await?;
                     continue;
                 }
                 let request = serde_json::from_value::<Request>(wire::decode(&bytes)?);
@@ -809,12 +867,12 @@ mod snapshot_tests {
         let old = {
             let mut log = f.log.lock().unwrap();
             assert!(log.public_snapshot.is_none());
-            let a = log.snapshot("public");
-            assert!(a.as_ptr() == log.snapshot("public").as_ptr());
+            let a = log.snapshot("public", false);
+            assert!(a.as_ptr() == log.snapshot("public", false).as_ptr());
             a
         };
         publish(1);
-        let next = f.log.lock().unwrap().snapshot("public");
+        let next = f.log.lock().unwrap().snapshot("public", false);
         assert!(old.as_ptr() != next.as_ptr());
         let read = |frame: &Bytes| {
             wire::decode(frame).unwrap()["snapshot"]["station"]
@@ -824,7 +882,7 @@ mod snapshot_tests {
         assert_eq!(read(&old), u64::MAX);
         assert_eq!(read(&next), 1);
         let mut private = Log::default();
-        private.snapshot("org");
+        private.snapshot("org", false);
         assert!(private.public_snapshot.is_none());
     }
 
@@ -851,7 +909,7 @@ mod snapshot_tests {
                         if !cached {
                             log.public_snapshot = None;
                         }
-                        let frame = log.snapshot("public");
+                        let frame = log.snapshot("public", false);
                         retained = frame.len();
                         black_box(frame.clone());
                     }

@@ -51,6 +51,21 @@ assert.throws(() => encode(-(1n<<63n)-1n));
 const batch = Uint8Array.from([6, 2, 5, 9, 2, 5, 10]);
 assert.deepEqual(inspectPacket(batch).map(([v]) => v), [0,1]);
 assert.throws(() => inspectPacket(batch.slice(0,-1)));
+// Grouped full snapshots preserve sparse pilot IDs, station ownership and
+// every field of a private account. Deltas still use the regular key.
+{
+  const account = { credits: 42, goods: { plate: 3 }, orders: [1], line: { busy: true } };
+  const snapshot = rows => encode({feed:"org", version:7, snapshot:{
+    account_groups: {"9/Port":rows, "0/Port":[1, account]}, "pilot/0":{id:0},
+  }});
+  const read = packetReader();
+  assert.deepEqual(read(snapshot([0,account,301,account,1,account]))[0][0].snapshot, {
+    "account/9/Port/0":account, "account/9/Port/301":account, "account/9/Port/302":account,
+    "account/0/Port/1":account, "pilot/0":{id:0},
+  });
+  for (const rows of [[0],[-1,account],[1,account,0,account],[Number.MAX_SAFE_INTEGER,account,1,account]])
+    assert.throws(() => read(snapshot(rows)), /Invalid account/);
+}
 // Copy a complete record from a dictionary with one LZ4 match.
 for (const [feed, key, tag, slot] of [
   ["public", "industry/7", 10, [1, 1]],

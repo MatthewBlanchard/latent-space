@@ -104,7 +104,7 @@ export function fleet(
     socket = open(url);
     socket.binaryType = "arraybuffer";
     socket.onopen = () =>
-      socket.send(encode({ token, relative_v2: true, plans_v1: true, plans_v2: true, chart_v1:map.galaxy.version??"", ...positions }));
+      socket.send(encode({ token, account_groups: true, relative_v2: true, plans_v1: true, plans_v2: true, chart_v1:map.galaxy.version??"", ...positions }));
     socket.onmessage = ({ data }) => {
       onWire(data);
       const bytes = new Uint8Array(data);
@@ -331,6 +331,23 @@ export function inspectPacket(input, history) {
     } else b = unpack(raw);
     if (b[0] === 5) {
       const frame = decode(b);
+      // Normalize the private login snapshot before callbacks or cache updates.
+      // Replayed deltas keep their ordinary account/station/pilot keys.
+      const groups = frame.snapshot?.account_groups;
+      if (frame.feed === "org" && groups !== undefined) {
+        for (const [station, rows] of Object.entries(groups)) {
+          if (!Array.isArray(rows) || rows.length % 2) throw Error("Invalid account group");
+          let pilot = 0;
+          for (let i = 0; i < rows.length; i += 2) {
+            const gap = rows[i];
+            if (!Number.isSafeInteger(gap) || gap < 0 || (i && !gap) ||
+                !Number.isSafeInteger(pilot + gap)) throw Error("Invalid account pilot");
+            pilot += gap;
+            frame.snapshot[`account/${station}/${pilot}`] = rows[i + 1];
+          }
+        }
+        delete frame.snapshot.account_groups;
+      }
       if (Array.isArray(frame.results)) expandReceipts(frame.results);
       if (source && frame.feed !== source) throw Error("Wrong fleet basis");
       if (history && (frame.feed === "public" || frame.feed === "org")) {
