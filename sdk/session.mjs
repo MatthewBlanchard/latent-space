@@ -1,5 +1,6 @@
 import api from "./api.json" with {type:"json"};
 import { connect, trip, parseJson, stringifyJson } from "./client.mjs";
+import { fleet } from "./fleet.mjs";
 import { local } from "./local.mjs";
 
 // Allocate once before submission. The caller can persist the entire intent
@@ -11,8 +12,20 @@ function prepare(pilot, fields) {
 }
 
 // The sandbox and shared SDK already apply deliveries before notifying us.
-export async function openSession(target) {
-  const sandbox = /^ws:\/\/127\.0\.0\.1:\d+\/(ws|watch)$/.test(target);
+export async function openSession(target, options = {}) {
+  if (options === null || typeof options !== "object" || Array.isArray(options))
+    throw Error("Invalid session options");
+  const explicitToken = options.token;
+  if (explicitToken !== undefined && (typeof explicitToken !== "string" || !explicitToken))
+    throw Error("Invalid account token");
+  const url = /^ws:\/\/127\.0\.0\.1:\d+\/(ws|watch)$/.test(target);
+  if (explicitToken && !url)
+    throw Error("Token applies only to a shared world URL");
+  const envToken = globalThis.sharedToken?.() ?? globalThis.process?.env?.LATENT_TOKEN;
+  const token = explicitToken ?? (url && envToken ? envToken : undefined);
+  if (token && !target.endsWith("/ws"))
+    throw Error("Shared worlds use /ws; unset LATENT_TOKEN for sandbox /watch");
+  const sandbox = url && !token;
   const waiting = new Set();
   let disconnected = false;
   let sequence = 0;
@@ -35,18 +48,23 @@ export async function openSession(target) {
     sequence++;
     for (const check of waiting) check();
   };
-  const game = sandbox
-    ? await connect(target, notify, () => { disconnected = true; notify(); })
-    : local(target, {
-        onChange(fresh, changes) {
-          if (!events) return;
-          if (!fresh) return invalidate();
-          for (const change of changes) {
-            if (change.ready) invalidate();
-            else record(change);
-          }
-        }
-      });
+  const onChange = (fresh, changes) => {
+    if (!events) return;
+    if (!fresh) return invalidate();
+    for (const change of changes) {
+      if (change.ready) invalidate();
+      else record(change);
+    }
+  };
+  let game;
+  if (sandbox) {
+    game = await connect(target, notify, () => { disconnected = true; notify(); });
+  } else if (token) {
+    game = fleet(target, token, { onChange });
+    game.canControl = id => game.fresh && game.pilot(id) !== undefined;
+  } else {
+    game = local(target, { onChange });
+  }
   try {
     if (sandbox) {
       const ids = (await game.request("subscribe")).pilots.map((_, id) => id);
@@ -211,6 +229,8 @@ export async function openSession(target) {
               if (type === "number") return !Number.isSafeInteger(value) || value < 0;
               if (type === "change")
                 return typeof value !== "string" && (!value || typeof value !== "object" || Array.isArray(value));
+              if (type === "actions" || type === "batches") return !Array.isArray(value);
+              if (type === "edit") return !value || typeof value !== "object" || Array.isArray(value);
               if (Array.isArray(value)) return type !== "array";
               return value === null || typeof value !== type;
             })) throw Error("Invalid arguments for " + method);

@@ -26,7 +26,7 @@ export const shared = {
   org_storage:["Port"], personal_storage:["Port",0], depot_owner:[100]
 };
 
-export function verify(api, language, stdout, expected) {
+export function verify(api, language, stdout, expected, defs=null) {
   const names = [...Object.keys(sandbox),...Object.keys(shared)];
   assert.deepEqual(names.toSorted(),Object.keys(api.methods).sort());
   assert.deepEqual(Object.keys(shared).sort(),api.shared_only.toSorted());
@@ -35,7 +35,7 @@ export function verify(api, language, stdout, expected) {
   const results = {};
   for (const [i,key] of names.entries()) {
     const value = JSON.parse(lines[i]);
-    check(api,api.results[key].type,value,language+"."+key,language==="PHP");
+    check(api,api.results[key].type,value,language+"."+key,language==="PHP",defs);
     results[key]=value;
   }
   const r=results;

@@ -59,7 +59,7 @@ export LATENT_TOKEN
 ./ops watch
 ```
 
-Bob can run the same trip with pilot 1. Both compete for the same demand. The [fleet SDK](../examples/fleet.mjs) connects with `fleet(url, token)`. Await `game.ready`, then use `game.pilotIds()`, `game.pilot(id)` and `game.fresh`. The server selects the authenticated protocol from the save on every restart. It disables the sandbox viewer and unrestricted command socket for shared worlds. Unset `LATENT_TOKEN` before using the sandbox again.
+Bob can run the same trip with pilot 1. Both compete for the same demand. The [fleet SDK](../examples/fleet.mjs) connects with `fleet(url, token)`. Await `game.ready`, then use `game.pilotIds()`, `game.pilot(id)` and `game.fresh`. Every [packaged SDK binding](../viewer/sdk.md#choose-your-language) and `LatentSpace --sdk` can also connect headlessly to `ws://127.0.0.1:4317/ws` with `LATENT_TOKEN` set (or via the binding's optional `token` argument), without running the desktop viewer. The server selects the authenticated protocol from the save on every restart. It disables the sandbox viewer and unrestricted command socket for shared worlds. Unset `LATENT_TOKEN` before using the sandbox again.
 
 To replace a lost key, stop the server and run `target/release/agentic-space rotate-key alice` with the same `AGENTIC_DB`. Store the replacement securely. Restoring a backup also restores its credentials. Run `node tests/shared.mjs` after the release build to verify isolation, key rotation, restart, retries and contested settlement.
 

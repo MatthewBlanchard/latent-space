@@ -103,7 +103,7 @@ pub const TRIP: [Action; 7] = [
     Action::Sell,
 ];
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
 pub enum Failure {
     Frontier(String),
     InvalidLocation,

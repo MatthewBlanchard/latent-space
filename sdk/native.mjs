@@ -46,7 +46,7 @@ globalThis.dispatch = (event, data) => {
       import("./session.mjs").then(async ({openSession}) => {
         session = await openSession(data);
         output.push({ready:true});
-      }).catch(() => output.push({failed:true}));
+      }).catch(error => output.push({failed: error?.message || "Unable to open session"}));
       break;
     case "line":
       handleLine(session, data).then(reply => output.push({reply}));

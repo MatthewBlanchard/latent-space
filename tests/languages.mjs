@@ -61,10 +61,25 @@ try {
   }
   const schema = read("results.schema.json");
   assert.deepEqual(Object.keys(schema.properties).sort(),Object.keys(api.methods).sort());
-  assert.deepEqual(Object.keys(schema.$defs).sort(),Object.keys({...api.models,...api.unions}).sort());
-  assert.ok(read("queue_many.schema.json").$defs.Command);
-  assert.ok(read("edit_queue.schema.json").$defs.Change);
-  const file = await launch({LATENT_WS:await host.ready,LATENT_TOKEN:keys.one});
+  const queueSchema = read("queue_many.schema.json");
+  const editSchema = read("edit_queue.schema.json");
+  const failureSchema = read("failure.schema.json");
+  assert.ok(queueSchema.$defs.Command);
+  assert.ok(editSchema.$defs.Change);
+  assert.equal(failureSchema.title,"Failure");
+  assert.ok(JSON.stringify(failureSchema).includes("DemandChanged"));
+  assert.ok(JSON.stringify(failureSchema).includes("Emergency propulsion needs an empty hold"));
+  const expectedDefs = new Set([
+    ...Object.keys(api.models),
+    ...Object.keys(api.unions),
+    ...Object.keys(queueSchema.$defs ?? {}),
+    ...Object.keys(editSchema.$defs ?? {}),
+    ...Object.keys(failureSchema.$defs ?? {}),
+    "Failure",
+  ]);
+  assert.deepEqual(Object.keys(schema.$defs).sort(),[...expectedDefs].sort());
+  const sharedUrl = await host.ready;
+  const file = await launch({LATENT_WS:sharedUrl,LATENT_TOKEN:keys.one});
   assert.equal(readlinkSync(link),bin);
   const grants = manager(JSON.parse(readFileSync(file)).viewer);
   const reader = await grants.create("Observer",{mode:"observe"});
@@ -132,10 +147,74 @@ with Client(sys.argv[1]) as c:
     try { console.log(await c.can_control(0), await c.pilot_ids()); }
     finally { c.close(); }
   `);
+  writeFileSync(cwd+"/typed.mts",`
+    import assert from "node:assert/strict";
+    import {connect, Actions, Frontier, Places, Changes} from "./client.mts";
+    const c = await connect(process.argv[2], { token: process.argv[3] });
+    try {
+      const status = await c.sync_status();
+      assert.equal(status.mode, "shared");
+      assert.equal(status.state, "fresh");
+      assert.equal(status.org_id, 1);
+      const ids = await c.pilot_ids();
+      assert.deepEqual(ids, [1]);
+      assert.equal(await c.can_control(1), true);
+      assert.deepEqual(await c.org_storage("Port"), {});
+      await assert.rejects(c.frontier(), /sandbox/i);
+      const bad = await c.prepare_batch(1, [Actions.sell]);
+      const res = await c.queue_many([bad]);
+      const acc = typeof res[0] === "object" && res[0].accepted;
+      assert.ok(acc);
+      const failed = await c.wait_idle(1, acc.revision, 10000);
+      assert.equal(failed.failure, "InsufficientCargo");
+      assert.equal(failed.paused, true);
+      const q = await c.inspect_queue(1);
+      assert.equal(q.failure, "InsufficientCargo");
+      const clear = await c.prepare_edit(1, q.revision, Changes.clear);
+      const r1 = await c.edit_queue(clear);
+      const clean = await c.wait_idle(1, r1.revision, 10000);
+      assert.equal(clean.failure ?? null, null);
+      assert.equal(clean.paused, false);
+      assert.deepEqual(Actions.fly(Places.orbit(2)), { Fly: { Orbit: 2 } });
+      assert.deepEqual(Actions.frontier(Frontier.jump(3)), { Frontier: { Jump: 3 } });
+    } finally { c.close(); }
+  `);
   writeFileSync(cwd+"/rust/src/main.rs",`
-    use latent_space_sdk::Client;
+    use latent_space_sdk::{Action, Change, Client, Command, Failure, Outcome, Place};
     fn main() -> std::io::Result<()> {
-        let mut game = Client::new(&std::env::args().nth(1).unwrap())?;
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(|s| s.as_str()) == Some("--headless-shared") {
+            let mut game = Client::with_token(&args[2], &args[3])?;
+            let status = game.sync_status_typed()?;
+            assert_eq!(status.mode, "shared");
+            assert_eq!(status.org_id, Some(1));
+            assert_eq!(game.pilot_ids_typed()?, vec![1]);
+            assert_eq!(game.can_control_typed(1)?, true);
+            let trip = game.mining_trip_typed()?;
+            assert_eq!(trip[0], Action::Undock);
+            let pilot = game.pilot_typed(1)?.unwrap();
+            assert_eq!(pilot.place, Place::Port);
+            let batch = game.prepare_batch_typed(1, &[Action::Undock, Action::Fly(Place::Field), Action::Frontier(Command::Survey)])?;
+            assert_eq!(batch.actions[1], Action::Fly(Place::Field));
+            let edit = game.prepare_edit_typed(1, pilot.revision, &Change::Replace(vec![Action::Dock]))?;
+            assert_eq!(edit.change, Change::Replace(vec![Action::Dock]));
+            let fail_batch = game.prepare_batch_typed(1, &[Action::Sell])?;
+            let outcomes = game.queue_many_typed(&[fail_batch])?;
+            let rev = match &outcomes[0] {
+                Outcome::Submission(s) => s.accepted.as_ref().unwrap().revision,
+                other => panic!("unexpected outcome {other:?}"),
+            };
+            let paused = game.wait_idle_typed(1, rev, 10_000)?;
+            assert_eq!(paused.failure, Some(Failure::InsufficientCargo));
+            let q = game.inspect_queue_typed(1)?;
+            assert_eq!(q.failure, Some(Failure::InsufficientCargo));
+            let clear = game.prepare_edit_typed(1, q.revision, &Change::Clear)?;
+            let r1 = game.edit_queue_typed(&clear)?;
+            let idle = game.wait_idle_typed(1, r1.revision, 10_000)?;
+            assert_eq!(idle.failure, None);
+            return Ok(());
+        }
+        let mut game = Client::new(&args[1])?;
         assert_eq!(game.system(0)?["name"], "New Sol");
         assert_eq!(game.route(0, 0)?, serde_json::json!([0]));
         assert_eq!(game.catalog()?["frontier"]["systems"], 2500);
@@ -150,16 +229,62 @@ with Client(sys.argv[1]) as c:
     assert.match(run("node","inspect.mts",target),/^false \[ 0/);
     native(cwd+"/compiled/debug/latent-space-sdk",target);
   }
+  // Headless shared-world authentication (no desktop client launched for account two).
+  for (const [cmd,adapter] of [[bin,"--sdk"],[process.execPath,"stdio.mjs"]]) {
+    const out = execFileSync(cmd,[adapter,sharedUrl],{
+      env:{...clean,LATENT_TOKEN:keys.two},
+      cwd,timeout:10000,input:'{"method":"sync_status"}\n{"method":"pilot_ids"}\n{"method":"can_control","args":[1]}\n'
+    }).toString().trim().split("\n").map(line=>JSON.parse(line));
+    assert.equal(out[0].result.mode,"shared");
+    assert.equal(out[0].result.org_id,1);
+    assert.deepEqual(out[1],{result:[1]});
+    assert.deepEqual(out[2],{result:true});
+  }
+  // TypeScript connect(url, { token }) + typed actions/builders/failures.
+  run("node","typed.mts",sharedUrl,keys.two);
+  // Rust Client::with_token + typed actions/edits/failures.
+  native(cwd+"/compiled/debug/latent-space-sdk","--headless-shared",sharedUrl,keys.two);
+  // Python Client(url) with LATENT_TOKEN and Client(url, token=...) + typed builders.
+  execFileSync("/usr/bin/python3",["-c",`
+import sys, typing
+from latent_space import Client, Actions, Frontier, Places, Changes, Pilot, Queue, Batch, Edit
+for cls in (Pilot, Queue, Batch, Edit):
+    assert typing.get_type_hints(cls)
+assert Actions.fly(Places.orbit(4)) == {"Fly": {"Orbit": 4}}
+assert Actions.frontier(Frontier.jump(2)) == {"Frontier": {"Jump": 2}}
+assert Actions.cycle("iron") == {"Gather": "iron"}
+assert Changes.replace([Actions.dock]) == {"Replace": ["Dock"]}
+url, tok = sys.argv[1], sys.argv[2]
+with Client(url) as c:
+    assert c.sync_status()["mode"] == "shared" and c.pilot_ids() == [1] and c.can_control(1)
+with Client(url, token=tok) as c:
+    assert c.sync_status()["org_id"] == 1 and c.org_storage("Port") == {}
+`,sharedUrl,keys.two],{cwd,env:{...clean,LATENT_TOKEN:keys.two},stdio:"pipe",timeout:15000});
+  // Session file ignores LATENT_TOKEN; explicit token rejects file targets; /watch and bad tokens fail cleanly.
+  assert.equal(inspect({...clean,LATENT_TOKEN:"invalid"},reader.path),"[0]");
+  assert.throws(()=>execFileSync(bin,["--sdk",sharedUrl],{
+    env:{...clean,LATENT_TOKEN:"invalid"},cwd,timeout:10000,input:'{"method":"pilot_ids"}\n',stdio:"pipe"
+  }),/unauthorized/i);
+  assert.throws(()=>execFileSync(bin,["--sdk",sandbox],{
+    env:{...clean,LATENT_TOKEN:keys.two},cwd,timeout:10000,input:'{"method":"pilot_ids"}\n',stdio:"pipe"
+  }),/shared world/i);
+  assert.throws(()=>execFileSync(bin,["--sdk",sandbox.replace(/ws$/,"watch")],{
+    env:{...clean,LATENT_TOKEN:keys.two},cwd,timeout:10000,input:'{"method":"pilot_ids"}\n',stdio:"pipe"
+  }),/watch/i);
+  const { openSession } = await import(cwd+"/session.mjs");
+  await assert.rejects(openSession(reader.path,{token:keys.two}),/shared world URL/i);
+  await assert.rejects(openSession(sharedUrl,{token:""}),/Invalid account token/i);
+  console.log("PASS headless shared-world auth (LATENT_TOKEN + token option) and typed actions/edits/failures across JS, TS, Python and Rust");
   if (process.argv.includes("--all")) bindings(cwd,clean.XDG_DATA_HOME,reader.path,writer.path);
   for (const target of [sandbox,writer.path]) {
     native("/usr/bin/python3","-c",`
 import sys
-from latent_space import Client
+from latent_space import Client, Actions, Places, Changes
 with Client(sys.argv[1]) as c:
     assert c.can_control(0)
     home = c.system(0)
     assert home["name"] == "New Sol" and home["lanes"] == c.lanes(0)
-    assert any(p["fly"] == {"Fly":"Field"} for p in home["pois"])
+    assert any(p["fly"] == Actions.fly(Places.field) for p in home["pois"])
     assert c.route(0, home["lanes"][0]) == [0, home["lanes"][0]]
     path = c.route(0, 2499)
     assert path[0] == 0 and path[-1] == 2499
@@ -172,7 +297,7 @@ with Client(sys.argv[1]) as c:
         raise AssertionError("Expected timeout")
     except RuntimeError as error:
         assert "timed out" in str(error).lower()
-    assert c.mining_trip()[0] == "Undock"
+    assert c.mining_trip()[0] == Actions.undock
     assert c.pilot(0) is not None
     trip = sys.argv[2] == "trip"
     before = c.sync_status()
@@ -191,7 +316,7 @@ with Client(sys.argv[1]) as c:
             raise AssertionError("Sandbox does not have an Org feed")
         except RuntimeError as error:
             assert "shared world" in str(error)
-    actions = c.mining_trip() if trip else ["Undock"]
+    actions = c.mining_trip() if trip else [Actions.undock]
     batch = [{"pilot":0,"request_id":"lang-1","actions":actions}]
     if not trip:
         c.start_updates()
@@ -211,13 +336,13 @@ with Client(sys.argv[1]) as c:
         assert not updates["reset"] and updates["events"]
         assert c.queue(0, "lang-1", actions) == accepted[0]["accepted"]
         revision = c.inspect_queue(0)["revision"]
-        edit = c.prepare_edit(0, revision, {"Replace":["Dock"]})
+        edit = c.prepare_edit(0, revision, Changes.replace([Actions.dock]))
         assert c.inspect_queue(0)["entries"] == []
         reply = c.edit_queue(edit)
         assert reply["edit"] == edit
         assert c.edit_queue(edit) == reply
         try:
-            c.edit_queue(dict(edit, change="Clear"))
+            c.edit_queue(dict(edit, change=Changes.clear))
             raise AssertionError("expected request conflict")
         except RuntimeError as error:
             assert "request_conflict" in str(error)

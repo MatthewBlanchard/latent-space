@@ -1,20 +1,61 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 
+function matchSchema(defs, schema, value, associative) {
+  if (!schema || typeof schema !== "object") return false;
+  if (schema.$ref) {
+    const name = schema.$ref.replace("#/$defs/", "");
+    return matchSchema(defs, defs[name], value, associative);
+  }
+  if (schema.enum) return schema.enum.includes(value);
+  if (schema.oneOf) return schema.oneOf.some(branch => matchSchema(defs, branch, value, associative));
+  if (schema.anyOf) return schema.anyOf.some(branch => matchSchema(defs, branch, value, associative));
+  if (Array.isArray(schema.type))
+    return schema.type.some(t => matchSchema(defs, {...schema, type:t}, value, associative));
+  switch (schema.type) {
+    case "null": return value === null;
+    case "boolean": return typeof value === "boolean";
+    case "string": return typeof value === "string";
+    case "integer":
+      return Number.isInteger(value) && (schema.minimum === undefined || value >= schema.minimum);
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "array":
+      return Array.isArray(value) && value.every(item => matchSchema(defs, schema.items, item, associative));
+    case "object": {
+      if (associative && Array.isArray(value) && !value.length && !schema.required?.length) return true;
+      if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+      for (const key of schema.required ?? [])
+        if (!(key in value)) return false;
+      const props = schema.properties ?? {};
+      for (const [key, child] of Object.entries(value)) {
+        if (Object.hasOwn(props, key)) {
+          if (!matchSchema(defs, props[key], child, associative)) return false;
+        } else if (schema.additionalProperties === false) {
+          return false;
+        } else if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
+          if (!matchSchema(defs, schema.additionalProperties, child, associative)) return false;
+        }
+      }
+      return true;
+    }
+    default: return value !== undefined;
+  }
+}
+
 // Validate the wire (including omission vs null) outside the gameplay hot path.
-export function check(api, type, value, path, associative=false) {
+export function check(api, type, value, path, associative=false, defs=null) {
   if (api.unions[type]) {
     const variant = api.unions[type].find(v => v===typeof value || (typeof value==="object" && api.models[v]));
     assert.ok(variant,path);
-    return check(api,variant,value,path,associative);
+    return check(api,variant,value,path,associative,defs);
   }
   if (type.endsWith("?")) {
-    if (value != null) check(api,type.slice(0,-1),value,path,associative);
+    if (value != null) check(api,type.slice(0,-1),value,path,associative,defs);
     return;
   }
   if (type.endsWith("[]")) {
     assert.ok(Array.isArray(value),path);
-    value.forEach((v,i)=>check(api,type.slice(0,-2),v,path+"["+i+"]",associative));
+    value.forEach((v,i)=>check(api,type.slice(0,-2),v,path+"["+i+"]",associative,defs));
     return;
   }
   if (type==="json") return assert.notEqual(value,undefined,path);
@@ -23,16 +64,21 @@ export function check(api, type, value, path, associative=false) {
   if (type==="float") return assert.ok(Number.isFinite(value),path);
   if (type==="string") return assert.equal(typeof value,"string",path);
   if (type==="bool") return assert.equal(typeof value,"boolean",path);
+  if (!api.models[type] && defs?.[type]) {
+    assert.ok(matchSchema(defs, defs[type], value, associative), path+" ("+type+")");
+    return;
+  }
   // PHP associative decoding represents empty dictionaries as empty arrays.
   if (associative && type==="object" && Array.isArray(value) && !value.length) return;
   assert.ok(value && typeof value==="object" && !Array.isArray(value),path);
   if (type==="object") return;
   for (const [key,child] of Object.entries(api.models[type]))
-    check(api,child,value[key],path+"."+key,associative);
+    check(api,child,value[key],path+"."+key,associative,defs);
 }
 
 export async function contract(cwd,api,target,sandbox) {
   await checkSurface(cwd,api,target,sandbox);
+  const defs = JSON.parse(readFileSync(cwd+"/results.schema.json","utf8")).$defs;
   const {openSession} = await import(cwd+"/session.mjs");
   const {handleLine} = await import(cwd+"/line.mjs");
   const game = await openSession(target);
@@ -62,7 +108,7 @@ export async function contract(cwd,api,target,sandbox) {
         continue;
       }
       assert.equal(reply.error,undefined,method);
-      check(api,spec.type,reply.result,method);
+      check(api,spec.type,reply.result,method,false,defs);
       results[method] = reply.result;
     }
     assert.deepEqual(results.system_by_name,results.system);

@@ -8,7 +8,9 @@ public sealed class LatentSpace : IDisposable
 {
     private readonly Process child;
 
-    public LatentSpace(string target)
+    public LatentSpace(string target) : this(target, null) {}
+
+    public LatentSpace(string target, string token)
     {
         string exe = Environment.GetEnvironmentVariable("LATENT_CLIENT") ?? "";
         if (exe.Length == 0)
@@ -28,6 +30,7 @@ public sealed class LatentSpace : IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             ArgumentList = { "--sdk", target }
         };
+        if (token != null) start.Environment["LATENT_TOKEN"] = token;
         child = Process.Start(start) ?? throw new IOException("SDK startup failed");
     }
 

@@ -29,7 +29,7 @@ fn bytes(array: TypedArray<'_, u8>) -> Vec<u8> {
         .to_vec()
 }
 
-fn setup(ctx: Ctx<'_>, raw: String) -> rquickjs::Result<()> {
+fn setup(ctx: Ctx<'_>, raw: String, token: Option<String>) -> rquickjs::Result<()> {
     let globals = ctx.globals();
     globals.set(
         "newRequestId",
@@ -50,6 +50,10 @@ fn setup(ctx: Ctx<'_>, raw: String) -> rquickjs::Result<()> {
     globals.set(
         "readSession",
         Function::new(ctx.clone(), move || raw.clone())?,
+    )?;
+    globals.set(
+        "sharedToken",
+        Function::new(ctx.clone(), move || token.clone())?,
     )?;
     globals.set(
         "utf8Encode",
@@ -103,6 +107,8 @@ fn next(ctx: &Context) -> Result<Output> {
             Ok(Output::Close)
         } else if obj.contains_key("ready")? {
             Ok(Output::Ready)
+        } else if let Some(failed) = obj.get::<_, Option<String>>("failed")? {
+            bail!("{failed}")
         } else {
             bail!("Unable to open session. Check the client and tool permission")
         }
@@ -114,6 +120,9 @@ pub async fn run() -> Result<()> {
     let target = std::env::args()
         .nth(2)
         .ok_or_else(|| anyhow!("Expected a session path or local URL"))?;
+    let token = std::env::var("LATENT_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty());
     let raw = if target.starts_with("ws://") {
         String::new()
     } else {
@@ -157,7 +166,7 @@ pub async fn run() -> Result<()> {
     rt.set_loader(resolver, loader);
     let ctx = Context::full(&rt)?;
     ctx.with(|ctx| {
-        setup(ctx.clone(), raw)
+        setup(ctx.clone(), raw, token)
             .catch(&ctx)
             .map_err(|e| anyhow!("{e}"))
     })?;

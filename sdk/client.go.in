@@ -18,6 +18,14 @@ type Client struct {
 }
 
 func Open(target string) (*Client, error) {
+    return open(target, "")
+}
+
+func OpenWithToken(target, token string) (*Client, error) {
+    return open(target, token)
+}
+
+func open(target, token string) (*Client, error) {
     exe := os.Getenv("LATENT_CLIENT")
     if exe == "" {
         dir := os.Getenv("XDG_DATA_HOME")
@@ -31,6 +39,9 @@ func Open(target string) (*Client, error) {
         }
     }
     cmd := exec.Command(exe, "--sdk", target)
+    if token != "" {
+        cmd.Env = append(os.Environ(), "LATENT_TOKEN="+token)
+    }
     cmd.Stderr = os.Stderr
     in, err := cmd.StdinPipe()
     if err != nil { return nil, err }
