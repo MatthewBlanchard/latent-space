@@ -48,6 +48,18 @@ struct Server {
     edits: mpsc::Sender<PendingEdit>,
 }
 type App = Arc<Server>;
+
+// Start with a short window for a lone fleet. Only extend the window when
+// requests arrive together. All limits run from the oldest queued request.
+fn admission_window(pilots: usize) -> Duration {
+    Duration::from_millis(match pilots {
+        0..=99 => 0,
+        100..=199 => 3,
+        200..=499 => 10,
+        _ => 21,
+    })
+}
+
 impl Server {
     fn now(&self) -> u64 {
         self.offset + (self.start.elapsed().as_micros() * u128::from(self.clock_rate) / 1000) as u64
@@ -78,9 +90,7 @@ impl Server {
             batches.extend(first);
             // Time spent behind an earlier commit counts toward the batching window.
             loop {
-                // A sparse stream should not pay the full burst window.
-                let deadline =
-                    arrived + Duration::from_millis(if batches.len() < 500 { 10 } else { 21 });
+                let deadline = arrived + admission_window(batches.len());
                 let (more, reply, received) = match rx.try_recv() {
                     Ok(pair) => pair,
                     Err(_)
@@ -162,11 +172,19 @@ impl Server {
             Ok("50") | Err(std::env::VarError::NotPresent) => cadence_ms,
             _ => anyhow::bail!("AGENTIC_BENCH_CADENCE_MS must be 16, 50 or 100"),
         };
+        let mut timer_fired = true;
         loop {
             let due = self.access(|s| {
-                s.advance(self.now())?;
+                // An admission or edit already caught up to its command time.
+                // Notifications (including our own commits) only invalidate
+                // the timer. Avoid a second write just for crossing a deadline
+                // during fsync. Commands still catch up before applying orders.
+                if timer_fired {
+                    s.advance(self.now())?;
+                }
                 Ok(s.due())
             })?;
+            timer_fired = false;
             if let Some(at) = due {
                 // Align nearby fleet timers without advancing simulation early.
                 // Admissions still catch up immediately and interrupt this sleep.
@@ -177,7 +195,7 @@ impl Server {
                 };
                 tokio::select! {
                 _=self.wake.notified()=>{},
-                _=tokio::time::sleep(Duration::from_millis(at.saturating_sub(self.now()).div_ceil(self.clock_rate)))=>{}
+                _=tokio::time::sleep(Duration::from_millis(at.saturating_sub(self.now()).div_ceil(self.clock_rate)))=>{timer_fired = true}
                 }
             } else {
                 self.wake.notified().await;
@@ -674,6 +692,52 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn waking_the_timer_does_not_lose_or_duplicate_a_deadline() -> Result<()> {
+        let (changed, mut observed) = watch::channel(0);
+        let app = Arc::new(Server {
+            incoming: mpsc::channel(1).0,
+            edits: mpsc::channel(1).0,
+            store: Mutex::new(Store::open(":memory:")?),
+            start: Instant::now(),
+            clock_rate: 10,
+            offset: 0,
+            changed,
+            wake: Notify::new(),
+        });
+        let driver = app.clone();
+        let worker = tokio::spawn(async move { driver.drive(true).await });
+        app.access(|store| {
+            store.submit(
+                app.now(),
+                Batch {
+                    pilot: 0,
+                    request_id: "wake".into(),
+                    actions: vec![agentic_space::Action::Undock, agentic_space::Action::Dock],
+                },
+            )
+        })?;
+        let first = app.access(|s| Ok(s.due().unwrap()))?;
+        for _ in 0..5 {
+            app.wake.notify_one();
+            tokio::task::yield_now().await;
+        }
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            observed.wait_for(|&cursor| cursor >= 3),
+        )
+        .await??;
+        app.access(|store| {
+            let event = wire::decode(&store.event(2)?.unwrap())?;
+            assert_eq!(event["receipt"]["at_ms"], first);
+            assert_eq!(store.cursor(), 3);
+            assert_eq!(store.inspect_queue(0)["entries"], json!([]));
+            Ok(())
+        })?;
+        worker.abort();
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn errors_preserve_the_subscription_and_do_not_enqueue() {

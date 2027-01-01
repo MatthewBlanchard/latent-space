@@ -1731,3 +1731,40 @@ Every run verified the count of 20,000 receipts, the final queues, balances, goo
 | weapon | 168 | 1.03 | 1.03 | 1.03 | 1.03 | 1.04 | 1.04 | 1.04 |
 
 With no subscribers, four-worker release tests on tmpfs produced matching digests of ordered replay bytes and world state after restart on the baseline and updated builds. For 10,000 miners, database plus WAL growth during completion fell from 7.12 to 2.08 MB. For 10,000 navigation pilots spread across systems it stayed at 12.44 MB. A forced kill with one pending admission record returned all 10,000 original receipts after recovery. Allocation counts, physical I/O on the updated build and sustained VPS performance remain unmeasured.
+
+### Durable command scheduling and acceptance history on SSD
+
+The writer now starts a lone 100-pilot request with a 3 ms batching window. Concurrent requests can extend the window to 10 ms for 200 pilots and 21 ms for 500, measured from the oldest request. A scheduler notification recalculates the next deadline. A timer firing still executes due actions, and commands still catch up before admission. This avoids immediately running the scheduler again on its own commit notification. New acceptance packets use the same bounded replay blocks as completions. Rejections and retries do not consume cursors.
+
+These are sequential runs on the same Btrfs SSD using the preceding two-wave commands, fixed routes, 10,000 active pilots, 100 Orgs and 100 subscribed SDK clients. The baseline is `eca8100`. Every build in this table used SQLite WAL with FULL synchronous commits. The larger trial changed the passive and automatic checkpoint thresholds from 12/16 MiB to 24/32 MiB. The updated build retains 12/16 MiB.
+
+| Traffic and build | Wall s | CPU s | Peak MiB | Written MB | wchar MB | DB + WAL growth MB | In MB | Out MB | Receipt p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| Paced baseline | 163.14 | 19.15 | 116.5 | 455.811 | 194.926 | 22.732 | 0.203 | 36.904 | 51.28 / 58.71, 47.4 / 52.82 |
+| Paced updated | 163.18 | 17.61 | 111.4 | 351.486 | 168.779 | 20.662 | 0.203 | 35.921 | 68.69 / 79.15, 38.8 / 49.36 |
+| Paced larger WAL | 163.13 | 18.24 | 111.9 | 344.343 | 164.533 | 37.587 | 0.203 | 35.956 | 53.01 / 61.48, 44.34 / 54.9 |
+| Burst baseline | 161.31 | 6.53 | 141.4 | 209.367 | 141.321 | 22.19 | 0.203 | 26.696 | 26.51 / 29.38, 41.57 / 42.88 |
+| Burst updated | 161.29 | 6.16 | 133.3 | 187.892 | 122.024 | 20.047 | 0.203 | 26.479 | 26.27 / 27.48, 34.24 / 36.07 |
+| Burst larger WAL | 161.32 | 7.15 | 133.5 | 169.021 | 116.97 | 36.97 | 0.203 | 26.457 | 29.38 / 31.31, 30.28 / 31.22 |
+
+The updated build reduced Linux process writes by 23% paced and 10% synchronized. The paced projection is 5.58 TB per 30 days versus 7.24 TB on the baseline. This counts cumulative writes rather than retained space. The 32 MiB trial saved a further 2% in paced writes, added about 17 MB of database plus WAL growth and used more CPU in both modes. The measurements exclude the final shutdown checkpoint. More unwritten checkpoint work can remain at the end of a short larger-WAL trial.
+
+Paced receipt latency still missed the target in one of two waves for every build. The updated build's first wave had a worse tail than the baseline. The second wave improved. Two samples cannot establish a sustained improvement. Updated paced TCP payload including TLS framing was 40.53 MB. The table shows application bytes. All end backlogs were zero. All six runs verified settlement, receipt counts and retained history after restart.
+
+| Activity | Total | Paced baseline/s | Updated/s | Larger WAL/s | Burst baseline/s | Updated/s | Larger WAL/s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Build | 8000 | 49.04 | 49.03 | 49.04 | 49.59 | 49.60 | 49.59 |
+| Deposit | 35664 | 218.61 | 218.56 | 218.62 | 221.09 | 221.12 | 221.08 |
+| Dock | 71832 | 440.31 | 440.21 | 440.34 | 445.31 | 445.36 | 445.28 |
+| Fly | 107832 | 660.97 | 660.83 | 661.02 | 668.48 | 668.56 | 668.45 |
+| Gather | 71328 | 437.22 | 437.12 | 437.25 | 442.18 | 442.23 | 442.16 |
+| Jump | 336 | 2.06 | 2.06 | 2.06 | 2.08 | 2.08 | 2.08 |
+| Limit | 8000 | 49.04 | 49.03 | 49.04 | 49.59 | 49.60 | 49.59 |
+| Refuel | 18000 | 110.33 | 110.31 | 110.34 | 111.59 | 111.60 | 111.58 |
+| RepairHull | 168 | 1.03 | 1.03 | 1.03 | 1.04 | 1.04 | 1.04 |
+| Target | 336 | 2.06 | 2.06 | 2.06 | 2.08 | 2.08 | 2.08 |
+| Undock | 71832 | 440.31 | 440.21 | 440.34 | 445.31 | 445.36 | 445.28 |
+| WaitForIndustry | 8000 | 49.04 | 49.03 | 49.04 | 49.59 | 49.60 | 49.59 |
+| weapon | 168 | 1.03 | 1.03 | 1.03 | 1.04 | 1.04 | 1.04 |
+
+Five additional 10,000-pilot synchronized SIGKILL trials on the updated build each left a pending admission log. All 50,000 retries returned their original receipts after restart. Their p95 values were 32.30, 27.19, 31.13, 44.66 and 43.42 ms. Process termination does not simulate a host power failure.

@@ -48,7 +48,8 @@ struct Admission<'a, 'b> {
     plan: rusqlite::CachedStatement<'a>,
     prior: rusqlite::CachedStatement<'a>,
     append: rusqlite::CachedStatement<'a>,
-    event: rusqlite::CachedStatement<'a>,
+    db: &'a Connection,
+    history: history::History,
     receipt: rusqlite::CachedStatement<'a>,
 }
 
@@ -922,7 +923,8 @@ impl Store {
                      WHERE pilot=? AND request_id=?",
                 )?,
                 append: db.prepare_cached(schema::APPEND_SQL)?,
-                event: db.prepare_cached("INSERT INTO events(id,data) VALUES(?,?)")?,
+                db,
+                history: history::History::default(),
                 receipt: db.prepare_cached("INSERT INTO receipts(pilot,request_id,plan_id,revision,first_id,cursor,at_ms) VALUES(?,?,?,?,?,?,?)")?,
             };
             // Admission changes only the addressed pilot's queue. A cached
@@ -962,6 +964,7 @@ impl Store {
                 updates.push((b.pilot, packet, None, pilot.record.org));
                 *previous = Some(b.pilot);
             }
+            statements.history.flush(db, *cursor)?;
             dirty.sort_unstable();
             dirty.dedup();
             pilot_blocks::save(db, w, &dirty)?;
@@ -1050,7 +1053,9 @@ impl Store {
         )?;
         let first_id = p.record.queue_end - b.actions.len() as u64;
         let event = b.acceptance(actions, p.record.revision, first_id, *cursor, now)?;
-        sql.event.execute(params![*cursor, event])?;
+        // Only fresh orders consume a cursor. Reuse the exact receipt bytes
+        // for replay, including when recovering a staged burst.
+        sql.history.push(sql.db, *cursor, &event)?;
         sql.receipt.execute(params![
             b.pilot as i64,
             b.request_id,

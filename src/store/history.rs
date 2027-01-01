@@ -154,6 +154,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn admission_replay_skips_retries_and_rejections() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("orders.sqlite");
+        let order = |id: usize| Batch {
+            pilot: id % 2,
+            request_id: format!("order-{id}"),
+            actions: vec![Action::Undock],
+        };
+        let mut group: Vec<_> = (0..65).map(order).collect();
+        group.insert(3, order(1));
+        group.insert(
+            64,
+            Batch {
+                actions: vec![],
+                ..order(100)
+            },
+        );
+        let mut s = Store::open(&path)?;
+        let replies = s.submit_encoded(0, &group)?;
+        assert_eq!(replies[3], replies[1]);
+        assert!(matches!(replies[64], Submission::Invalid(_)));
+        assert_eq!(s.cursor(), 65);
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))?,
+            2
+        );
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.submit_encoded(0, &group)?, replies);
+        assert_eq!(s.cursor(), 65);
+        for (id, reply) in replies.iter().enumerate() {
+            if let Submission::Accepted(bytes) = reply {
+                let cursor = wire::decode(bytes)?["cursor"].as_i64().unwrap();
+                assert_eq!(&s.event(cursor)?.unwrap(), bytes, "reply {id}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn replay_across_blocks_and_expired_prefix() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("events.sqlite");
