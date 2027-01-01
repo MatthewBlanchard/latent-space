@@ -10,7 +10,9 @@ const esc = (v) =>
   String(v ?? "").replace(/[<>&"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const fmt = (v) => (typeof v === "string" ? v : stringifyJson(v));
 let queueIds = new Map();
+let accessDenied = false;
 let game,
+  view = "map",
   tab = "ships",
   id = 0,
   galaxy = true,
@@ -111,6 +113,21 @@ const colors = [
   "#7acada",
   "#5986e5",
 ];
+function marketOrders(point, limit) {
+  const orders = point.market?.orders ?? [];
+  return section(
+    "Market orders",
+    orders
+      .slice(0, limit)
+      .map((o) =>
+        stat(
+          (o.buy ? "Bid · " : "Ask · ") + title(o.item),
+          o.units + " × " + formatCredits(o.price) + " cr",
+        ),
+      )
+      .join("") || note("No open orders"),
+  );
+}
 function places(s) {
   const point = s.pois.find((p) => p.id === focus),
     obs = s.intelligence;
@@ -161,19 +178,7 @@ function places(s) {
           .map(([id, line]) => stat(title(line.facility) + " · Pilot " + id,
             formatCredits(line.rent) + " cr · Level " + line.level))
           .join(""));
-      const orders = point.market?.orders ?? [];
-      html += section(
-        "Market orders",
-        orders
-          .slice(0, 30)
-          .map((o) =>
-            stat(
-              (o.buy ? "Bid · " : "Ask · ") + title(o.item),
-              o.units + " × " + formatCredits(o.price) + " cr",
-            ),
-          )
-          .join("") || note("No open orders"),
-      );
+      html += marketOrders(point, 30);
     } else if (point.kind === "fuel_depot") {
       html += section("Fuel",
         stat("Available", point.stock + " / " + point.capacity) +
@@ -466,14 +471,60 @@ function event(d) {
   if (!r?.motion) log.unshift([
     time(r?.at_ms ?? d.at_ms),
     (n !== undefined ? "Pilot " + n + " · " : "") + desc,
+    Boolean(r?.weapon || r?.encounter),
   ]);
   log.length = Math.min(100, log.length);
   schedule();
 }
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+function selectView(selected) {
+  view = selected.getAttribute("aria-controls");
+  for (const button of tabs) {
+    const active = button === selected;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    $(button.getAttribute("aria-controls")).hidden = !active;
+  }
+  $("toggle").hidden = view !== "map";
+  schedule();
+}
+tabs.forEach((button, index) => {
+  button.onclick = () => selectView(button);
+  button.onkeydown = (event) => {
+    const next = {
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    tabs[next].focus();
+    selectView(tabs[next]);
+  };
+});
+function report(s) {
+  if (view === "market") {
+    const station = s.pois.find(p => p.kind === "station");
+    return "<h1>" + esc(station?.name ?? s.name) + "</h1>" +
+      note("Select a system on the map to view its market.") +
+      (station ? marketOrders(station) : note("No station in this system."));
+  }
+  return "<h1>Battles</h1>" + section("Recent combat",
+    log.filter(([, , combat]) => combat)
+      .map(([t, v]) => stat(t, v)).join("") ||
+    note("No combat in recent fleet activity."));
+}
 function render() {
+  if (accessDenied) return;
   scope.update(game,ships);
   if (document.getElementById("tactical").open) return;
   const s = sys();
+  if (view !== "map") {
+    const html = s ? report(s) : note($("status").textContent);
+    if ($(view).innerHTML !== html) $(view).innerHTML = html;
+    return;
+  }
   if (!s) return;
   $("name").textContent = galaxy ? "Galaxy" : s.name;
   $("subtitle").textContent = galaxy
@@ -664,10 +715,12 @@ function changed(fresh, changes, closed) {
   $("status").textContent = closed ? "Access denied" : fresh ? "Live · Org " + game.orgId : "Reconnecting";
   $("status").className = fresh ? "live" : "";
   if (closed) {
+    accessDenied = true;
     ships.clear();
     queues.clear();
     log = [];
     $("panel").replaceChildren();
+    $("market").textContent = $("battles").textContent = "Access denied";
     $("chart").hidden = true;
     $("matches").replaceChildren();
     $("name").textContent = "Disconnected";
@@ -698,7 +751,7 @@ function changed(fresh, changes, closed) {
     if (r?.motion) continue;
     const desc = r ? describeReceipt(r)
       : value.edit ? "Queue edited" : "Queue updated";
-    log.unshift([time(r?.at_ms ?? value.at_ms), "Pilot " + n + " · " + desc]);
+    log.unshift([time(r?.at_ms ?? value.at_ms), "Pilot " + n + " · " + desc, Boolean(r?.weapon || r?.encounter)]);
   }
   if (ships.size !== previousSize || changes.some(change => change.ready))
     updateRoster([...ships.keys()]);
@@ -709,7 +762,8 @@ if (shared) {
   game = fleet("ws://" + location.host + "/watch", location.hash.slice(1).split(":")[0], {
     onChange: changed,
     onFrame(frame) {
-      if (tab === "places" && frame.key === "intel/" + id) schedule();
+      if ((tab === "places" && frame.key === "intel/" + id) ||
+          (view === "market" && frame.key === "book/" + id + "/Port")) schedule();
     }
   });
   game.ready.catch(() => changed(false, [], true));

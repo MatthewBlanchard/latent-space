@@ -75,7 +75,14 @@ try {
       ).stdout,
     );
   const home = await fetch(url.replace(/^ws/, "http").replace(/ws$/, ""));
-  assert.match(await home.text(), /viewer\/main.mjs/);
+  const html = await home.text();
+  assert.match(html, /viewer\/main.mjs/);
+  const tabs = [...html.matchAll(/role="tab" id="(.*?)" aria-controls="(.*?)" aria-selected="(.*?)"[^>]*>(.*?)</g)];
+  assert.deepEqual(tabs.map(match => match[4]), ["Map", "Market", "Battles"]);
+  for (const [, button, panel, selected] of tabs) {
+    assert.equal(selected, panel === "map" ? "true" : "false");
+    assert.ok(html.includes(`role="tabpanel" id="${panel}" aria-labelledby="${button}"`));
+  }
   for (const module of ["money", "wire", "fields", "block", "client", "galaxy"]) {
     assert.ok((await fetch(new URL("/examples/" + module + ".mjs", home.url))).ok);
   }
