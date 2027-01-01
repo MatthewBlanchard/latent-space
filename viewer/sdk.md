@@ -135,7 +135,25 @@ For an idle, authorized pilot at port, place this inside the Python context mana
 
 After a lost reply or a restart, reconnect to the same world and Org and pass the saved batch to `queue_many` again. The server returns the original acceptance even after the pilot finishes. Preparing again creates a new order. Existing controllers can still supply their own stable request IDs.
 
-Use `prepare_edit(pilot, revision, change)` for queue edits. Pass the revision from `inspect_queue` and a change such as `"Pause"` or `{"Cancel": 7}`. Save and retry the resulting edit in the same way. In Bash pass the change as JSON, for example `latent_prepare_edit 0 1 '"Pause"'`. The server checks permissions, action validity and the expected revision on submission.
+Use `prepare_edit(pilot, revision, change)` for queue edits. Pass the revision from `inspect_queue` and a change such as `"Pause"` or `{"Cancel": 7}` (or `Changes.pause`, `Changes.cancel(7)`, `Changes.replace([Actions.dock])` in Python, JavaScript and TypeScript). Save and retry the resulting edit in the same way. In Bash pass the change as JSON, for example `latent_prepare_edit 0 1 '"Pause"'`. The server checks permissions, action validity and the expected revision on submission.
+
+In Python (`latent_space.py`), TypeScript (`client.mts`) and JavaScript (`actions.mjs`), you can build actions and edits with the generated `Actions`, `Frontier`, `Places` and `Changes` helpers instead of hand-writing tagged JSON:
+
+```python
+from latent_space import Actions, Changes, Frontier, Places
+
+plan = [
+    Actions.undock,
+    Actions.fly(Places.field),
+    Actions.frontier(Frontier.survey),
+    Actions.gather,
+    Actions.fly(Places.port),
+    Actions.dock,
+    Actions.sell,
+]
+batch = game.prepare_batch(0, plan)
+pause = game.prepare_edit(0, revision, Changes.pause)
+```
 
 ## React to fleet changes
 

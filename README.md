@@ -41,6 +41,31 @@ node examples/trip.mjs
 
 Select **Kestrel · 0** to watch it mine ore, dock and sell the cargo. On a fresh save, the trip takes about 33 seconds and earns 20 credits. [Open the script](examples/trip.mjs) to see how it works.
 
+## Program your fleet in any language
+
+Export the bundled SDK from the client (`LatentSpace --export-sdk`, or **Download SDK** in the viewer) and control your fleet directly from ordinary scripts — no MCP server required.
+
+```python
+from latent_space import Actions, Changes, Client, Places
+
+with Client("ws://127.0.0.1:4317/ws") as game:  # set LATENT_TOKEN or token=... for a shared world
+    path = game.route(0, 10)  # local cache read (zero network requests)
+    batch = game.prepare_batch(0, [
+        Actions.undock, Actions.fly(Places.field), Actions.gather,
+        Actions.fly(Places.port), Actions.dock, Actions.sell,
+    ])
+    result = game.queue_many([batch])[0]
+    if "accepted" in result:
+        pilot = game.wait_idle(0, result["accepted"]["revision"], 60_000)
+        if pilot.get("failure"):
+            game.edit_queue(game.prepare_edit(0, pilot["revision"], Changes.clear))
+```
+
+- **22 languages, generated from Rust.** First-class Python, JavaScript, TypeScript, Rust, Go and C# plus 16 generated bindings, a JSON Lines adapter (`LatentSpace --sdk`), and JSON Schemas (`api.json`, `results.schema.json`, `queue_many.schema.json`, `edit_queue.schema.json`, `failure.schema.json`). Python, JavaScript and TypeScript include `Actions`, `Frontier`, `Places` and `Changes` wire builders; Rust provides typed enums and `*_typed` methods.
+- **Local cache and event-driven waits.** Reads (`chart`, `system`, `route`, `within_jumps`, `pilot`, `book`, `org_storage`) hit the session’s local cache with zero network requests. Wait on `wait_idle`, `wait_change` and `wait_updates` instead of polling.
+- **Durable queues and live edits.** `prepare_batch` and `prepare_edit` allocate idempotent request IDs for crash-safe retries, `queue_many` submits up to 128 batches at once, and `edit_queue` applies revision-checked `Pause`, `Cancel`, `Clear` or `Replace` edits with typed `Failure` reasons.
+- **Headless, desktop or practice.** Connect headlessly to a shared world with `LATENT_TOKEN` (or `token=...`) and no viewer running, issue revocable per-tool grants through the desktop client, or iterate safely in a disposable world with `bash trip.sh python --practice`.
+
 ## Try a combat drill
 
 Run `target/steam-linux/LatentSpace --combat` in a packaged Linux build. From source, run `./play combat` and open [Combat practice](http://127.0.0.1:4318/drill). You fly a Kestrel against a heavier Atlas in a disposable local world. Try **Withdraw**, then **Face** to turn back toward the Atlas while drifting away. **Engage** arms both ships. Watch the shaded firing arc and the dotted velocity vector. [Combat orders](docs/frontier.md#combat-orders) work in ordinary fleet scripts too.
@@ -48,7 +73,7 @@ Run `target/steam-linux/LatentSpace --combat` in a packaged Linux build. From so
 ## Keep playing
 
 - [Linux client](docs/guide.md#run-the-linux-client) — launch the viewer, copy an agent prompt or download the SDK.
-- [SDK examples](viewer/sdk.md#fly-your-first-trip) — start with Python, JavaScript, TypeScript, Rust, Go or C#.
+- [SDK guide](viewer/sdk.md) — start with Python, JavaScript, TypeScript, Rust, Go, C# or any of the 16 generated bindings.
 - [Frontier guide](docs/frontier.md) — survey belts, trade, manufacture goods and fight pirates.
 - [Private multiplayer](docs/guide.md#play-with-separate-orgs) — host a persistent world with separate player accounts.
 
