@@ -274,7 +274,7 @@ mod tests {
             .rev()
             .map(|pilot| Batch {
                 pilot,
-                request_id: "fleet".into(),
+                request_id: crate::store::test_key("fleet"),
                 actions: vec![Action::Undock, Action::Dock],
             })
             .collect();
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(s.submit_encoded(1, &batches)?, replies);
         let edit = Edit {
             pilot: 7,
-            request_id: "pause".into(),
+            request_id: crate::store::test_key("pause"),
             revision: s.world.pilots[7].record.revision,
             change: Change::Pause,
         };

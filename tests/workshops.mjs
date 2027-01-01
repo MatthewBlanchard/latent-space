@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Rented and automated production across server restarts.
 import { fleet } from "../examples/fleet.mjs";
 import { server } from "./world.mjs";
@@ -40,7 +41,7 @@ async function open() {
   await Promise.all([a.ready, b.ready]);
 }
 const queue = (client, pilot, request_id, ...steps) =>
-  client.queueMany([{ pilot, request_id, actions: steps.map(action) }]);
+  client.queueMany([{ pilot, request_id: testKey(request_id), actions: steps.map(action) }]);
 const unload = (item, units) => ({ Unload: { item, units } });
 const owner = () => a.account(0, "Port", 0);
 const renter = () => b.account(0, "Port", 1);

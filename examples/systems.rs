@@ -28,7 +28,7 @@ fn batch(local: usize, org: usize) -> Vec<Batch> {
     (0..SIZE)
         .map(|slot| Batch {
             pilot: local * SIZE + slot,
-            request_id: format!("trip-{org}-{slot}"),
+            request_id: agentic_space::store::request_id(format!("trip-{org}-{slot}")),
             actions: STARTER_TRIP.to_vec(),
         })
         .collect()

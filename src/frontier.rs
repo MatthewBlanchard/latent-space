@@ -2125,7 +2125,7 @@ mod tests {
         let path = dir.path().join("save");
         let mut store = Store::open(&path).unwrap();
         let batch = || Batch {
-            request_id: "one".into(),
+            request_id: crate::store::test_key("one"),
             pilot: 0,
             actions: vec![
                 Action::Undock,
@@ -2147,7 +2147,7 @@ mod tests {
         store.advance(34000).unwrap();
         assert_eq!(store.state()["pilots"].as_array().unwrap().len(), 3);
         let b = Batch {
-            request_id: "second".into(),
+            request_id: crate::store::test_key("second"),
             pilot: 1,
             actions: vec![
                 Action::Undock,

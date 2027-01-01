@@ -134,7 +134,7 @@ The client sends no further gameplay requests. Verify that ten units reach the d
 - Run one action at a time. Start the next eligible action as soon as the previous one finishes. A longer queue grants no speed advantage. Keep working while the pilot is offline.
 - Inspect, append, pause, resume, cancel pending entries by ID or clear the pending tail. Pausing lets the current action finish. Reject stale edits with the current revision. If cancellation arrives too late, return the action's actual status.
 - On failure, retain the failed entry at the head and pause before the next action. Return the cause, relevant state and allowed fixes. The client can explicitly retry or remove the entry and resume. Completed actions stand.
-- Deduplicate submissions by pilot and request ID. A repeated request returns the original receipt. Reject reuse with changed contents. Commit effects, queue progress and the event record together so a restart cannot duplicate a sale.
+- Deduplicate submissions by pilot and request ID. Return the original receipt for 15 minutes from ID creation. Reject expired IDs permanently without execution. Reject reuse with changed contents. Commit effects, queue progress and the event record together so a restart cannot duplicate a sale.
 
 ## Technology and distribution
 

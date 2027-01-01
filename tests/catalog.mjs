@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Exercise an edited data pack and a server restart without recompiling.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -38,7 +39,7 @@ try {
   await writeFile(join(dir, "items.json"), JSON.stringify(items));
   await writeFile(join(dir, "ships.json"), JSON.stringify(ships));
 
-  const returnTrip = {pilot: 1, request_id: "return", actions: ["Undock", {Fly:"FuelDepot"}, "Dock", "Refuel", "Undock", {Fly:"Port"}, "Dock"]};
+  const returnTrip = {pilot: 1, request_id: testKey("return"), actions: ["Undock", {Fly:"FuelDepot"}, "Dock", "Refuel", "Undock", {Fly:"Port"}, "Dock"]};
   let accepted;
   await serve(async url => {
     const finished = Promise.withResolvers();
@@ -57,7 +58,7 @@ try {
     assert.equal(catalog.ships.burrower.flight_ms, 50);
     const gather = ["Undock", { Fly: "Field" }, { Gather: "prism" }];
     const send = (pilot, actions) => client.request("queue", {
-      batch: { pilot, actions, request_id: "prism-trip" },
+      batch: { pilot, actions, request_id: testKey("prism-trip") },
     });
     await assert.rejects(send(0, ["Undock", {Gather: "unknown"}]), {code: "invalid_batch"});
     await send(0, gather);

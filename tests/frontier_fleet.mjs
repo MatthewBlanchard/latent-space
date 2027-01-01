@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Real cross-Org combat and recruited pilots on the fleet WebSocket.
 import { fleet } from "../examples/fleet.mjs";
 import { server } from "./world.mjs";
@@ -44,25 +45,25 @@ try {
   const site = a.galaxy.systems.get(100);
   assert.equal(site.stations.length,0);
   const scoop = source => ({Scoop:{source,item:"circuit",units:1}});
-  await b.queueMany([{pilot:1,request_id:"drop",actions:["Jettison",scoop("jettison")]}]);
+  await b.queueMany([{pilot:1,request_id:testKey("drop"),actions:["Jettison",scoop("jettison")]}]);
   await a.waitFor(() => site.intelligence?.containers?.[0].items.circuit === 2, 5000);
   assert.deepEqual(site.intelligence.containers, [{place:"Port",source:"jettison",items:{circuit:2}}]);
-  await a.queueMany([{pilot:0,request_id:"settle",actions:[scoop("jettison"),action("EstablishStation"),"Dock"]}]);
+  await a.queueMany([{pilot:0,request_id:testKey("settle"),actions:[scoop("jettison"),action("EstablishStation"),"Dock"]}]);
   await until(()=>site.stations.length===1 && b.galaxy.systems.get(100).stations.length===1 && a.pilot(0).docked);
   assert.deepEqual(site.stations[0].market.orders, []);
-  await b.queueMany([{pilot:1,request_id:"escape",actions:[action({Jump:destination})]}]);
-  await a.queueMany([{pilot:0,request_id:"raid",actions:[
+  await b.queueMany([{pilot:1,request_id:testKey("escape"),actions:[action({Jump:destination})]}]);
+  await a.queueMany([{pilot:0,request_id:testKey("raid"),actions:[
     action({Recruit:"kestrel"}),"Undock",action({Target:1}),
   ]}]);
   await until(()=>b.pilot(1).profile.clones===1);
-  await a.queueMany([{pilot:0,request_id:"salvage",actions:[
+  await a.queueMany([{pilot:0,request_id:testKey("salvage"),actions:[
     scoop("wreck"),{Fly:"Field"},action({Target:"Pirates"}),
   ]}]);
   await a.waitFor(()=>site.intelligence?.hive?.phase==="cleared",25000);
-  await a.queueMany([{pilot:0,request_id:"recover",actions:[action("Salvage")]}]);
+  await a.queueMany([{pilot:0,request_id:testKey("recover"),actions:[action("Salvage")]}]);
   await until(()=>a.pilot(2));
   await assert.rejects(b.inspectQueue(2),/invalid fleet/);
-  await a.queueMany([{pilot:2,request_id:"travel",actions:["Undock",action({Jump:destination}),action({Jump:100}),"Dock"]}]);
+  await a.queueMany([{pilot:2,request_id:testKey("travel"),actions:["Undock",action({Jump:destination}),action({Jump:100}),"Dock"]}]);
   await until(()=>b.pilot(1).profile.clones===1 && a.pilot(2).profile.system===100 && a.pilot(2).fuel===1000 &&
     a.pilot(2).docked && a.pilot(0).profile.freight.plate===1);
   const verify=async()=>{

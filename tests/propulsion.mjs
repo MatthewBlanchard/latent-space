@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Run against a debug server. Shorten flight and mining times for the round trip.
 import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -30,7 +31,7 @@ try {
     if (event.receipt?.outcome.Err) blocked.resolve(event.receipt.outcome.Err);
   });
   await client.request("subscribe");
-  await client.queue(0, "empty-outbound", [
+  await client.queue(0, testKey("empty-outbound"), [
     { Frontier: { Unload: { item: "fuel", units: 1200 } } },
     "Undock", { Fly: "Field" }, "Mine", { Fly: "Port" }
   ]);
@@ -56,7 +57,7 @@ try {
   }
   const queue = await client.inspectQueue(0);
   const edit = {
-    pilot: 0, revision: queue.revision, request_id: "discard-and-return",
+    pilot: 0, revision: queue.revision, request_id: testKey("discard-and-return"),
     change: { Replace: ["Jettison", ...queue.entries.map(e => e.action), "Dock"] }
   };
   const accepted = await client.editQueue(edit);

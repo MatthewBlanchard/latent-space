@@ -21,7 +21,7 @@ fn main() -> anyhow::Result<()> {
             let batches: Vec<_> = (wave * rate..(wave + 1) * rate)
                 .map(|pilot| Batch {
                     pilot,
-                    request_id: "haul".into(),
+                    request_id: agentic_space::store::request_id("haul"),
                     actions: STARTER_TRIP.to_vec(),
                 })
                 .collect();
@@ -66,7 +66,7 @@ fn main() -> anyhow::Result<()> {
                 Edit {
                     pilot,
                     revision: p["revision"].as_u64().unwrap(),
-                    request_id: "retry".into(),
+                    request_id: agentic_space::store::request_id("retry"),
                     change: Change::Resume,
                 },
             )?;

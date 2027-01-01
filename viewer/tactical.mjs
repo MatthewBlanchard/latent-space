@@ -1,3 +1,4 @@
+import { requestId } from "/examples/client.mjs";
 import { arrivalBody } from "/examples/galaxy.mjs";
 
 const mint = "#79f1d0",
@@ -392,7 +393,7 @@ export function tactical() {
   });
   const target = (id) => ({ Frontier: { Target: id } });
   async function send(id, actions) {
-    return game.queue(id, crypto.randomUUID(), actions);
+    return game.queue(id, requestId(), actions);
   }
   el("distance").oninput = () =>
     (el("meters").textContent = meters(+el("distance").value));

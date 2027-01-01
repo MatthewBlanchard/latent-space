@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Two Orgs share position updates at a gate, with independent private orders.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -16,7 +17,7 @@ let host = server(path),
 const intel = () => b.galaxy.systems.get(100).intelligence;
 const orbit = {
   pilot: 0,
-  request_id: "orbit",
+  request_id: testKey("orbit"),
   actions: [
     { Frontier: { Maneuver: { mode: "Orbit", target: 1, distance: 3000 } } },
   ],
@@ -69,7 +70,7 @@ try {
   await b.waitFor(() => intel()?.tracks?.[0]?.[0].at_ms > body.at_ms, 5000);
   assert.notEqual(intel().tracks[0][0].x, body.x);
   await a.queueMany([
-    { pilot: 0, request_id: "leave", actions: [{ Fly: "Field" }] },
+    { pilot: 0, request_id: testKey("leave"), actions: [{ Fly: "Field" }] },
   ]);
   await a.waitFor(() => a.pilot(0).place === "Field", 5000);
   await b.waitFor(() => !intel()?.tracks?.[0], 5000);

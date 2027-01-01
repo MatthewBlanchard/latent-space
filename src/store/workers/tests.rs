@@ -22,7 +22,7 @@ fn parallel_history_matches_serial_after_rollback_and_restart() -> Result<()> {
             .rev()
             .map(|pilot| Batch {
                 pilot,
-                request_id: "travel".into(),
+                request_id: crate::store::test_key("travel"),
                 actions: if pilot % 37 == 0 {
                     vec![Action::Dock]
                 } else if pilot % 43 == 0 {
@@ -105,7 +105,7 @@ fn interleaved_admissions_keep_private_state_and_repeated_edits() -> Result<()> 
         .enumerate()
         .map(|(i, pilot)| Batch {
             pilot,
-            request_id: format!("slot-{i}"),
+            request_id: crate::store::test_key(format!("slot-{i}")),
             actions: vec![Action::Undock],
         })
         .collect();
@@ -145,7 +145,7 @@ fn scarce_ore_respects_sequence_across_rollback_and_reopen() -> Result<()> {
             .rev()
             .map(|pilot| Batch {
                 pilot,
-                request_id: "mine".into(),
+                request_id: crate::store::test_key("mine"),
                 actions: vec![if pilot % 4 < 2 {
                     Action::GatherTarget("ore".into())
                 } else {
@@ -214,7 +214,7 @@ fn regional_awards_match_serial_skills_stocks_and_surveys() -> Result<()> {
         let orders: Vec<_> = (0..300)
             .map(|pilot| Batch {
                 pilot,
-                request_id: "belt".into(),
+                request_id: crate::store::test_key("belt"),
                 actions: vec![Action::Gather],
             })
             .collect();
@@ -313,7 +313,7 @@ fn replay(miners: bool) -> Result<()> {
         let orders: Vec<_> = (org * 100..org * 100 + 100)
             .map(|pilot| Batch {
                 pilot,
-                request_id: "flight".into(),
+                request_id: crate::store::test_key("flight"),
                 actions: if miners {
                     vec![Action::Gather]
                 } else {

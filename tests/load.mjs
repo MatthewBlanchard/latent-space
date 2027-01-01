@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Linux, Node 24. Run after cargo build --release. All clients run outside the server.
 import { DatabaseSync } from "node:sqlite";
 import { server, seed, sample } from "./world.mjs";
@@ -95,7 +96,7 @@ try {
         );
       const batches = Array.from({ length: width }, (_, k) => ({
         pilot: index * width + k,
-        request_id: "trip",
+        request_id: testKey("trip"),
         actions: trip,
       }));
       const sent = clock();

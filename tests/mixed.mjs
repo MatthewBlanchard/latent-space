@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 import { patrolBase } from "./hive-fixture.mjs";
 // Linux, Node 24. Run against a release server with --features fleet-bench.
 import assert from "node:assert/strict";
@@ -231,7 +232,7 @@ function percentiles(values) {
 function orders(i) {
   return Array.from({ length: 100 }, (_, j) => {
     const pilot = i * 100 + j;
-    return { pilot, request_id: "mixed", actions: actions[pilot] };
+    return { pilot, request_id: testKey("mixed"), actions: actions[pilot] };
   });
 }
 async function run() {
@@ -270,7 +271,7 @@ async function run() {
       assert.equal(replies.length, 100);
       for (const { accepted: r } of replies) {
         assert.equal(owner(r.pilot), i);
-        assert.equal(r.request_id, "mixed");
+        assert.equal(r.request_id, testKey("mixed"));
         assert.equal(r.first_id, 0);
         // Bound the server clock origin between request send and reply arrival.
         originLower = Math.max(originLower, t - r.at_ms);

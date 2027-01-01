@@ -58,6 +58,13 @@ impl Store {
                 .context("truncated acceptance")?;
             let mut value = wire::decode(packet)?;
             ensure!(value.is_object(), "invalid acceptance");
+            ensure!(
+                value["request_id"]
+                    .as_str()
+                    .and_then(receipts::timestamp)
+                    .is_some(),
+                "invalid staged request ID"
+            );
             batches.push(Batch {
                 pilot: serde_json::from_value(value["pilot"].take())?,
                 request_id: serde_json::from_value(value["request_id"].take())?,
@@ -78,6 +85,7 @@ impl Store {
         now: u64,
         batches: &[Batch],
     ) -> Result<Option<(Vec<EncodedSubmission>, Vec<u8>)>> {
+        let window = self.window();
         let mut ids = std::collections::HashSet::with_capacity(batches.len());
         // Probe every idempotency key in the same snapshot as the append.
         // Otherwise each lookup opens and closes its own read transaction.
@@ -95,11 +103,11 @@ impl Store {
             let r = &p.record;
             if !ids.insert(b.pilot)
                 || b.invalid_request().is_some()
+                || window.check(&b.request_id).is_err()
                 || r.revision >= i64::MAX as u64
                 || r.queue_end > i64::MAX as u64 - b.actions.len() as u64
                 || (r.queue_end != 0
-                    && prior
-                        .exists(params![b.pilot as i64, receipt_key(b.pilot, &b.request_id)])?)
+                    && prior.exists(params![b.pilot as i64, receipts::key(&b.request_id)])?)
             {
                 return Ok(None);
             }
@@ -168,10 +176,44 @@ mod tests {
         (0..n)
             .map(|pilot| Batch {
                 pilot,
-                request_id: format!("wave-{pilot}"),
+                request_id: crate::store::test_key(format!("wave-{pilot}")),
                 actions: vec![Action::Undock, Action::Dock],
             })
             .collect()
+    }
+
+    #[test]
+    fn expired_committed_burst_is_recovered_but_cannot_execute_twice() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("delayed.sqlite");
+        let mut store = Store::open(&path)?;
+        store.receipt_clock = || 1_000_000;
+        let mut batches = orders(2);
+        for b in &mut batches {
+            b.request_id = "0000000f4240:delayed".into();
+        }
+        let (original, _) = store.stage_burst(4, &batches)?.unwrap();
+        drop(store);
+        let mut reopened = Store::open(&path)?;
+        assert_eq!(reopened.cursor(), 2);
+        reopened.expire_receipts()?;
+        assert!(reopened.stage_burst(5, &batches)?.is_none());
+        for (i, result) in reopened.submit_encoded(5, &batches)?.iter().enumerate() {
+            assert_eq!(result, &Submission::Invalid("receipt_expired"));
+            assert_eq!(
+                original[i],
+                Submission::Accepted(reopened.event(i as i64 + 1)?.unwrap())
+            );
+            assert_eq!(
+                reopened.inspect_queue(i)["entries"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
+        }
+        assert_eq!(reopened.cursor(), 2);
+        Ok(())
     }
 
     #[test]
@@ -181,7 +223,10 @@ mod tests {
         let copy = dir.path().join("copy.db");
         let mut store = Store::open(&path)?;
         let mut batches = orders(2);
-        batches[1].request_id = "000000000000000000000000000000ab".into();
+        batches[1].request_id = format!(
+            "{:012x}000000000000000000000000000000ab",
+            receipts::wall_ms()
+        );
         let (accepted, _) = store.stage_burst(10, &batches)?.unwrap();
         // A backup can begin immediately after a durable acknowledgment.
         assert_eq!(backup(&path, &copy)?, 2);

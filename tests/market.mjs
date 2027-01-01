@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Two real pilots make the first kit, trade it, and restart with it aboard.
 import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -22,7 +23,7 @@ tune("stations", ({ facilities }) => {
 });
 const env = { AGENTIC_BIN: "target/debug/agentic-space", AGENTIC_DATA: dir };
 const kit = "maintenance_kit";
-const purchase = { pilot: 0, request_id: "purchase", actions: [{ Buy: { item: kit, max_lot_credits: 1600 } }] };
+const purchase = { pilot: 0, request_id: testKey("purchase"), actions: [{ Buy: { item: kit, max_lot_credits: 1600 } }] };
 const results = new Map();
 let running, client;
 const until = (key) => {
@@ -44,8 +45,8 @@ try {
   await open();
   assert.equal(client.facility("optics_lab").status, "needs_maintenance");
   const queue = (batch) => client.request("queue", { batch });
-  await queue({ pilot: 0, request_id: "ore", actions: trip });
-  await queue({ pilot: 1, request_id: "ice", actions: [
+  await queue({ pilot: 0, request_id: testKey("ore"), actions: trip });
+  await queue({ pilot: 1, request_id: testKey("ice"), actions: [
     { Swap: "longhaul" }, "Undock", { Fly: "Field" },
     { Gather: "ice" }, { Gather: "ice" }, { Fly: "Port" }, "Dock", { Trade: "ice" },
   ] });
@@ -65,7 +66,7 @@ try {
   assert.equal(restored.pilots[0].cargo[kit], 1);
   assert.deepEqual(await queue(purchase), ack);
   assert.equal(client.station("NewSol").credits_remaining, 318400);
-  await queue({ pilot: 0, request_id: "export", actions: [
+  await queue({ pilot: 0, request_id: testKey("export"), actions: [
     "Undock", { Frontier: { Jump: 1 } }, "Dock", { SellAt: { item: kit, min_lot_credits: 2300 } },
   ] });
   const sold = await until("sold").promise;

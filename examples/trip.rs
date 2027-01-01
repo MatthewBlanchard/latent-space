@@ -9,7 +9,7 @@ fn main() -> Result<()> {
         .nth(1)
         .unwrap_or_else(|| "ws://127.0.0.1:4317/ws".into());
     let (mut socket, _) = connect(url.as_str())?;
-    let batch = json!({"pilot":0,"request_id":"trip-1","actions":STARTER_TRIP});
+    let batch = json!({"pilot":0,"request_id":agentic_space::store::request_id("trip-1"),"actions":STARTER_TRIP});
     for command in [
         json!({"id":"2","op":"queue","batch":batch}),
         json!({"id":"3","op":"subscribe"}),

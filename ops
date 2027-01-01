@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Codex drives a local game through the same SDK used by other clients.
 (async () => {
-  const { connect, parseJson, stringifyJson } = await import("./examples/client.mjs");
+  const { connect, requestId, parseJson, stringifyJson } = await import("./examples/client.mjs");
   const [op = "status", arg, key, raw] = process.argv.slice(2);
+  if (op === "request-id") { console.log(requestId()); return; }
   const usage =
-    "Usage: ./ops status | system NAME | inspect PILOT | queue PILOT REQUEST_ID JSON_ACTIONS | edit PILOT REQUEST_ID JSON_EDIT | watch";
+    "Usage: ./ops request-id | status | system NAME | inspect PILOT | queue PILOT REQUEST_ID JSON_ACTIONS | edit PILOT REQUEST_ID JSON_EDIT | watch";
   if (!["status", "system", "inspect", "queue", "edit", "watch"].includes(op))
     throw Error(usage);
   const pilot = Number(arg);

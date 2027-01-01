@@ -20,7 +20,8 @@ const end = !progress || lines.at(-1)?.verifiedAfterRestart === true ? lines.pop
 if (!progress) {
   assert.equal(end?.verifiedAfterRestart, true, "incomplete run or restart audit failed");
   assert.equal(end.waves, lines.length);
-  assert.equal(end.receipts, start.pilots * (historyWaves + lines.length));
+  assert.ok(Number.isSafeInteger(end.expiredReceipts ?? 0) && (end.expiredReceipts ?? 0) >= 0);
+  assert.equal(end.receipts + (end.expiredReceipts ?? 0), start.pilots * (historyWaves + lines.length));
   assert.ok(end.elapsed >= start.hours * 3600);
 }
 assert.equal(start.rate, 1, "accelerated runs are for correctness only");
@@ -128,9 +129,11 @@ function finalReport() {
     assert.equal(Object.values(outboundByType).reduce((a,b) => a+b, 0), end.outbound);
   }
   const monthly = (bytes) => (bytes * (30 * 86400)) / end.elapsed;
-  // Estimate storage per order across all retained receipts, then charge
-  // only orders submitted during the measured interval.
-  const bytesPerOrder = (end.pages.receipts + (end.pages.receipt_plans ?? 0)) / end.receipts;
+  // Older builds kept receipts permanently. Current ones report measured
+  // live pages including both plan indexes, without extrapolating them.
+  const receiptBytes = end.pages.receipts + (end.pages.receipt_plans ?? 0)
+    + (end.pages.receipt_plan_users ?? 0) + (end.pages.queued_plan_users ?? 0);
+  const bytesPerOrder = receiptBytes / end.receipts;
   const durationMet = !historyWaves && end.elapsed >= 86400 && start.pilots === 10000;
   // Keep measured TLS/TCP payload separate from modeled WAN packetization.
   // Budget an extra segment per 1448 data bytes beyond observed loopback segments.
@@ -171,6 +174,7 @@ function finalReport() {
     writeSyscallBytes: end.writeChars,
     dbPlusWalGrowth: end.growth,
     retainedPagesBytes: end.pages,
+    receipts: { retained: end.receipts, expired: end.expiredReceipts ?? 0, bytes: receiptBytes },
     pilotLayout: end.pilotLayout,
     inbound: end.inbound,
     outbound: end.outbound,
@@ -179,11 +183,11 @@ function finalReport() {
     projection30Days: {
       ...transport,
       payloadGB: +(monthly(end.outbound) / 1e9).toFixed(2),
-      receiptStorageGB: +(monthly(bytesPerOrder * start.pilots * end.waves) / 1e9).toFixed(2),
+      receiptStorageGB: end.expiredReceipts !== undefined ? null : +(monthly(bytesPerOrder * start.pilots * end.waves) / 1e9).toFixed(2),
       // tmpfs reports zero physical writes even under a heavy SQLite workload.
       processWritesGB: end.written > 0 ? +(monthly(end.written) / 1e9).toFixed(2) : null,
       assumptions:
-        "Constant measured rates and combined receipt and plan bytes per order. Event history is capped. Other tables, WAL, maintenance, backup space and initial sync are excluded. " +
+        "Constant measured rates. Bounded receipts use measured page counts only. Event history is capped. Other tables, WAL, maintenance, backup space and initial sync are excluded. " +
         (net ? "TCP payload includes framing and TLS. IPv4 budget assumes 1500 MTU and 52 header bytes per segment." : "Payload excludes framing and TLS."),
     },
   };

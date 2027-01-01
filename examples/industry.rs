@@ -41,7 +41,7 @@ fn main() -> anyhow::Result<()> {
         0,
         Batch {
             pilot: 0,
-            request_id: "last-load".into(),
+            request_id: agentic_space::store::request_id("last-load"),
             actions: vec![
                 Action::Swap("longhaul".into()),
                 Action::Undock,

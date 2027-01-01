@@ -27,7 +27,7 @@ fn main() -> anyhow::Result<()> {
         let batches: Vec<_> = (start..(start + group).min(active))
             .map(|pilot| Batch {
                 pilot,
-                request_id: "test".into(),
+                request_id: agentic_space::store::request_id("test"),
                 actions: vec![Action::Undock],
             })
             .collect();

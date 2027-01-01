@@ -159,7 +159,7 @@ mod tests {
         let path = dir.path().join("orders.sqlite");
         let order = |id: usize| Batch {
             pilot: id % 2,
-            request_id: format!("order-{id}"),
+            request_id: crate::store::test_key(format!("order-{id}")),
             actions: vec![Action::Undock],
         };
         let mut group: Vec<_> = (0..65).map(order).collect();
@@ -238,7 +238,7 @@ mod tests {
                 0,
                 Batch {
                     pilot,
-                    request_id: format!("queue-{pilot}"),
+                    request_id: crate::store::test_key(format!("queue-{pilot}")),
                     actions: vec![Action::Undock, Action::Dock],
                 },
             )?;

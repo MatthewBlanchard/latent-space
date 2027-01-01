@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Exercise a standalone wild depot over the subscribed SDK, including restart.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -34,7 +35,7 @@ async function open() {
   await Promise.all([a.ready, b.ready]);
 }
 async function queue(client, pilot, request_id, actions) {
-  const [ack] = await client.queueMany([{ pilot, request_id, actions }]);
+  const [ack] = await client.queueMany([{ pilot, request_id: testKey(request_id), actions }]);
   assert.ok(ack.accepted);
   return ack;
 }
@@ -106,7 +107,7 @@ try {
   const site = local.galaxy.systems.get(100);
   assert.equal(site.fuelDepot.stock, 2950);
   assert.equal(site.stations.length, 0);
-  await local.queue(0, "stock", [
+  await local.queue(0, testKey("stock"), [
     f({ SupplyFuel: { units: 2, min_price: 0 } }),
   ]);
   await until(() => site.fuelDepot.stock === 2952);

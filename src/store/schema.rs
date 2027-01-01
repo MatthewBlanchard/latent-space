@@ -178,11 +178,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 58;
+const VERSION: i64 = 61;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 59;
-pub(super) const STEAM: i64 = 60;
+pub(super) const SHARED: i64 = 62;
+pub(super) const STEAM: i64 = 63;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -243,14 +243,14 @@ pub(super) fn initialize(
         },
     );
     tx.execute_batch("
-        CREATE TABLE clock(id INTEGER PRIMARY KEY CHECK(id=1), now_ms INTEGER NOT NULL, sequence INTEGER NOT NULL,cursor INTEGER NOT NULL);
+        CREATE TABLE clock(id INTEGER PRIMARY KEY CHECK(id=1), now_ms INTEGER NOT NULL, sequence INTEGER NOT NULL,cursor INTEGER NOT NULL,receipt_floor INTEGER NOT NULL);
         CREATE TABLE definitions(id INTEGER PRIMARY KEY CHECK(id=1),catalog TEXT NOT NULL);
         CREATE TABLE pilots(id INTEGER PRIMARY KEY,data TEXT NOT NULL,due_ms INTEGER,ordinal INTEGER,span INTEGER NOT NULL DEFAULT 1 CHECK(span>=1), CHECK((due_ms IS NULL)=(ordinal IS NULL)));
         CREATE TABLE materials(item TEXT PRIMARY KEY,field INTEGER NOT NULL,depot INTEGER NOT NULL);
         CREATE TABLE admission_log(id INTEGER PRIMARY KEY CHECK(id=1),base INTEGER NOT NULL,at_ms INTEGER NOT NULL,orders BLOB NOT NULL);
         CREATE TABLE events(id INTEGER PRIMARY KEY,data BLOB NOT NULL,span INTEGER NOT NULL DEFAULT 1 CHECK(span BETWEEN 1 AND 64));
         CREATE TABLE receipt_plans(id INTEGER PRIMARY KEY,actions BLOB NOT NULL);
-        CREATE TABLE receipts(pilot INTEGER NOT NULL,request_id TEXT NOT NULL,
+        CREATE TABLE receipts(pilot INTEGER NOT NULL,request_id BLOB NOT NULL,
             plan_id INTEGER REFERENCES receipt_plans(id),revision INTEGER,first_id INTEGER,cursor INTEGER,at_ms INTEGER,edit BLOB,
             PRIMARY KEY(request_id,pilot),
             CHECK((plan_id IS NULL AND edit IS NOT NULL) OR
@@ -260,6 +260,16 @@ pub(super) fn initialize(
             plan_id INTEGER REFERENCES receipt_plans(id), replacement BLOB, PRIMARY KEY(pilot,end_pos),
             CHECK((plan_id IS NULL) != (replacement IS NULL)),
             CHECK(start_pos>=0 AND end_pos>start_pos AND end_pos-start_pos<=256)) WITHOUT ROWID;
+        CREATE INDEX receipt_plan_users ON receipts(plan_id);
+        CREATE INDEX queued_plan_users ON queue_batches(plan_id);
+        CREATE TRIGGER retire_receipt_plan AFTER DELETE ON receipts WHEN old.plan_id IS NOT NULL BEGIN
+            DELETE FROM receipt_plans WHERE id=old.plan_id AND NOT EXISTS(SELECT 1 FROM receipts WHERE plan_id=old.plan_id)
+                AND NOT EXISTS(SELECT 1 FROM queue_batches WHERE plan_id=old.plan_id);
+        END;
+        CREATE TRIGGER retire_queued_plan AFTER DELETE ON queue_batches WHEN old.plan_id IS NOT NULL BEGIN
+            DELETE FROM receipt_plans WHERE id=old.plan_id AND NOT EXISTS(SELECT 1 FROM receipts WHERE plan_id=old.plan_id)
+                AND NOT EXISTS(SELECT 1 FROM queue_batches WHERE plan_id=old.plan_id);
+        END;
         CREATE TABLE queue_cancellations(pilot INTEGER NOT NULL,start_pos INTEGER NOT NULL,end_pos INTEGER NOT NULL);
         CREATE INDEX cancelled_by_pilot ON queue_cancellations(pilot,start_pos);
         CREATE TABLE storage(location TEXT PRIMARY KEY, stock TEXT NOT NULL) WITHOUT ROWID;
@@ -270,7 +280,7 @@ pub(super) fn initialize(
         CREATE TABLE fuel_depots(system INTEGER PRIMARY KEY,data TEXT NOT NULL);
         CREATE TABLE exchanges(station TEXT NOT NULL PRIMARY KEY, data BLOB NOT NULL);
         CREATE TABLE production_jobs(at_ms INTEGER PRIMARY KEY, data TEXT NOT NULL);
-        INSERT INTO clock VALUES(1,0,0,0);
+        INSERT INTO clock VALUES(1,0,0,0,0);
     ")?;
     tx.execute(
         "INSERT INTO definitions VALUES(1,?)",

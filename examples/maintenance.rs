@@ -16,14 +16,14 @@ fn main() -> anyhow::Result<()> {
             s.advance(now)?;
             let mut batches = vec![Batch {
                 pilot: wave,
-                request_id: "ore".into(),
+                request_id: agentic_space::store::request_id("ore"),
                 actions: STARTER_TRIP.to_vec(),
             }];
             if ice && wave % 2 == 0 {
                 let extract = Action::Cycle(SingleCycle { item: "ice".into() });
                 batches.push(Batch {
                     pilot: 40 + wave / 2,
-                    request_id: "ice".into(),
+                    request_id: agentic_space::store::request_id("ice"),
                     actions: vec![
                         Action::Swap("longhaul".into()),
                         Action::Undock,
@@ -56,7 +56,7 @@ fn main() -> anyhow::Result<()> {
                         }
                         batches.push(Batch {
                             pilot,
-                            request_id: "export".into(),
+                            request_id: agentic_space::store::request_id("export"),
                             actions: vec![
                                 Action::Buy {
                                     item: "maintenance_kit".into(),

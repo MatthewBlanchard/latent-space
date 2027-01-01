@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Node 24. Exercise maximum u64 in storage, JSON and both SDKs.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -44,7 +45,7 @@ try {
   await client.request("subscribe");
   assert.equal(client.pilot(0).credits, max);
   const batch = [{ Frontier: { SupplyFuel: { units: 1, min_price: 1 } } }];
-  await client.queue(0, "overflow", batch);
+  await client.queue(0, testKey("overflow"), batch);
   const until = async (fn) => {
     const deadline = performance.now() + 6000;
     while (!fn()) {

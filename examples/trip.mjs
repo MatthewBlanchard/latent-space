@@ -1,4 +1,4 @@
-import { formatCredits, connect, trip } from "./client.mjs";
+import { requestId, formatCredits, connect, trip } from "./client.mjs";
 
 const client = await connect(process.argv[2] ?? "ws://127.0.0.1:4317/ws", event => {
   if (event.receipt?.pilot !== 0) return;
@@ -13,5 +13,5 @@ function check(pilot) {
   client.close();
 }
 
-await client.request("queue", { batch: { pilot: 0, request_id: "trip-1", actions: trip } });
+await client.request("queue", { batch: { pilot: 0, request_id: requestId(), actions: trip } });
 check((await client.request("subscribe")).pilots[0]);

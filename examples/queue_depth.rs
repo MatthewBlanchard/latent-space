@@ -20,7 +20,7 @@ fn main() -> Result<()> {
                 0,
                 Batch {
                     pilot: 0,
-                    request_id: n.to_string(),
+                    request_id: agentic_space::store::request_id(n.to_string()),
                     actions: b.to_vec(),
                 },
             )?;
