@@ -87,9 +87,10 @@ impl Store {
     ) -> Result<Option<(Vec<EncodedSubmission>, Vec<u8>)>> {
         let window = self.window();
         let mut ids = std::collections::HashSet::with_capacity(batches.len());
-        // Probe every idempotency key in the same snapshot as the append.
+        // Probe idempotency keys in the same snapshot as the append.
         // Otherwise each lookup opens and closes its own read transaction.
         let tx = self.db.transaction()?;
+        let check_prior = receipts::may_exist(&tx, batches)?;
         let mut prior =
             tx.prepare_cached("SELECT 1 FROM receipts WHERE pilot=? AND request_id=?")?;
         let mut plan: Option<&[Action]> = None;
@@ -106,7 +107,8 @@ impl Store {
                 || window.check(&b.request_id).is_err()
                 || r.revision >= i64::MAX as u64
                 || r.queue_end > i64::MAX as u64 - b.actions.len() as u64
-                || (r.queue_end != 0
+                || (check_prior
+                    && r.queue_end != 0
                     && prior.exists(params![b.pilot as i64, receipts::key(&b.request_id)])?)
             {
                 return Ok(None);
@@ -182,6 +184,50 @@ mod tests {
                 actions: vec![Action::Undock, Action::Dock],
             })
             .collect()
+    }
+
+    #[test]
+    fn range_probe_preserves_interior_retries_and_same_group_conflicts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("probe.sqlite");
+        let seed = Store::open(&path)?;
+        seed.db.execute_batch(
+            "WITH RECURSIVE ids(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM ids WHERE i<499)
+             INSERT INTO pilots(id,data) SELECT i,data FROM ids,pilots WHERE id=0;",
+        )?;
+        drop(seed);
+        let mut s = Store::open(&path)?;
+        let mut batches = orders(500);
+        for b in &mut batches {
+            b.request_id = crate::store::test_key("shared");
+        }
+        let original = s.submit_encoded(0, &batches[250..251])?;
+        assert!(!receipts::may_exist(&s.db, &batches[..250])?);
+        assert!(receipts::may_exist(&s.db, &batches)?);
+        assert!(s.stage_burst(0, &batches)?.is_none());
+        let first = s.submit_encoded(0, &batches)?;
+        assert_eq!(first[250], original[0]);
+        assert_eq!(s.cursor(), 500);
+
+        // Even if every key is fresh on entry, the last two requests can
+        // encounter a key inserted by the first pilot in this transaction.
+        for b in &mut batches {
+            b.request_id = crate::store::test_key("again");
+        }
+        batches[498].pilot = 0;
+        batches[499].pilot = 0;
+        batches[499].actions.pop();
+        assert!(!receipts::may_exist(&s.db, &batches)?);
+        assert!(s.stage_burst(0, &batches)?.is_none());
+        let replies = s.submit_encoded(0, &batches)?;
+        assert_eq!(replies[0], replies[498]);
+        assert_eq!(replies[499], Submission::Conflict);
+        assert_eq!(s.cursor(), 998);
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.submit_encoded(0, &batches)?, replies);
+        assert_eq!(s.cursor(), 998);
+        Ok(())
     }
 
     #[test]
