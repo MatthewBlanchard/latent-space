@@ -38,6 +38,12 @@ public final class LatentSpace implements AutoCloseable {
         return reply.get("result");
     }
 
+    // Gson's JsonObject adapter rejects JsonNull before the caller can
+    // distinguish an absent account, contract or order from a bad reply.
+    private <T> T decode(JsonElement result, Class<T> type) {
+        return result.isJsonNull() ? null : gson.fromJson(result, type);
+    }
+
     public void close() throws IOException {
         try (output; input) {
             input.flush();

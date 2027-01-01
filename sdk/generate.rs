@@ -370,7 +370,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
             "    public {cs_return} {pascal}Typed({managed_sig}) => {pascal}({args}).Deserialize<{cs_return}>();\n"
         );
         java += &format!(
-            "    public {java_return} {camel}Typed({managed_sig}) throws IOException {{ return gson.fromJson({camel}({args}), {java_return}.class); }}\n"
+            "    public {java_return} {camel}Typed({managed_sig}) throws IOException {{ return decode({camel}({args}), {java_return}.class); }}\n"
         );
         let php_sig = dollars.trim_start_matches(", ");
         let mut spellings = serde_json::Map::new();

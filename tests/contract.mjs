@@ -2,14 +2,19 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 
 // Validate the wire (including omission vs null) outside the gameplay hot path.
-function check(api, type, value, path) {
+export function check(api, type, value, path, associative=false) {
+  if (api.unions[type]) {
+    const variant = api.unions[type].find(v => v===typeof value || (typeof value==="object" && api.models[v]));
+    assert.ok(variant,path);
+    return check(api,variant,value,path,associative);
+  }
   if (type.endsWith("?")) {
-    if (value != null) check(api,type.slice(0,-1),value,path);
+    if (value != null) check(api,type.slice(0,-1),value,path,associative);
     return;
   }
   if (type.endsWith("[]")) {
     assert.ok(Array.isArray(value),path);
-    value.forEach((v,i)=>check(api,type.slice(0,-2),v,path+"["+i+"]"));
+    value.forEach((v,i)=>check(api,type.slice(0,-2),v,path+"["+i+"]",associative));
     return;
   }
   if (type==="json") return assert.notEqual(value,undefined,path);
@@ -18,10 +23,12 @@ function check(api, type, value, path) {
   if (type==="float") return assert.ok(Number.isFinite(value),path);
   if (type==="string") return assert.equal(typeof value,"string",path);
   if (type==="bool") return assert.equal(typeof value,"boolean",path);
+  // PHP associative decoding represents empty dictionaries as empty arrays.
+  if (associative && type==="object" && Array.isArray(value) && !value.length) return;
   assert.ok(value && typeof value==="object" && !Array.isArray(value),path);
   if (type==="object") return;
   for (const [key,child] of Object.entries(api.models[type]))
-    check(api,child,value[key],path+"."+key);
+    check(api,child,value[key],path+"."+key,associative);
 }
 
 export async function contract(cwd,api,target,sandbox) {
