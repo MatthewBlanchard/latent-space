@@ -2404,3 +2404,24 @@ Both samples ended before routine expiry. Use the sustained run to measure
 cleanup costs. The progress report includes the latest and peak retained
 receipt counts sampled at the end of each wave. Final verification checks
 each cohort after restart.
+
+### First natural expiry cycles on SSD
+
+The first 14 completed waves of the 24-hour paced TLS run on 89c3eff
+covered 1,141.43 active seconds. The same 100 subscribed Orgs submitted
+140,000 orders. Waves 11–14 each ended with 110,000 receipts. A read-only
+sample during wave 14 found eleven groups of 10,000, aged 31–847 seconds,
+and 8.14 MB of receipt, plan and related index pages including live queues.
+SQLite plus WAL measured 29.69 MB after wave 11 and 30.28 MB after wave 14.
+These early observations do not establish a long-term size ceiling.
+
+Worst wave receipt p95 / p99 was 38.24 / 49.36 ms. The slowest individual
+receipt took 51.04 ms. All queues drained. Server CPU was 117.19 seconds,
+peak RSS 120.90 MiB, process writes 2,025.41 MB (4.60 TB per 30 days),
+write calls 724.41 MB, growth 27.53 MB and application traffic 1.50 MB in
+and 237.56 MB out. These active-wave counters exclude setup, time between
+waves, transport overhead and final restart verification.
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First 14 waves | 49.06 | 440.52 | 661.30 | 2.06 | 437.43 | 1.03 | 218.72 | 110.39 |
