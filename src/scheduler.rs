@@ -181,6 +181,10 @@ impl Deadlines {
             Backend::Buckets(b) => b.peek().copied(),
         }
     }
+    pub(crate) fn short_tail(&self, now: u64, limit: usize) -> bool {
+        // Only the ordinary tree offers ordered lookahead without popping.
+        matches!(&self.0, Backend::Tree(t) if t.iter().rev().nth(limit).is_none_or(|Reverse((at, ..))| *at != now))
+    }
     pub fn pop_last(&mut self) -> Option<Key> {
         match &mut self.0 {
             Backend::Worker(i, t) => {

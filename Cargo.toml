@@ -46,6 +46,10 @@ codegen-units = 1
 name = "deadlines"
 required-features = ["scheduler-bench"]
 
+[[example]]
+name = "settlements"
+required-features = ["admission-timing"]
+
 [build-dependencies]
 cc = { version = "1", optional = true }
 pkg-config = { version = "0.3", optional = true }

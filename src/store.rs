@@ -612,7 +612,7 @@ impl Store {
                 let mut bins = std::collections::BTreeSet::new();
                 let mut history = history::History::default();
                 let mut field = extraction::Cycle::default();
-                let mut remaining = 512;
+                let mut remaining: usize = 512;
                 while remaining > 0 {
                     remaining -= 1;
                     // NPC completions, player jobs, then pilot actions at a shared deadline.
@@ -682,7 +682,7 @@ impl Store {
                     }
                     if waves && remaining + 1 >= workers::MIN_BATCH && workers::ready(w) {
                         let batch = workers::run(w, remaining + 1, *cursor, streaming)?;
-                        remaining -= batch.len() - 1;
+                        remaining = remaining.saturating_sub(batch.len() - 1);
                         for result in batch {
                             *cursor += 1;
                             pilots.insert(result.id);

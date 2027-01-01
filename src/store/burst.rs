@@ -407,4 +407,93 @@ mod tests {
         assert_eq!(s.cursor(), 500);
         Ok(())
     }
+
+    fn seed_wave(path: &std::path::Path) -> Result<()> {
+        let seed = Store::open(path)?;
+        seed.db.execute_batch(
+            "WITH RECURSIVE ids(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM ids WHERE i<576)
+             INSERT INTO pilots(id,data) SELECT i,data FROM ids,pilots WHERE id=0;",
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn tail_never_includes_the_next_deadline_even_during_catch_up() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("catch-up.sqlite");
+        seed_wave(&path)?;
+        let mut s = Store::open(path)?;
+        let batches = orders(535);
+        s.submit_encoded(0, &batches[..534])?;
+        s.submit_encoded(1, &batches[534..])?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.on_results(move |rows| tx.send(rows.len()).unwrap());
+        s.advance(s.due().unwrap() + 1)?;
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [534, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn large_synchronized_wave_keeps_the_normal_commit_boundary() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("large.sqlite");
+        seed_wave(&path)?;
+        let mut s = Store::open(path)?;
+        s.submit_encoded(0, &orders(577))?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.on_results(move |rows| tx.send(rows.len()).unwrap());
+        s.advance(s.due().unwrap())?;
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [512, 65]);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_tail_of_due_wave_recovers_only_the_unsettled_pilot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("due.sqlite");
+        seed_wave(&path)?;
+        let mut s = Store::open(&path)?;
+        let batches = orders(577);
+        let mut accepted = s.submit_encoded(0, &batches[..576])?;
+        accepted.extend(s.submit_encoded(1, &batches[576..])?);
+        assert!(
+            accepted
+                .iter()
+                .all(|r| matches!(r, Submission::Accepted(_)))
+        );
+        let at = s.due().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.on_results(move |rows| {
+            tx.send(rows.iter().map(|r| r.0).collect::<Vec<_>>())
+                .unwrap()
+        });
+        s.db.execute_batch(
+            "CREATE TEMP TRIGGER fail_tail BEFORE UPDATE ON clock WHEN NEW.cursor > 1153
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )?;
+        assert!(s.advance(at + 1).is_err());
+        assert_eq!(s.cursor(), 1153);
+        assert_eq!(rx.try_recv()?, (0..576).collect::<Vec<_>>());
+        assert!(rx.try_recv().is_err());
+        assert!(s.event(1154)?.is_none());
+        let partial = s.state();
+        drop(s);
+
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.state(), partial);
+        assert_eq!(s.due(), Some(at + 1));
+        s.advance(at + 1)?;
+        assert_eq!(s.cursor(), 1154);
+        let tail = wire::decode(&s.event(1154)?.unwrap())?;
+        assert_eq!(tail["receipt"]["pilot"], 576);
+        assert_eq!(tail["receipt"]["at_ms"], at + 1);
+        assert_eq!(s.submit_encoded(at + 1, &batches)?, accepted);
+        s.advance(s.due().unwrap() + 1)?;
+        assert_eq!(s.cursor(), 1731);
+        assert_eq!(s.due(), None);
+        let finished = s.state();
+        drop(s);
+        assert_eq!(Store::open(&path)?.state(), finished);
+        Ok(())
+    }
 }
