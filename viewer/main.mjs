@@ -3,6 +3,8 @@ import { updateRoster } from "./access.mjs";
 import { fleet } from "/examples/fleet.mjs";
 import { createMap } from "./map.mjs";
 import { tactical } from "./tactical.mjs";
+import { pages } from "./lists.mjs";
+const lists = { ships: pages("ships", 100), queue: pages("queue", 30), orders: pages("orders", 30) };
 const scope = tactical();
 document.getElementById("tactical").addEventListener("close", () => schedule(true));
 const $ = (id) => document.getElementById(id);
@@ -113,19 +115,21 @@ const colors = [
   "#7acada",
   "#5986e5",
 ];
-function marketOrders(point, limit) {
-  const orders = point.market?.orders ?? [];
+function marketOrders(point) {
+  const rows = point.market?.orders ?? [];
+  const orders = view === "market"
+    ? { rows, controls: "" }
+    : lists.orders.read(rows, id + "/" + point.id);
   return section(
     "Market orders",
-    orders
-      .slice(0, limit)
+    orders.controls + (orders.rows
       .map((o) =>
         stat(
           (o.buy ? "Bid · " : "Ask · ") + title(o.item),
           o.units + " × " + formatCredits(o.price) + " cr",
         ),
       )
-      .join("") || note("No open orders"),
+      .join("") || note("No open orders")),
   );
 }
 function places(s) {
@@ -178,7 +182,7 @@ function places(s) {
           .map(([id, line]) => stat(title(line.facility) + " · Pilot " + id,
             formatCredits(line.rent) + " cr · Level " + line.level))
           .join(""));
-      html += marketOrders(point, 30);
+      html += marketOrders(point);
     } else if (point.kind === "fuel_depot") {
       html += section("Fuel",
         stat("Available", point.stock + " / " + point.capacity) +
@@ -311,6 +315,8 @@ function shipPanel() {
       filter.toLowerCase(),
     ),
   );
+  const roster = lists.ships.read(rows, filter);
+  const queue = q.length ? lists.queue.read(q, pilot) : null;
   let html =
     '<div class="between"><h2>My ships</h2><small>' +
     ships.size +
@@ -321,8 +327,7 @@ function shipPanel() {
         '">'
       : "") +
     '<div class="list">' +
-    rows
-      .slice(0, 100)
+    roster.rows
       .map(
         ([i, v]) =>
           '<button class="row ' +
@@ -352,9 +357,8 @@ function shipPanel() {
           "</strong></button>",
       )
       .join("") +
-    "</div>";
-  if (rows.length > 100)
-    html += note("Showing 100 ships. Narrow the search to see more.");
+    "</div>" + roster.controls;
+  if (!rows.length) html += note("No matching ships.");
   if (!p) return html;
   return (
     html +
@@ -387,9 +391,8 @@ function shipPanel() {
       "Action queue · " + (shared ? p.pending : q.length),
       (p.paused ? note("Paused · " + fmt(p.failure ?? "Operator hold")) : "") +
         (q.length
-          ? '<ol class="queue">' +
-            q
-              .slice(0, 30)
+          ? queue.controls + '<ol class="queue" start="' + queue.start + '">' +
+            queue.rows
               .map((a) => "<li>" + esc(action(a)) + "</li>")
               .join("") +
             "</ol>"
@@ -631,7 +634,12 @@ $("panel").oninput = (e) => {
 };
 document.onclick = (e) => {
   const data = e.target.closest("button")?.dataset ?? {};
-  if (data.scope !== undefined) scope.open(+data.scope);
+  if (data.page !== undefined) {
+    lists[data.page].move(Number(data.step));
+    const list = $("panel").querySelector(".list");
+    if (data.page === "ships" && list) list.scrollTop = 0;
+    schedule();
+  } else if (data.scope !== undefined) scope.open(+data.scope);
   else if (data.go !== undefined) go(+data.go);
   else if (data.poi) showPlace(data.poi);
   else if (data.pilot !== undefined) {
@@ -645,12 +653,15 @@ $("search").oninput = (e) => {
     result = $("matches");
   result.hidden = !q;
   if (!game || !q) return;
-  let list = [];
+  const list = [];
   for (const s of game.galaxy.systems) {
-    if (s.name.toLowerCase().includes(q) || String(s.id) === q)
-      list.push('<button data-go="' + s.id + '">' + esc(s.name) + "</button>");
-    if (list.length === 7) break;
+    const name = s.name.toLowerCase();
+    if (!name.includes(q) && String(s.id) !== q) continue;
+    const row = '<button data-go="' + s.id + '">' + esc(s.name) + "</button>";
+    if (String(s.id) === q || name === q) list.unshift(row);
+    else list.push(row);
   }
+  result.scrollTop = 0;
   result.innerHTML = list.join("") || note("No matching system");
 };
 $("search").onkeydown = (e) => {

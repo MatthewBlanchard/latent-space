@@ -368,7 +368,7 @@ struct Presence {
     pilots: BTreeSet<usize>,
     orgs: BTreeMap<usize, usize>,
     // Encoded array only. Resource changes can reuse it without walking pilots.
-    contacts: Option<Vec<u8>>,
+    contacts: Option<(&'static str, Vec<u8>)>,
 }
 
 #[derive(Default)]
@@ -433,7 +433,6 @@ impl Sensors {
             let tracks: BTreeMap<_, _> = cell
                 .pilots
                 .iter()
-                .take(32)
                 .filter_map(|&id| {
                     let p = &w.pilots[id].record;
                     let profile = p.profile.as_ref()?;
@@ -442,18 +441,37 @@ impl Sensors {
                 })
                 .collect();
             let contacts = cell.contacts.get_or_insert_with(|| {
-                let rows = cell
-                    .pilots
-                    .iter()
-                    .take(32)
-                    .map(|&id| {
-                        let p = &w.pilots[id].record;
-                        (id, p.place, &p.ship)
-                    })
-                    .collect::<Vec<_>>();
+                // Fleets often travel together. Encode consecutive equal hulls
+                // at one place once, keeping every ID and the public row order.
+                let mut runs: Vec<(usize, usize, Place, &str)> = Vec::new();
+                for &id in &cell.pilots {
+                    let p = &w.pilots[id].record;
+                    if let Some((_, last, place, ship)) = runs.last_mut()
+                        && *last + 1 == id
+                        && *place == p.place
+                        && *ship == p.ship
+                    {
+                        *last = id;
+                    } else {
+                        runs.push((id, id, p.place, &p.ship));
+                    }
+                }
                 let mut out = Vec::new();
-                crate::wire::write(&mut out, &json!(rows));
-                out
+                if runs.len() * 2 <= cell.pilots.len() {
+                    crate::wire::write(&mut out, &json!(runs));
+                    ("contactRuns", out)
+                } else {
+                    let rows = cell
+                        .pilots
+                        .iter()
+                        .map(|&id| {
+                            let p = &w.pilots[id].record;
+                            (id, p.place, &p.ship)
+                        })
+                        .collect::<Vec<_>>();
+                    crate::wire::write(&mut out, &json!(rows));
+                    ("contacts", out)
+                }
             });
             // Survey access is the sole private dimension of observation().
             // Never retain audience-specific data between commits.
@@ -466,7 +484,7 @@ impl Sensors {
                     for (k, v) in v.as_object().unwrap() {
                         record.field(k, v);
                     }
-                    record.encoded("contacts", contacts);
+                    record.encoded(contacts.0, &contacts.1);
                     if !tracks.is_empty() {
                         record.field("tracks", &json!(tracks));
                     }
@@ -511,10 +529,13 @@ mod tests {
         assert_eq!(first[0].2.as_ptr(), first[3].2.as_ptr());
         assert!(unpack(&first[0].2).get("discovery").is_none());
         assert!(unpack(&first[2].2).get("discovery").is_some());
-        let before = sensors.here[&0].contacts.as_ref().unwrap().as_ptr();
+        let before = sensors.here[&0].contacts.as_ref().unwrap().1.as_ptr();
         *w.field.get_mut("ore").unwrap() -= 1;
         let next = sensors.refresh(&w, [], BTreeSet::from([0]));
-        assert_eq!(before, sensors.here[&0].contacts.as_ref().unwrap().as_ptr());
+        assert_eq!(
+            before,
+            sensors.here[&0].contacts.as_ref().unwrap().1.as_ptr()
+        );
         assert_ne!(
             unpack(&first[0].2)["remaining"],
             unpack(&next[0].2)["remaining"]
@@ -538,6 +559,35 @@ mod tests {
     }
 
     #[test]
+    fn crowded_system_includes_late_arrivals_and_tracks_until_they_dock() {
+        let mut w = World::new(vec![Pilot::new(0); 101]);
+        for p in &mut w.pilots {
+            p.record.docked = false;
+        }
+        let visitor = &mut w.pilots[100].record;
+        visitor.org = 1;
+        visitor.place = Place::Field;
+        visitor.profile_mut().damage = 7;
+        let mut sensors = Sensors::default();
+        sensors.refresh(&w, 0..100, BTreeSet::new());
+        let read = |rows: &[crate::store::SensorUpdate]| {
+            let body = &rows.iter().find(|u| u.0 == 0).unwrap().2;
+            crate::wire::decode(&[&[crate::wire::PACKET], body.as_ref()].concat()).unwrap()
+        };
+        let view = read(&sensors.refresh(&w, [100], BTreeSet::new()));
+        assert_eq!(view["count"], 101);
+        assert_eq!(view["contactRuns"][0][1], 99);
+        assert_eq!(view["contactRuns"][1][0], 100);
+        assert_eq!(view["contactRuns"][1][2], "Field");
+        assert_eq!(view["tracks"]["100"][1], 7);
+        w.pilots[100].record.docked = true;
+        let view = read(&sensors.refresh(&w, [100], BTreeSet::new()));
+        assert_eq!(view["contactRuns"].as_array().unwrap().len(), 1);
+        assert_eq!(view["count"], 100);
+        assert!(view["tracks"].get("100").is_none());
+    }
+
+    #[test]
     #[ignore = "release sensor benchmark"]
     fn sensor_fanout() {
         use std::{hint::black_box, time::Instant};
@@ -546,7 +596,7 @@ mod tests {
             p.record.docked = false;
             p.record.org = id / 100;
         }
-        for count in [0, 1, 100] {
+        for count in [0, 1, 5, 10, 100] {
             let mut sensors = Sensors::default();
             sensors.refresh(&w, 0..count * 100, BTreeSet::new());
             let start = Instant::now();
@@ -559,7 +609,7 @@ mod tests {
             let bytes = sensors
                 .here
                 .get(&0)
-                .map_or(0, |p| p.contacts.as_ref().unwrap().capacity());
+                .map_or(0, |p| p.contacts.as_ref().unwrap().1.capacity());
             println!(
                 "orgs={count} refreshes=1000 contact_capacity={bytes} elapsed_us={}",
                 start.elapsed().as_micros()
