@@ -190,6 +190,8 @@ small {
   height: 1.5px;
 }
 #matches {
+  max-height: 45vh;
+  overflow-y: auto;
   padding: 5px;
   background: #141a1e;
   border-radius: 2px;
@@ -763,3 +765,6 @@ header nav [aria-selected="true"] {
   header nav button { flex: 1; }
   main, .report { height: calc(100dvh - 96px); }
 }
+.pager { margin-block: 8px; font-size: 13px; }
+.pager button { color: var(--accent); }
+.pager button:disabled { opacity: .4; cursor: default; }

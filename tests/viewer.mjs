@@ -4,8 +4,29 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import assert from "node:assert/strict";
+import { pages } from "../viewer/lists.mjs";
 import { berths } from "../viewer/traffic.mjs";
 import { planeCamera } from "../viewer/map.mjs";
+
+for (const [name, size, count] of [["orders", 30, 4096], ["queue", 30, 61], ["ships", 100, 10000]]) {
+  const list = pages(name, size);
+  const items = Array.from({length:count}, (_, id) => id);
+  const seen = [];
+  for (let i = 0; i < count; i += size) {
+    const page = list.read(items, "first");
+    assert.equal(page.start, i + 1);
+    assert.ok(page.controls.includes("of " + count));
+    seen.push(...page.rows);
+    list.move(1);
+  }
+  assert.deepEqual(seen, items);
+  assert.equal(list.read(items, "first").rows.at(-1), count - 1);
+  list.move(-1);
+  assert.equal(list.read(items, "first").start, (Math.ceil(count / size) - 2) * size + 1);
+  assert.equal(list.read(items, "second").start, 1);
+  list.move(1);
+  assert.deepEqual(list.read([42], "second"), {rows:[42], start:1, controls:""});
+}
 
 for (const count of [1, 2, 100, 500]) {
   const ships = Array.from({ length: count }, (_, pilot) => ({
@@ -86,7 +107,7 @@ try {
   for (const module of ["money", "wire", "fields", "block", "client", "galaxy"]) {
     assert.ok((await fetch(new URL("/examples/" + module + ".mjs", home.url))).ok);
   }
-  for (const module of ["main", "map", "orbit", "skybox", "traffic", "start", "access"]) {
+  for (const module of ["main", "lists", "map", "orbit", "skybox", "traffic", "start", "access"]) {
     const asset = await fetch(new URL("/viewer/" + module + ".mjs", home.url));
     assert.ok(asset.ok);
     const file = dir + "/" + module + ".mjs";
