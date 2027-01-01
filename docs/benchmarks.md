@@ -2918,9 +2918,9 @@ The existing per-wave p95 target is unchanged.
 
 At normal speed a shared server can use the next scheduled pilot deadline
 as its wake time. Starting with the earliest event of any kind, inspect at
-most 513 pilot deadlines in order. Stop within 47 ms and aim to fit one
-512-action transaction. If the 513th pilot shares a deadline with the
-512th, prefer the preceding distinct time. Large simultaneous groups
+most 1,025 pilot deadlines in order. Stop within 47 ms and aim to fit one
+1,024-action transaction. If the 1,025th pilot shares a deadline with the
+1,024th, prefer the preceding distinct time. Large simultaneous groups
 still start at their actual deadline. The estimate excludes jobs,
 weapons and newly scheduled work. The writer still checks all queues,
 uses the original deadlines and ordering, and limits transaction size.
@@ -2959,7 +2959,7 @@ measures elapsed time inside the writer, including all commits in that
 call. Acknowledgment measures writer entry to durable callback.
 These are separate from end-to-end SDK latency.
 
-Local tmpfs release comparison with ten seeds, alternating order per
+Initial 512-action limit at e9065b0 on local tmpfs with ten seeds, alternating order per
 seed. All 30 pairs matched after restart with no pending pilot actions.
 The table shows medians. CPU covers the process including restart and
 hashing. Wall time and write calls cover admissions and advances only.
@@ -2995,3 +2995,49 @@ wake, including recalculations on incoming orders. CPU attribution
 requires a separate profile. Write call savings stayed below 1%.
 The burst changed neither commits nor write volume. An isolated SSD
 comparison is needed to establish the impact of fewer syncs.
+
+#### Raising the settlement limit to 1,024
+
+Use the same fixture and commands above. For the control, build the
+timers example on e9065b0 with the current timing instrumentation copied
+in. Run that binary for `grid` (512 actions per transaction) and the
+current binary for `next` (1,024). Running both variants on a single
+build isolates only the wake policy. Neither policy changes the
+10,000-order admission limit. The wider limit also applies to local
+settlement and to catch-up before commands.
+
+Local tmpfs medians across ten paired seeds. All 30 recovered state and
+replay digest pairs matched, with no pending pilot actions. Wake + work
+measures the simulated wake delay from the earliest deadline plus elapsed
+time inside advance. The benchmark reports the 99th percentile using
+zero-based index floor(0.99 × sample count), which is the maximum for
+the short burst runs. This includes multiple commits when due work
+exceeds the limit and excludes subscriber delivery and real disk sync.
+
+| Group / timer | Wall / CPU s | Peak KiB | Commits | Write calls MB | Ack p95 / p99 ms | Advance p95 / p99 ms | Wake + work p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 grid | 0.854 / 1.014 | 52282 | 1149.5 | 48.24 | 0.86 / 0.98 | 2.54 / 3.42 | 51.93 |
+| 100 next | 0.862 / 1.015 | 53798 | 1054.5 | 47.49 | 0.86 / 0.97 | 2.63 / 3.64 | 50.78 |
+| 200 grid | 0.849 / 1.009 | 51970 | 1233 | 46.41 | 1.48 / 1.60 | 2.53 / 3.68 | 51.59 |
+| 200 next | 0.836 / 0.998 | 53438 | 919 | 44.19 | 1.55 / 1.70 | 2.65 / 3.74 | 50.18 |
+| Burst grid | 0.842 / 1.118 | 51732 | 448 | 33.19 | 5.28 / 5.28 | 34.07 / 47.81 | 78.45 |
+| Burst next | 0.793 / 1.051 | 54436 | 257 | 31.55 | 4.99 / 4.99 | 32.72 / 42.32 | 43.82 |
+
+Approximate activity rates per measured wall second, as above.
+
+| Group / timer | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 grid | 4683 | 42051 | 63126 | 197 | 41756 | 98 | 20878 | 10537 |
+| 100 next | 4642 | 41680 | 62569 | 195 | 41388 | 97 | 20694 | 10444 |
+| 200 grid | 4710 | 42294 | 63490 | 198 | 41997 | 99 | 20999 | 10598 |
+| 200 next | 4785 | 42967 | 64501 | 201 | 42665 | 100 | 21333 | 10767 |
+| Burst grid | 4748 | 42635 | 64003 | 199 | 42336 | 100 | 21168 | 10684 |
+| Burst next | 5047 | 45320 | 68033 | 212 | 45002 | 106 | 22501 | 11356 |
+
+Median commits fell by 8.3%, 25.5% and 42.6%. Write call bytes fell by
+1.6%, 4.8% and 4.9%. The wider transaction holds more results until
+publication. Peak RSS rose by 1.4–2.6 MiB and paced advance p99 rose
+by 0.06–0.22 ms. One burst control reached 101.72 ms wake + work and
+the highest candidate value was 69.37 ms. A separate trial letting small
+groups wait 65 ms raised median paced wake + work p99 from about 52 to
+68 ms, so the 47 ms cap remains. Actual SSD costs remain unverified.

@@ -43,7 +43,7 @@ fn commit(tx: rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 pub const COMMIT_LIMIT: usize = 10_000;
-const SETTLEMENT_LIMIT: usize = 512;
+const SETTLEMENT_LIMIT: usize = 1024;
 
 // A timer is only a wake hint. Avoid cutting a group of identical pilot
 // deadlines across commits when an earlier group can settle on its own.
@@ -1298,6 +1298,52 @@ mod tests {
         );
         assert_eq!(grouped_wake(12, full.chain(std::iter::repeat(12))), 12);
     }
+    #[test]
+    fn failed_settlement_tail_restarts_after_the_last_full_commit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("settlement.sqlite");
+        let seed = Store::open(&path)?;
+        seed.db.execute_batch(&format!(
+            "WITH RECURSIVE ids(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM ids WHERE i<{SETTLEMENT_LIMIT})
+             INSERT INTO pilots(id,data) SELECT i,data FROM ids,pilots WHERE id=0;"
+        ))?;
+        drop(seed);
+        let mut s = Store::open(&path)?;
+        let orders: Vec<_> = (0..=SETTLEMENT_LIMIT)
+            .map(|pilot| Batch {
+                pilot,
+                request_id: test_key("shared"),
+                actions: vec![Action::Undock],
+            })
+            .collect();
+        let replies = s.submit_encoded(0, &orders)?;
+        assert!(replies.iter().all(|r| matches!(r, Submission::Accepted(_))));
+        let at = s.due().unwrap();
+        assert_eq!(s.next_wake(), Some(at));
+        let committed = s.cursor() + SETTLEMENT_LIMIT as i64;
+        s.db.execute_batch(&format!(
+            "CREATE TEMP TRIGGER fail_tail BEFORE UPDATE ON clock WHEN NEW.cursor>{committed}
+             BEGIN SELECT RAISE(ABORT,'tail'); END;"
+        ))?;
+        assert!(s.advance(at).is_err());
+        assert_eq!(s.cursor(), committed);
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.cursor(), committed);
+        assert_eq!(s.due(), Some(at));
+        assert!(s.event(committed + 1)?.is_none());
+        s.advance(at)?;
+        assert_eq!(s.submit_encoded(at, &orders)?, replies);
+        assert_eq!(s.cursor(), committed + 1);
+        assert!(
+            s.world
+                .pilots
+                .iter()
+                .all(|p| p.pending() == 0 && !p.record.docked)
+        );
+        Ok(())
+    }
+
     #[test]
     fn devourer_meals_are_atomic_and_resume_after_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;

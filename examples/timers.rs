@@ -72,6 +72,7 @@ fn main() -> Result<()> {
     }
     // Paced submissions above already catch up every 10 or 20 ms.
     let mut delay = vec![];
+    let mut wake_and_work = vec![];
     while let Some(first) = store.due().filter(|x| *x <= 90000) {
         let grid = first.next_multiple_of(50);
         let at = match variant.as_str() {
@@ -83,10 +84,13 @@ fn main() -> Result<()> {
         delay.push(at - first);
         let t = Instant::now();
         store.advance(at)?;
-        times.push(t.elapsed().as_micros());
+        let work = t.elapsed().as_micros();
+        times.push(work);
+        wake_and_work.push(work + u128::from(at - first) * 1000);
     }
     let wall = start.elapsed().as_secs_f64();
     delay.sort_unstable();
+    wake_and_work.sort_unstable();
 
     let (commits, _) = take_commit_timing();
     let writes = meter("/proc/self/io", "wchar:")? - old;
@@ -122,6 +126,10 @@ fn main() -> Result<()> {
     times.sort_unstable();
     replies.sort_unstable();
     let pct = |v: &[u128], p: usize| v[(v.len() * p).div_ceil(100) - 1];
+    eprintln!(
+        "wake plus advance p99 us {}",
+        wake_and_work[wake_and_work.len() * 99 / 100]
+    );
     print!(
         "seed={seed} variant={variant} wake_p95={} ",
         delay[delay.len() * 95 / 100]
