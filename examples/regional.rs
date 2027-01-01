@@ -56,7 +56,7 @@ fn main() -> Result<()> {
     ensure!(routes.len() == 1000);
     tx.execute("DELETE FROM pilots", [])?;
     {
-        let mut stmt=tx.prepare("INSERT INTO pilots VALUES(?,json_set(?, '$.org', ?, '$.profile.system', ?, '$.credits',10000, '$.profile.fitted','scanner'),NULL,NULL)")?;
+        let mut stmt=tx.prepare("INSERT INTO pilots(id,data,due_ms,ordinal) VALUES(?,json_set(?, '$.org', ?, '$.profile.system', ?, '$.credits',10000, '$.profile.fitted','scanner'),NULL,NULL)")?;
         for id in 0..10000 {
             stmt.execute(params![
                 id as i64,

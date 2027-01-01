@@ -227,6 +227,41 @@ mod tests {
     }
 
     #[test]
+    fn cached_commit_and_prune_rebind_after_failed_delete() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("prune.sqlite");
+        let mut s = Store::open(&path)?;
+        let append = |s: &mut Store, end| {
+            s.persist(|db, _, cursor| {
+                let mut history = History::default();
+                while *cursor < end {
+                    *cursor += 1;
+                    history.push(db, *cursor, &wire::encode(&json!({"cursor":*cursor})))?;
+                }
+                history.flush(db, *cursor)
+            })
+        };
+        // Warm both statements before crossing the first physical block boundary.
+        let first = schema::HISTORY + 1;
+        append(&mut s, first)?;
+        s.db.execute_batch("CREATE TEMP TRIGGER fail BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'prune failure'); END;")?;
+        let second = schema::HISTORY + MAX_EVENTS;
+        assert!(append(&mut s, second).is_err());
+        assert_eq!(s.cursor(), first);
+        assert!(s.event(2)?.is_some());
+        assert!(s.event(second)?.is_none());
+        s.db.execute_batch("DROP TRIGGER fail")?;
+        append(&mut s, second)?;
+        append(&mut s, second + MAX_EVENTS)?;
+        drop(s);
+        let restored = Store::open(&path)?;
+        assert_eq!(restored.cursor(), second + MAX_EVENTS);
+        assert!(restored.event(2 * MAX_EVENTS)?.is_none());
+        assert!(restored.event(2 * MAX_EVENTS + 1)?.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn packed_completion_bytes_survive_backup_and_resume() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("original.sqlite");

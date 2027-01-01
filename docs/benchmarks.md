@@ -2425,3 +2425,39 @@ waves, transport overhead and final restart verification.
 | Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | First 14 waves | 49.06 | 440.52 | 661.30 | 2.06 | 437.43 | 1.03 | 218.72 | 110.39 |
+
+### Reusing the clock and replay cleanup statements
+
+The writer prepares the same clock update on every commit and deletes
+old replay blocks after the visible cursor exceeds 100,000. Reuse those
+two SQLite statements on the writer connection. Each execution binds
+the current parameters and still checks the previous cursor and pending
+admission log. FULL synchronization, transaction boundaries, replay
+retention and the on-disk format are unchanged.
+
+For sparse admissions on Linux, run
+`cargo run --release --locked --features fleet-bench --example scattered`.
+For the parent (470acee), use the same example and corrected fixture.
+The test seeds 100 Orgs with 100 pilots each. It completes a common
+undock, then measures 10,000 individual, durable queue appends with the
+simulation clock held fixed. The first case appends to one pilot per
+Org. The second rotates across all pilots. Each case compares state
+before and after restart. There are no connections or subscribers.
+This measures the writer alone. It stops before the replay limit.
+
+Local i5-12600K, release, tmpfs, two trials in opposite order. The same
+machine ran the SSD soak. Total time sums the individual submission
+durations in microseconds. The table reports milliseconds for the sum.
+Write calls use Linux wchar. This test cannot measure physical writes.
+
+| Pilot selection | Build | Total ms | p95 µs | p99 µs | Write calls MB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Fixed | Parent | 186.33 / 195.75 | 35 / 36 | 39 / 42 | 95.36 |
+| Fixed | Cached | 172.35 / 176.02 | 34 / 35 | 40 / 41 | 95.36 |
+| Rotating | Parent | 222.86 / 229.28 | 39 / 40 | 43 / 47 | 98.65 |
+| Rotating | Cached | 200.95 / 205.41 | 37 / 38 | 41 / 44 | 98.65 |
+
+A separate experiment raised the packed row span from 25 to 100 pilots.
+With statement reuse, rotating submissions took 244.19 / 239.62 ms
+and wrote 95.95 MB. The larger span saved bytes at the expense of
+scattered updates. The server retains the 25-pilot layout.

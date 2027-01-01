@@ -512,8 +512,9 @@ impl Store {
             if cursor == self.cursor {
                 return Ok(());
             }
-            let changed = tx.execute(
+            let changed = tx.prepare_cached(
                 "UPDATE clock SET now_ms=?,sequence=?,cursor=? WHERE id=1 AND cursor=? AND NOT EXISTS(SELECT 1 FROM admission_log)",
+            )?.execute(
                 params![
                     i64::try_from(self.world.now)?,
                     i64::try_from(self.world.sequence)?,
@@ -523,7 +524,8 @@ impl Store {
             )?;
             ensure!(changed == 1, "stale world cursor");
             if cursor > schema::HISTORY {
-                tx.execute("DELETE FROM events WHERE id<=?", [cursor - schema::HISTORY])?;
+                tx.prepare_cached("DELETE FROM events WHERE id<=?")?
+                    .execute([cursor - schema::HISTORY])?;
             }
             tx.commit()?;
             Ok(())
