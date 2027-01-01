@@ -43,8 +43,55 @@ pub enum Submission<T = Value> {
 
 pub type EncodedSubmission = Submission<Vec<u8>>;
 
+// Cluster shared fleet keys together. SDK-generated keys are random, so
+// keep those local to a pilot instead. SQLite compares BLOBs separately
+// from TEXT, including text with embedded NULs. The full pilot column is
+// always part of the primary key. The prefix only affects locality.
+enum ReceiptKey<'a> {
+    Text(&'a str),
+    Packed([u8; 20]),
+}
+
+fn receipt_key(pilot: usize, id: &str) -> ReceiptKey<'_> {
+    if id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        let mut key = [0; 20];
+        key[..4].copy_from_slice(&(pilot as u32).to_be_bytes());
+        key[4..].copy_from_slice(&u128::from_str_radix(id, 16).unwrap().to_be_bytes());
+        ReceiptKey::Packed(key)
+    } else {
+        ReceiptKey::Text(id)
+    }
+}
+
+impl rusqlite::ToSql for ReceiptKey<'_> {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        match self {
+            Self::Text(text) => text.to_sql(),
+            Self::Packed(bytes) => bytes.as_slice().to_sql(),
+        }
+    }
+}
+
+// Receipt plans are immutable and outlive queue and event pruning.
+// Use exact action equality, including any spelling preserved on replay.
+#[derive(Default)]
+struct RecentPlans(std::collections::VecDeque<(Vec<Action>, i64, Vec<u8>)>);
+
+impl RecentPlans {
+    // Only keep large plans for adjacent submissions in the same group.
+    fn drop_large_front(&mut self) {
+        if self
+            .0
+            .front()
+            .is_some_and(|(_, _, bytes)| bytes.len() > 4096)
+        {
+            self.0.pop_front();
+        }
+    }
+}
+
 struct Admission<'a, 'b> {
-    last_actions: Option<(&'b [Action], i64, Vec<u8>)>,
+    plans: &'b mut RecentPlans,
     plan: rusqlite::CachedStatement<'a>,
     prior: rusqlite::CachedStatement<'a>,
     append: rusqlite::CachedStatement<'a>,
@@ -124,6 +171,7 @@ type ExchangeListener = Box<dyn FnMut(Vec<ExchangeUpdate>, Vec<SensorUpdate>) + 
 type Listener = Box<dyn FnMut(&mut Vec<CommittedResult>) + Send>;
 
 pub struct Store {
+    plans: RecentPlans,
     checkpoints: Option<checkpoint::Checkpoints>,
     chart: std::sync::OnceLock<(String, axum::body::Bytes)>,
     sensors: crate::frontier::geography::Sensors,
@@ -157,6 +205,7 @@ impl Store {
         schema::initialize(&mut db, &[], bundled, None)?;
         let (world, cursor) = schema::load(&db)?;
         let mut store = Self {
+            plans: RecentPlans::default(),
             checkpoints: None,
             chart: Default::default(),
             sensors: Default::default(),
@@ -913,9 +962,12 @@ impl Store {
         let streaming = self.listener.is_some();
         let mut updates: Vec<CommittedResult> =
             Vec::with_capacity(if streaming { batches.len() } else { 0 });
+        // Restore the cache only after commit. A failed write can roll
+        // back new IDs and allow a different plan to take the same cursor.
+        let mut plans = std::mem::take(&mut self.plans);
         self.persist(|db, w, cursor| {
             let mut statements = Admission {
-                last_actions: None,
+                plans: &mut plans,
                 plan: db.prepare_cached("INSERT INTO receipt_plans(id,actions) VALUES(?,?)")?,
                 prior: db.prepare_cached(
                     "SELECT r.plan_id,p.actions,r.revision,r.first_id,r.cursor,r.at_ms
@@ -976,6 +1028,8 @@ impl Store {
             }
             Ok(())
         })?;
+        plans.drop_large_front();
+        self.plans = plans;
         if !updates.is_empty()
             && let Some(publish) = &mut self.listener
         {
@@ -984,12 +1038,12 @@ impl Store {
         Ok(replies)
     }
 
-    fn accept<'b>(
-        sql: &mut Admission<'_, 'b>,
+    fn accept(
+        sql: &mut Admission<'_, '_>,
         w: &mut World,
         cursor: &mut i64,
         now: u64,
-        b: &'b Batch,
+        b: &Batch,
     ) -> Result<EncodedSubmission> {
         if b.pilot >= w.pilots.len() {
             return Ok(Submission::Invalid("unknown pilot"));
@@ -999,8 +1053,9 @@ impl Store {
         }
         // Every durable request advances queue_end or edits an existing
         // queue. This high-water mark never drops, even after clearing.
+        let key = receipt_key(b.pilot, &b.request_id);
         if w.pilots[b.pilot].record.queue_end != 0 {
-            let mut rows = sql.prior.query(params![b.pilot as i64, b.request_id])?;
+            let mut rows = sql.prior.query(params![b.pilot as i64, key])?;
             if let Some(row) = rows.next()? {
                 if row.get::<_, Option<i64>>(0)?.is_none() {
                     return Ok(Submission::Conflict); // An edit owns this key.
@@ -1037,12 +1092,25 @@ impl Store {
         *cursor += 1;
         // Use the first acceptance cursor as the stable plan key. The plan lives
         // as long as its receipts, independently of event and queue pruning.
-        if !matches!(&sql.last_actions,Some((plan,_,_)) if *plan==b.actions.as_slice()) {
-            let actions = wire::encode(&json!(b.actions));
-            sql.plan.execute(params![*cursor, actions])?;
-            sql.last_actions = Some((&b.actions, *cursor, actions));
+        if !sql
+            .plans
+            .0
+            .front()
+            .is_some_and(|(plan, _, _)| *plan == b.actions)
+        {
+            sql.plans.drop_large_front();
+            let recent = &mut sql.plans.0;
+            if let Some(i) = recent.iter().position(|(plan, _, _)| *plan == b.actions) {
+                let hit = recent.remove(i).unwrap();
+                recent.push_front(hit);
+            } else {
+                let actions = wire::encode(&json!(b.actions));
+                sql.plan.execute(params![*cursor, actions])?;
+                recent.truncate(15);
+                recent.push_front((b.actions.clone(), *cursor, actions));
+            }
         }
-        let (_, plan_id, actions) = sql.last_actions.as_ref().unwrap();
+        let (_, plan_id, actions) = sql.plans.0.front().unwrap();
         schema::append(
             &mut sql.append,
             b.pilot,
@@ -1058,7 +1126,7 @@ impl Store {
         sql.history.push(sql.db, *cursor, &event)?;
         sql.receipt.execute(params![
             b.pilot as i64,
-            b.request_id,
+            key,
             plan_id,
             i64::try_from(p.record.revision)?,
             i64::try_from(first_id)?,
@@ -2181,7 +2249,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_plan_encoding_does_not_cross_plan_changes() -> Result<()> {
+    fn shared_plan_encoding_reuses_exact_matches_across_commits() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("plans.sqlite");
         let mut store = Store::open(&path)?;
@@ -2198,13 +2266,14 @@ mod tests {
                 ..trip()
             },
         ];
-        let receipts = store.submit_encoded(0, &batches)?;
+        let mut receipts = store.submit_encoded(0, &batches[..3])?;
+        receipts.extend(store.submit_encoded(0, &batches[3..])?);
         assert_eq!(
             store
                 .db
                 .query_row("SELECT COUNT(*) FROM receipt_plans", [], |row| row
                     .get::<_, i64>(0))?,
-            3
+            2
         );
         for table in ["receipts", "queue_batches"] {
             assert_eq!(
@@ -2213,7 +2282,7 @@ mod tests {
                     [],
                     |row| row.get::<_, i64>(0)
                 )?,
-                2
+                3
             );
         }
         drop(store);

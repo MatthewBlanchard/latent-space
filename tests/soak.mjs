@@ -1,6 +1,6 @@
 // Linux and Node 24, with a release fleet-bench server. Emit one JSON line per wave.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { hash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, readFileSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,6 +10,8 @@ import { routes, prepare, verify } from "./soak-plans.mjs";
 import { bandwidth } from "./bandwidth.mjs";
 import { tlsMeter } from "./tls-meter.mjs";
 const meter = bandwidth();
+const requestIds = process.env.REQUEST_IDS ?? "shared";
+assert.ok(["shared", "unique"].includes(requestIds));
 const crash = process.argv.includes("--crash");
 let relay;
 let accounted = 0;
@@ -173,6 +175,10 @@ async function runWave(wave) {
     finished: 0,
     done: Promise.withResolvers(),
   });
+  // Generate reproducible SDK-shaped IDs outside the admission timer.
+  const ids = requestIds === "unique"
+    ? Array.from({ length: pilots }, (_, i) => hash("sha256", wave + "/" + i).slice(0, 32))
+    : null;
   const before = measure(),
     receipt = [],
     stages = [];
@@ -190,7 +196,7 @@ async function runWave(wave) {
       return {
         pilot,
         actions: plans[pilot].actions,
-        request_id: "wave-" + wave,
+        request_id: ids?.[pilot] ?? "wave-" + wave,
       };
     });
     const t = clock();
@@ -317,6 +323,7 @@ benchmark: try {
       spread,
       rate,
       reserve,
+      requestIds,
       hours,
       syncBytes: start.outbound,
       traffic: meter.take(start.outbound),
