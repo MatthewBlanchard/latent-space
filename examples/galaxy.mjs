@@ -18,9 +18,12 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
       chart = recent;
       return;
     }
-    const { chart: data, version } = decode(unpack(raw));
+    const { chart: data, version, catalog } = decode(unpack(raw));
     if (!data) {
-      chart = recent = undefined;
+      chart = recent = { rows: [], names: new Map(), version, catalog, bytes: bytes.slice() };
+      views.clear();
+      seen.clear();
+      discoveries.clear();
       return;
     }
     Object.freeze(data.homeDepot); Object.freeze(data.openingDepot);
@@ -33,7 +36,7 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
         Object.freeze(seed);
       }
     for (const row of data.rows) Object.freeze(row[3]);
-    recent = chart = { ...data, names, version, bytes: bytes.slice() };
+    recent = chart = { ...data, names, version, catalog, bytes: bytes.slice() };
     views.clear();
     seen.clear();
     discoveries.clear();
@@ -196,6 +199,31 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
   const galaxy = {
     get version() {
       return chart?.version;
+    },
+    catalog() {
+      return structuredClone(chart?.catalog ?? null);
+    },
+    lanes(id) {
+      return chart?.rows[id]?.[3];
+    },
+    route(origin, destination) {
+      // Search the compact chart without allocating system views or reading intel.
+      const rows = chart?.rows;
+      if (!rows?.[origin] || !rows[destination]) return;
+      const parent = new Map([[origin, null]]);
+      const queue = [origin];
+      for (let i = 0; i < queue.length && !parent.has(destination); i++) {
+        const id = queue[i];
+        for (const next of rows[id][3]) {
+          if (parent.has(next)) continue;
+          parent.set(next, id);
+          queue.push(next);
+        }
+      }
+      if (!parent.has(destination)) return;
+      const path = [];
+      for (let id = destination; id !== null; id = parent.get(id)) path.push(id);
+      return path.reverse();
     },
     systems: {
       get,

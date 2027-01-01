@@ -91,6 +91,24 @@ export async function openSession(target) {
       station: game.station,
       exchange: game.exchange,
       facility: game.facility,
+      system(id) {
+        const system = game.galaxy.systems.get(id);
+        if (!system) return null;
+        const {name, x, y, z, star, specialty, core, security, sovereignty, lanes, discovery} = system;
+        // Each site appears once. Market books and observations have dedicated reads.
+        const pois = system.pois.map(p => ({
+          id:p.id, name:p.name, kind:p.kind, place:p.place, fly:p.fly,
+          position:p.position, parentId:p.parentId, dockable:p.dockable,
+          services:p.services, facilities:p.facilities, capacity:p.capacity,
+          specialty:p.specialty, densityPercent:p.densityPercent, deposits:p.deposits,
+          stock:p.stock, price:p.price, bid:p.bid, playerOwned:p.playerOwned
+        }));
+        return {id, name, x, y, z, star, specialty, core, security, sovereignty, lanes, pois, discovery};
+      },
+      lanes: game.galaxy.lanes,
+      route: game.galaxy.route,
+      intel: id => game.galaxy.systems.get(id)?.intelligence,
+      catalog: game.galaxy.catalog,
       travel: game.travel,
       refuel_quote: id => game.refuelQuote(game.pilot(id)),
       mining_trip: () => structuredClone(trip)

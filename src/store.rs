@@ -289,7 +289,10 @@ impl Store {
             let data = self.world.chart_data();
             let mut h = DefaultHasher::new();
             let mut bytes = vec![wire::PACKET];
-            wire::object(&mut bytes, 2);
+            wire::object(&mut bytes, 3);
+            // Pin the catalog to the same cache key as the immutable chart.
+            wire::key(&mut bytes, "catalog");
+            wire::write(&mut bytes, &self.catalog());
             wire::key(&mut bytes, "chart");
             wire::write(&mut bytes, &data);
             bytes.hash(&mut h);

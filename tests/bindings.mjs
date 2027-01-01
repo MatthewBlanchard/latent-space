@@ -20,6 +20,9 @@ export function bindings(cwd, dataHome, reader, writer) {
 using System;
 using System.Text.Json;
 using var game = new LatentSpace(args[0]);
+if (game.System(0).GetProperty("name").GetString() != "New Sol" ||
+    game.Route(0, 0).GetArrayLength() != 1 ||
+    game.Intel(2499).ValueKind != JsonValueKind.Null) throw new Exception();
 Console.WriteLine(game.CanControl(0).GetBoolean()
     ? game.QueueMany(JsonSerializer.Deserialize<JsonElement>(args[1]))
     : game.InspectQueue(0));`);
@@ -30,6 +33,10 @@ func main() {
     game,err := latent.Open(os.Args[1])
     if err != nil { panic(err) }
     defer game.Close()
+    lanes,err := game.Lanes(0)
+    if err != nil || len(lanes.([]any)) == 0 { panic("missing lanes") }
+    catalog,err := game.Catalog()
+    if err != nil || catalog.(map[string]any)["ships"] == nil { panic("missing ships") }
     allowed,err := game.CanControl(0)
     if err != nil { panic(err) }
     var result any
