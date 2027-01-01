@@ -200,6 +200,13 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
     get version() {
       return chart?.version;
     },
+    // Static rows only. Never materialize POIs or retain private observations here.
+    chart() {
+      return (chart?.rows ?? []).map(([name, x, y, lanes, specialty, , star, , z], id) =>
+        ({id, name, x, y, z, lanes, specialty, star, core: id < chart.core}));
+    },
+    intel,
+    discovery: id => discoveries.get(id),
     catalog() {
       return structuredClone(chart?.catalog ?? null);
     },
@@ -234,24 +241,27 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
         for (let i = 0; i < this.size; i++) yield get(i);
       },
       withinJumps(origin, radius) {
-        const start = get(origin);
-        if (!start || !Number.isInteger(radius) || radius < 0)
-          throw RangeError("Invalid origin or radius");
-        const result = [start],
-          visited = new Set([start.id]);
-        let i = 0;
-        for (let depth = 0; depth < radius && i < result.length; depth++) {
-          const end = result.length;
-          for (; i < end; i++)
-            for (const id of result[i].jumpLanes) {
-              if (!visited.has(id)) {
-                visited.add(id);
-                result.push(get(id));
-              }
-            }
-        }
-        return result;
+        return galaxy.withinJumps(origin, radius).map(get);
       },
+    },
+    withinJumps(origin, radius) {
+      const start = get(origin);
+      if (!start || !Number.isInteger(radius) || radius < 0)
+        throw RangeError("Invalid origin or radius");
+      const result = [start.id],
+        visited = new Set([start.id]);
+      let i = 0;
+      for (let depth = 0; depth < radius && i < result.length; depth++) {
+        const end = result.length;
+        for (; i < end; i++)
+          for (const id of chart.rows[result[i]][3]) {
+            if (!visited.has(id)) {
+              visited.add(id);
+              result.push(id);
+            }
+          }
+      }
+      return result;
     },
   };
   return {

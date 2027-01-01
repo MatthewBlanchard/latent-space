@@ -48,15 +48,22 @@ func (c *Client) Close() error {
 }
 
 func (c *Client) Call(method string, args ...any) (any, error) {
+    var result any
+    err := c.decode(&result, method, args...)
+    return result, err
+}
+
+func (c *Client) decode(target any, method string, args ...any) error {
     if args == nil { args = []any{} }
     if err := c.encoder.Encode(map[string]any{"method":method, "args":args}); err != nil {
-        return nil, err
+        return err
     }
     var reply struct {
         Result any
         Error string
     }
-    if err := c.decoder.Decode(&reply); err != nil { return nil, err }
-    if reply.Error != "" { return nil, errors.New(reply.Error) }
-    return reply.Result, nil
+    reply.Result = target
+    if err := c.decoder.Decode(&reply); err != nil { return err }
+    if reply.Error != "" { return errors.New(reply.Error) }
+    return nil
 }

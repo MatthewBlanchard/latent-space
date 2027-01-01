@@ -1494,3 +1494,59 @@ In reverse order, synchronized Gather delivery p95 was 319.65 ms with relative d
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Burst relative | 80.68 | 4.80 | 120.4 | 658198528 | 98592344 | 2413626 | 27226065 | 110.93 / 111.91 | 0 |
 | Burst parent | 80.65 | 4.49 | 110.3 | 650805248 | 98806392 | 2413626 | 76257683 | 78.19 / 78.92 | 0 |
+
+## Typed SDK and local fleet reads
+
+Use Node 24 on Linux. Build each revision with `cargo build --release --locked --features desktop,fleet-bench` in a separate checkout on the same filesystem. Use each checkout's own JavaScript clients. The baseline is `cb2280e`. These local single samples use full SQLite durability, 100 Orgs, 100 subscribed connections and 100 pilots per Org. Other development work shared the host. Compare the workloads separately.
+
+```sh
+node tests/mixed.mjs 10000
+SPREAD_MS=1000 node tests/mixed.mjs 10000
+node tests/fleet.mjs
+SPREAD_MS=1000 node tests/fleet.mjs
+# Run on the revision with the new bulk methods
+node tests/sdk-reads.mjs
+```
+
+### Mixed activity
+
+| Schedule and revision | Wall s | Server CPU s | Peak MiB | Process writes B | DB + WAL growth B | In B | Out B | Receipt p50 / p95 / p99 ms | Backlog |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Burst base | 32.37 | 1.85 | 127.5 | 199438336 | 52865960 | 953006 | 9554192 | 83.66 / 91.89 / 93.03 | 0 |
+| Burst SDK | 32.43 | 1.67 | 125.8 | 167374848 | 53349264 | 953006 | 9523475 | 47.18 / 68.73 / 70.09 | 0 |
+| Paced base | 33.28 | 2.96 | 116.9 | 233549824 | 51305024 | 953006 | 10022276 | 5.6 / 12.85 / 26.53 | 0 |
+| Paced SDK | 33.29 | 3.01 | 131.5 | 241803264 | 50169472 | 953006 | 10117492 | 5.48 / 17.3 / 39.46 | 0 |
+
+All four runs transferred 8,273,276 bytes during warm chart sync. Each operation count matched across runs. The next four columns give completions per second. The final two show p95 upper bounds from scheduled time to SDK delivery on the new revision, including clock uncertainty and dispatch. They cannot isolate commit-to-delivery latency.
+
+| Activity | Count | Burst base | Burst SDK | Paced base | Paced SDK | Burst p95 ms | Paced p95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Unload | 1000 | 30.89 | 30.84 | 30.04 | 30.04 | 92.8 | 48.77 |
+| Limit | 2000 | 61.78 | 61.68 | 60.09 | 60.07 | 128.72 | 54.79 |
+| Undock | 8900 | 274.91 | 274.47 | 267.39 | 267.33 | 109.11 | 53.91 |
+| Dock | 8900 | 274.91 | 274.47 | 267.39 | 267.33 | 44.78 | 48.75 |
+| Build | 1000 | 30.89 | 30.84 | 30.04 | 30.04 | 118.57 | 57.78 |
+| Fly | 15900 | 491.13 | 490.35 | 477.7 | 477.58 | 117.79 | 52.26 |
+| Target | 100 | 3.09 | 3.08 | 3 | 3 | 50.53 | 49.84 |
+| weapon | 100 | 3.09 | 3.08 | 3 | 3 | 50.53 | 49.84 |
+| Salvage | 100 | 3.09 | 3.08 | 3 | 3 | 43.94 | 56.96 |
+| WaitForIndustry | 1000 | 30.89 | 30.84 | 30.04 | 30.04 | 64.17 | 49.21 |
+| Load | 1000 | 30.89 | 30.84 | 30.04 | 30.04 | 31.46 | 49.01 |
+| Gather | 15800 | 488.04 | 487.27 | 474.7 | 474.58 | 102.44 | 71.37 |
+| Deposit | 7900 | 244.02 | 243.63 | 237.35 | 237.29 | 98.41 | 46.64 |
+
+Both mixed bursts missed the 50 ms p95 receipt target. Both paced runs met it. The short mining trip also completed all 70,000 results with 100,000 ore and zero backlog in each run. Trip receipt p95 moved from 44.77 to 59.97 ms in the burst and from 8.17 to 6.62 ms paced. The trip and mixed drivers use the direct fleet client. Neither calls the new generated methods during admission. There are no changes to server admission, settlement, persistence or wire encoding. Scheduling and group size vary between runs. These samples cannot establish a latency improvement or attribute the burst miss to code changes.
+
+### Exported runtime
+
+The read benchmark uses the exported session and JSON Lines dispatcher in one Node process, after sync. It compares the same 10,000 idle pilot snapshots, then runs one full 2,500-row chart read, a two-jump neighborhood query, detailed system lookup and long route per Org. It checks the returned IDs, counts and names and asserts zero outbound socket requests during reads. The charts use static rows and avoid constructing 250,000 detailed system views. Reuse the chart until its version changes.
+
+| Read across 100 Orgs | Local calls | Reply bytes | Wall ms | Controller CPU ms | Controller peak MiB | Per-Org p50 / p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Individual pilots | 10100 | 2809190 | 47.62 | 54.82 | 129.7 | 0.36 / 0.99 / 1.63 |
+| Bulk pilots | 200 | 2700490 | 19.86 | 22.53 | 129.9 | 0.18 / 0.26 / 0.35 |
+| Chart and planning | 400 | 34699800 | 407.57 | 433.43 | 175.8 | 3.77 / 5.54 / 7.30 |
+
+Server CPU stayed below one sampling tick and server peak RSS was 53.3 MiB throughout the read phases. Process peak memory is cumulative. The measurement includes local JSON encoding and decoding. It excludes OS pipes, separate controller processes, native model conversion, allocation counts and retained heap after collection. The read phases issue no commands and perform no persistence operations. Full chart replies are sizable locally. Per-connection wire encoding and server chart sharing remain unchanged.
+
+These short local runs do not verify the 24-hour capacity, storage retention, transfer bill or US$30/month VPS target.

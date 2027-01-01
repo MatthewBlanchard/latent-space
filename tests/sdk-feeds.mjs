@@ -69,6 +69,7 @@ try {
   publish("storage/Port/personal/0",{plate:2},0);
   publish("account/0/Port/0",{credits:450},0);
   publish("fuelOwner/0",{credits:900},0);
+  publish("discovery/100",{deposits:[],wormhole:2399},0);
   publish("contract/secret",{units:3},0);
   publish("book/test",{price:40});
   publish("contract/open",{units:7});
@@ -82,11 +83,25 @@ try {
     assert.deepEqual(await tool.call("book","test"),{price:40});
     assert.deepEqual(await tool.call("contract","open"),{units:7});
     assert.deepEqual(await tool.call("contract","secret"),tool===owner ? {units:3} : null);
+    const discovery = tool===owner ? {deposits:[],wormhole:2399} : null;
+    assert.deepEqual(await tool.call("discovery",100),discovery);
+    assert.deepEqual((await tool.call("systems",[100]))[0].discovery ?? null,discovery);
     assert.deepEqual(await tool.call("account",0,"Port",0),tool===owner ? {credits:450} : null);
     assert.deepEqual(await tool.call("depot_owner",0),tool===owner ? {credits:900} : null);
     assert.deepEqual(await tool.call("org_storage","Port"),tool===owner ? {ore:31} : {});
     assert.deepEqual(await tool.call("personal_storage","Port",0),tool===owner ? {plate:2} : {});
   }
+  let {cursor} = await owner.call("start_updates");
+  for (let revision=1;revision<=257;revision++)
+    publish("pilot/0",{state:{revision}},0);
+  publish("order/fence",{done:true},0);
+  while (!await owner.call("order","fence"))
+    ({cursor} = await owner.call("wait_change",cursor,5000));
+  const overflow = await owner.call("wait_updates",5000);
+  assert.ok(overflow.reset);
+  assert.ok(overflow.events.length <= 256);
+  assert.equal((await owner.call("pilot",0)).revision,257);
+  assert.equal(await other.call("pilot",0),null);
   console.log("PASS packaged SDK public updates, private cache isolation and scoped change notifications");
 } finally {
   clearTimeout(timeout);

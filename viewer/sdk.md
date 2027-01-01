@@ -186,6 +186,37 @@ These reads use the session cache in both sandbox and shared worlds. System IDs 
 - `intel(id)` returns the session's latest sensor reading. Check `live`, `lastObserved` and `age` (milliseconds since receipt) before acting on it.
 - `catalog()` returns the world's pinned item, ship, module, station and Frontier definitions, including calculated ship travel costs. Read it once per world. For a single hull use `travel("kestrel")`.
 
+## Gameplay API and models
+
+The exported `API.md` lists every signature, result, access pattern and world restriction. `methods.json` maps each operation to your language. All bindings run the same session code. The session subscribes once, applies updates in order and waits for fresh data during shared reconnects. A cached method may cross the local process boundary. It sends no gameplay request to the server.
+
+Python returns annotated dictionaries. TypeScript returns promises of generated interfaces. JavaScript exposes the same named methods as TypeScript, alongside `call`. In Rust use `game.system_typed(0)?`, in Go use `game.SystemTyped(0)`, in .NET use `game.SystemTyped(0)` and on the JVM use `game.systemTyped(0)`. The original JSON methods remain available for additional fields and untagged replies. The other bindings use their existing JSON representations.
+
+For tooling, `api.json` pairs each method's positional arguments with its result, description and access pattern. The `ids` input is an array of nonnegative integer IDs. In `results.schema.json` the properties of the root object are method names. Validate a result by wrapping it in an object with that name, for example `{"lanes":[1,20]}`. See the two command schemas for action and edit payloads.
+
+### Watch applied updates
+
+Use `start_updates()` before reading your initial snapshot. Then call `wait_updates(timeout_ms)` to drain a batch or sleep until one arrives. Shared sessions deliver pilot changes with `pilot` and `value` fields. Sandbox sessions deliver sandbox events. Each batch includes the current sync status. For public market changes use `wait_change`.
+
+The buffer holds up to 256 events per session. On overflow or shared reconnect, `reset` is true. Discard the batch and read a fresh snapshot. This stream is for decisions. Use saved request IDs for durable retries. Calling `start_updates()` again discards pending events.
+
+### Read a fleet and plan local flights
+
+```python
+    pilots = game.pilots(game.pilot_ids())
+    sol = game.system_by_name("New Sol")
+    nearby = game.systems(game.within_jumps(sol["id"], 2))
+    for system in nearby:
+        for site in system["pois"]:
+            if "shipyard" in site.get("facilities", []):
+                print(system["name"], site["id"])
+    print(game.local_travel(0, "0/Field", "0/Outpost", "longhaul"))
+```
+
+`chart()` returns the entire static chart in ID order. Cache it by `chart_version()`. Use `systems(ids)` for a subset with current POIs. Bulk reads preserve input order and return null for each missing ID. Filter POIs by `kind` or `dockable` to find planets, moons, belts, stations and structures. Use `poi(system_id, site_id)` for full site details, including available supplies, production, rentals and market data. `industry(id)` provides local utilization and an indicative cost. Get the installation fee from `industry_fee(id, recipe)`.
+
+Shared sessions reject sandbox-only calls with `SANDBOX_ONLY`. Use `catalog().frontier` (or the equivalent dictionary key) for shared rules. The sandbox also exposes `rules()`, `frontier()`, `star(id)`, `state()` and single-batch `queue`. Use `queue_many` for code that runs in either world.
+
 ## Working with results
 
 - In Go, test the returned error. Numbers in decoded JSON use `json.Number`. Java returns Gson `JsonElement` and .NET returns `System.Text.Json.JsonElement`.
