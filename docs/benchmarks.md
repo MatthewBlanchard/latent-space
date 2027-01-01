@@ -2902,3 +2902,14 @@ The highest per-activity scheduled-to-SDK p95 on the range build was
 78.49 ms paced and 143.57 ms synchronized. This upper bound includes
 scheduling, simulation and delivery. These measurements cannot establish
 the separate action-start and commit-to-SDK targets or sustained capacity.
+
+### Individual fleet reply latency
+
+Both progress and completed reports include `fleetReplies`. One end-to-end
+reply covers one Org's queue request for 100 pilots. The report gives
+the total number of requests, the slowest reply and the number taking
+at least 50, 100 and 200 ms. New runs count unrounded samples. Earlier
+logs retain only rounded p50, p95, p99 and maximum times. For those logs
+the report gives minimum and maximum possible counts using the measured
+percentile ranks. A value rounded to exactly the threshold is ambiguous.
+The existing per-wave p95 target is unchanged.
