@@ -210,12 +210,13 @@ impl Server {
     }
 
     async fn drive(&self, shared: bool) -> Result<()> {
-        let cadence_ms: u64 = 50;
+        let cadence_ms: Option<u64> = None;
         #[cfg(feature = "fleet-bench")]
         let cadence_ms = match std::env::var("AGENTIC_BENCH_CADENCE_MS").as_deref() {
-            Ok("16") => 16,
-            Ok("100") => 100,
-            Ok("50") | Err(std::env::VarError::NotPresent) => cadence_ms,
+            Ok("16") => Some(16),
+            Ok("100") => Some(100),
+            Ok("50") => Some(50),
+            Err(std::env::VarError::NotPresent) => cadence_ms,
             _ => anyhow::bail!("AGENTIC_BENCH_CADENCE_MS must be 16, 50 or 100"),
         };
         let mut timer_fired = true;
@@ -228,17 +229,19 @@ impl Server {
                 if timer_fired {
                     s.advance(self.now())?;
                 }
-                Ok(s.due())
+                if !shared || self.clock_rate != 1 {
+                    return Ok(s.due());
+                }
+                Ok(match cadence_ms {
+                    Some(ms) => s
+                        .due()
+                        .map(|at| at.checked_next_multiple_of(ms).unwrap_or(at)),
+                    None => s.next_wake(),
+                })
             })?;
             timer_fired = false;
             if let Some(at) = due {
-                // Align nearby fleet timers without advancing simulation early.
                 // Admissions still catch up immediately and interrupt this sleep.
-                let at = if shared && self.clock_rate == 1 {
-                    at.checked_next_multiple_of(cadence_ms).unwrap_or(at)
-                } else {
-                    at
-                };
                 tokio::select! {
                 _=self.wake.notified()=>{},
                 _=tokio::time::sleep(Duration::from_millis(at.saturating_sub(self.now()).div_ceil(self.clock_rate)))=>{timer_fired = true}

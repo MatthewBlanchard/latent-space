@@ -43,6 +43,29 @@ fn commit(tx: rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 pub const COMMIT_LIMIT: usize = 10_000;
+const SETTLEMENT_LIMIT: usize = 512;
+
+// A timer is only a wake hint. Avoid cutting a group of identical pilot
+// deadlines across commits when an earlier group can settle on its own.
+// Other jobs and new arrivals can still change the actual transaction size.
+fn grouped_wake(first: u64, pilots: impl Iterator<Item = u64>) -> u64 {
+    let end = first.saturating_add(47);
+    let mut last = first;
+    let mut previous = first;
+    for (i, at) in pilots.take(SETTLEMENT_LIMIT + 1).enumerate() {
+        if at > end {
+            break;
+        }
+        if i == SETTLEMENT_LIMIT {
+            return if at == last { previous } else { last };
+        }
+        if at > last {
+            previous = last;
+            last = at;
+        }
+    }
+    last
+}
 
 // Small, transaction-local cache for fleets interleaving orders from several
 // systems. Collisions evict a candidate. Full record equality decides reuse.
@@ -357,6 +380,19 @@ impl Store {
     pub fn due(&self) -> Option<u64> {
         Self::next_due(&self.world)
     }
+    /// Real-time shared worlds may wait up to 47 ms for nearby pilot
+    /// deadlines. The simulation always processes the original due times.
+    pub fn next_wake(&self) -> Option<u64> {
+        let first = self.due()?;
+        #[cfg(not(feature = "scheduler-bench"))]
+        let tree = &self.world.due;
+        #[cfg(feature = "scheduler-bench")]
+        let Some(tree) = self.world.due.ordered_tree() else {
+            // Benchmark heaps have no ordered iterator.
+            return Some(first.checked_next_multiple_of(50).unwrap_or(first));
+        };
+        Some(grouped_wake(first, tree.iter().rev().map(|key| key.0.0)))
+    }
     fn next_due(w: &World) -> Option<u64> {
         w.next_due_ms()
             .into_iter()
@@ -612,7 +648,7 @@ impl Store {
                 let mut bins = std::collections::BTreeSet::new();
                 let mut history = history::History::default();
                 let mut field = extraction::Cycle::default();
-                let mut remaining = 512;
+                let mut remaining = SETTLEMENT_LIMIT;
                 while remaining > 0 {
                     remaining -= 1;
                     // NPC completions, player jobs, then pilot actions at a shared deadline.
@@ -1249,6 +1285,19 @@ impl Batch {
 mod tests {
     use super::*;
     use crate::TRIP;
+    #[test]
+    fn timer_respects_the_oldest_deadline_and_capacity() {
+        assert_eq!(grouped_wake(3, std::iter::empty()), 3);
+        assert_eq!(grouped_wake(3, [4, 50, 51].into_iter()), 50);
+        assert_eq!(grouped_wake(u64::MAX - 1, [u64::MAX].into_iter()), u64::MAX);
+        let full = std::iter::repeat_n(12, SETTLEMENT_LIMIT);
+        assert_eq!(grouped_wake(12, full.clone().chain([13])), 12);
+        assert_eq!(
+            grouped_wake(12, [12, 13].into_iter().chain(std::iter::repeat(14))),
+            13
+        );
+        assert_eq!(grouped_wake(12, full.chain(std::iter::repeat(12))), 12);
+    }
     #[test]
     fn devourer_meals_are_atomic_and_resume_after_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;

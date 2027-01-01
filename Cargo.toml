@@ -49,3 +49,7 @@ required-features = ["scheduler-bench"]
 [build-dependencies]
 cc = { version = "1", optional = true }
 pkg-config = { version = "0.3", optional = true }
+
+[[example]]
+name = "timers"
+required-features = ["admission-timing"]

@@ -2913,3 +2913,85 @@ logs retain only rounded p50, p95, p99 and maximum times. For those logs
 the report gives minimum and maximum possible counts using the measured
 percentile ranks. A value rounded to exactly the threshold is ambiguous.
 The existing per-wave p95 target is unchanged.
+
+### Grouping nearby fleet deadlines
+
+At normal speed a shared server can use the next scheduled pilot deadline
+as its wake time. Starting with the earliest event of any kind, inspect at
+most 513 pilot deadlines in order. Stop within 47 ms and aim to fit one
+512-action transaction. If the 513th pilot shares a deadline with the
+512th, prefer the preceding distinct time. Large simultaneous groups
+still start at their actual deadline. The estimate excludes jobs,
+weapons and newly scheduled work. The writer still checks all queues,
+uses the original deadlines and ordering, and limits transaction size.
+A command interrupts the wait and catches up immediately. Local and
+accelerated worlds keep their original timers.
+
+Use these commands on Linux for the deterministic comparison. Run in a
+fresh directory for the fixture. The grid variant rounds up to a 50 ms
+boundary. To use the grid on a running fleet-bench server set
+`AGENTIC_BENCH_CADENCE_MS=50`. Leave it unset for the proposed schedule.
+
+```sh
+cargo build --release --locked --features fleet-bench --bin agentic-space
+cargo build --release --locked --features admission-timing --example timers
+node tests/settlement-fixture.mjs target/timer-seed
+for seed in $(seq 1 10); do
+  for group in 100 200 10000; do
+    variants="grid next"
+    if [ $((seed % 2)) -eq 0 ]; then variants="next grid"; fi
+    for variant in $variants; do
+      /usr/bin/time -f '%U user %S system' target/release/examples/timers \
+        target/timer-seed "$group" "$seed" "$variant"
+    done
+  done
+done
+```
+
+Compare each pair's hash of the reopened world and the most recent
+100,000 replay packets. Each trial uses 10,000 pilots with no sockets,
+subscribers or checkpoint worker. The simulated admissions use groups
+of 100 every 10 ms, 200 every 20 ms or all pilots at once. The seed
+shifts the initial phase and adds 0–6 ms to each admission. After
+admission, timer wakes include 1–2 ms of simulated lateness. Wake p95
+measures the gap from the earliest due time to that wake. Advance
+measures elapsed time inside the writer, including all commits in that
+call. Acknowledgment measures writer entry to durable callback.
+These are separate from end-to-end SDK latency.
+
+Local tmpfs release comparison with ten seeds, alternating order per
+seed. All 30 pairs matched after restart with no pending pilot actions.
+The table shows medians. CPU covers the process including restart and
+hashing. Wall time and write calls cover admissions and advances only.
+Peak RSS is sampled before restart. Linux charged zero disk bytes on
+tmpfs. Physical writes, database growth, allocation cost and network
+delivery remain unmeasured in this comparison.
+
+| Group / timer | Wall / CPU s | Peak KiB | Commits | Write calls MB | Wake p95 ms | Ack p95 / p99 ms | Advance p95 / p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 grid | 0.788 / 0.949 | 53378 | 1149.5 | 48.24 | 49 | 0.83 / 0.91 | 2.40 / 3.12 |
+| 100 next | 0.807 / 0.972 | 53396 | 1134 | 48.04 | 48 | 0.82 / 0.92 | 1.82 / 2.48 |
+| 200 grid | 0.780 / 0.942 | 53060 | 1233 | 46.41 | 49 | 1.41 / 1.45 | 2.32 / 3.16 |
+| 200 next | 0.793 / 0.952 | 53082 | 1119 | 46.02 | 47 | 1.47 / 1.53 | 1.51 / 2.18 |
+| Burst grid | 0.812 / 1.065 | 52820 | 448 | 33.19 | 30 | 5.07 / 5.07 | 33.05 / 45.98 |
+| Burst next | 0.770 / 1.031 | 52832 | 448 | 33.19 | 2 | 4.93 / 4.93 | 33.34 / 45.54 |
+
+Approximate throughput in actions per measured wall second for the
+fixed mixed fixture, using its activity counts divided by median wall
+time. These accelerated rates exclude real-time sleeps.
+
+| Group / timer | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 grid | 5075 | 45567 | 68404 | 213 | 45247 | 107 | 22624 | 11418 |
+| 100 next | 4960 | 44533 | 66852 | 208 | 44221 | 104 | 22110 | 11159 |
+| 200 grid | 5127 | 46034 | 69105 | 215 | 45711 | 108 | 22856 | 11536 |
+| 200 next | 5047 | 45314 | 68024 | 212 | 44996 | 106 | 22498 | 11355 |
+| Burst grid | 4929 | 44253 | 66432 | 207 | 43943 | 103 | 21971 | 11089 |
+| Burst next | 5195 | 46650 | 70030 | 218 | 46323 | 109 | 23161 | 11690 |
+
+Paced CPU rose by 2.4% and 1.0% while median commits fell by 1.3%
+and 9.2%. The new timer inspects up to 513 ordered entries per
+wake, including recalculations on incoming orders. CPU attribution
+requires a separate profile. Write call savings stayed below 1%.
+The burst changed neither commits nor write volume. An isolated SSD
+comparison is needed to establish the impact of fewer syncs.
