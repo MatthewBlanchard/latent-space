@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Node 24, Linux. Run after tools/package-linux.sh.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -96,12 +97,12 @@ try {
   const joins = { sent:sent-initial.sent, received:received-initial.received };
   if (!baseline) assert.deepEqual(joins, {sent:0, received:0});
   const burst = [], paced = [];
-  const batch = i => ({pilot:0, request_id:"order-"+i, actions:["Sell"]});
+  const batch = i => ({pilot:0, request_id:testKey("order-"+i), actions:["Sell"]});
   const submit = async (tool, i) => {
     const t = performance.now();
     const [res] = await tool.queueMany([batch(i)]);
     (i < 8 ? burst : paced).push(performance.now()-t);
-    assert.equal(res.accepted.request_id, "order-"+i);
+    assert.equal(res.accepted.request_id, testKey("order-"+i));
   };
   // Distinct replies and a read-only inspection compete for one connection.
   const [info] = await Promise.all([observer.inspectQueue(0), ...tools.map(submit)]);

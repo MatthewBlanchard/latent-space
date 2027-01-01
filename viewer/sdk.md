@@ -133,7 +133,7 @@ For an idle, authorized pilot at port, place this inside the Python context mana
 
 `wait_idle` listens for a pilot at or beyond the accepted revision with an empty or paused queue. Check the returned pause and failure fields. A timeout in milliseconds limits waiting. It does not cancel accepted orders.
 
-After a lost reply or a restart, reconnect to the same world and Org and pass the saved batch to `queue_many` again. The server returns the original acceptance even after the pilot finishes. Preparing again creates a new order. Existing controllers can still supply their own stable request IDs.
+For 15 minutes from preparation, after a lost reply or a restart, reconnect to the same world and Org and pass the saved batch to `queue_many` again. The server returns the original acceptance even after the pilot finishes. Preparing again creates a new order. After expiry the server returns `receipt_expired` and the SDK refreshes state. Check each pilot’s result in a mixed batch. Inspect the refreshed state before deciding whether a new order is needed. Custom IDs must include a [creation timestamp](../docs/guide.md#retrying-orders-and-edits).
 
 Use `prepare_edit(pilot, revision, change)` for queue edits. Pass the revision from `inspect_queue` and a change such as `"Pause"` or `{"Cancel": 7}`. Save and retry the resulting edit in the same way. In Bash pass the change as JSON, for example `latent_prepare_edit 0 1 '"Pause"'`. The server checks permissions, action validity and the expected revision on submission.
 
@@ -231,7 +231,7 @@ try {
 }
 ```
 
-To send orders, import `trip` from client.mjs and call `await game.queueMany([{pilot: id, request_id: "my-trip-1", actions: trip}])` with an idle pilot at port for which `game.canControl(id)` is true. Check the first result for an `accepted` receipt. Wait for that revision to reach your local state before checking for completion.
+To send orders, import `trip` and `requestId` from client.mjs and call `await game.queueMany([{pilot: id, request_id: requestId(), actions: trip}])` with an idle pilot at port for which `game.canControl(id)` is true. Check the first result for an `accepted` receipt. Wait for that revision to reach your local state before checking for completion.
 
 ```js
 await game.waitFor(() => {

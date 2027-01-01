@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Additional toolchains for tests/languages.mjs --all. Each controller sees
 // the same permission boundary and retries one identical gameplay operation.
 import assert from "node:assert/strict";
@@ -7,7 +8,7 @@ import {DatabaseSync} from "node:sqlite";
 import {trip} from "../examples/client.mjs";
 
 export function bindings(cwd, dataHome, reader, writer) {
-  const batch = JSON.stringify([{pilot:0,request_id:"lang-1",actions:trip}]);
+  const batch = JSON.stringify([{pilot:0,request_id:testKey("lang-1"),actions:trip}]);
   const save = (name, source) => writeFileSync(cwd+"/"+name,source);
   const run = (command,...args) => execFileSync(command,args,{
     cwd,timeout:90000,env:{...process.env,XDG_DATA_HOME:dataHome,LATENT_CLIENT:undefined},encoding:"utf8"
@@ -52,17 +53,20 @@ func main() {
     input:JSON.stringify({method:"queue_many",args:[JSON.parse(batch)]})+"\n"
   });
   const db = new DatabaseSync(cwd+"/shared.sqlite",{readOnly:true});
-  const committed = db.prepare("SELECT cursor,revision FROM receipts WHERE pilot=0 AND request_id='lang-1'").get();
+  const rows = db.prepare("SELECT cursor,revision FROM receipts WHERE pilot=0").all();
+  assert.equal(rows.length, 1);
+  const [committed] = rows;
   db.close();
   assert.ok(committed);
   let receipt;
   for (const cmd of commands) {
     const result = JSON.parse(run(...cmd,writer,batch));
-    assert.equal(result[0].accepted.request_id,"lang-1");
+    assert.equal(result[0].accepted.request_id,testKey("lang-1"));
     assert.equal(result[0].accepted.cursor,committed.cursor);
     assert.equal(result[0].accepted.revision,committed.revision);
     receipt ??= result;
     assert.deepEqual(result,receipt);
     console.log("PASS",cmd.join(" "),"read-only inspection and shared order receipt");
   }
+  return batch;
 }

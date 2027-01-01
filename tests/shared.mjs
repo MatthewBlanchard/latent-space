@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -32,12 +33,12 @@ async function open(keys) {
     assert.ok(c.pilot(i));
     assert.equal(c.pilot(1-i),undefined);
     await assert.rejects(c.inspectQueue(1-i),/invalid fleet/);
-    await assert.rejects(c.editQueue({pilot:1-i,revision:0,request_id:"bad",change:"Pause"}),/invalid fleet/);
+    await assert.rejects(c.editQueue({pilot:1-i,revision:0,request_id:testKey("bad"),change:"Pause"}),/invalid fleet/);
   }
   assert.equal((await fetch(url.replace("ws:", "http:").replace("/ws","/watch"))).status,404);
   return url;
 }
-const batch = pilot => ({pilot,request_id:"race",actions:trip});
+const batch = pilot => ({pilot,request_id:testKey("race"),actions:trip});
 try {
   assert.notEqual(run("create-shared","a","a").status,0);
   const {a,b} = issue("create-shared","a","b");

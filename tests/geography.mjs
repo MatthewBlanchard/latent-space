@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Node 24, release server with fleet-bench. Force a wormhole and short flight times.
 import { server } from "./world.mjs";
 import { fleet } from "../examples/fleet.mjs";
@@ -47,7 +48,7 @@ function open(url, i) {
 }
 const cmd = (Frontier) => ({ Frontier });
 async function queue(c, pilot, request_id, actions) {
-  const [r] = await c.queueMany([{ pilot, request_id, actions }]);
+  const [r] = await c.queueMany([{ pilot, request_id: testKey(request_id), actions }]);
   assert.ok(r.accepted);
 }
 try {

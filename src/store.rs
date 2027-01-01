@@ -6,6 +6,13 @@ mod controls;
 mod extraction;
 mod history;
 mod pilot_blocks;
+mod receipts;
+pub use receipts::request_id;
+#[cfg(test)]
+pub(crate) fn test_key(label: impl std::fmt::Display) -> String {
+    static TIME: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    format!("{:012x}:{label}", TIME.get_or_init(receipts::wall_ms))
+}
 mod schema;
 mod workers;
 pub use controls::{Change, Edit};
@@ -43,43 +50,6 @@ pub enum Submission<T = Value> {
 
 pub type EncodedSubmission = Submission<Vec<u8>>;
 type OrderWrite<'a> = dyn FnMut(&Connection, &mut World, &mut i64) -> Result<()> + 'a;
-
-// Keep random 32-digit keys local to a pilot. Time-prefixed SDK keys
-// already sort by generation time. Distinct blob lengths and SQLite's
-// separate TEXT type preserve exact equality, even for embedded NULs.
-// The full pilot column is always part of the primary key.
-enum ReceiptKey<'a> {
-    Text(&'a str),
-    Packed([u8; 20]),
-    Ordered([u8; 22]),
-}
-
-fn receipt_key(pilot: usize, id: &str) -> ReceiptKey<'_> {
-    if !matches!(id.len(), 32 | 44) || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return ReceiptKey::Text(id);
-    }
-    if id.len() == 32 {
-        let mut key = [0; 20];
-        key[..4].copy_from_slice(&(pilot as u32).to_be_bytes());
-        key[4..].copy_from_slice(&u128::from_str_radix(id, 16).unwrap().to_be_bytes());
-        ReceiptKey::Packed(key)
-    } else {
-        let mut key = [0; 22];
-        key[..6].copy_from_slice(&u64::from_str_radix(&id[..12], 16).unwrap().to_be_bytes()[2..]);
-        key[6..].copy_from_slice(&u128::from_str_radix(&id[12..], 16).unwrap().to_be_bytes());
-        ReceiptKey::Ordered(key)
-    }
-}
-
-impl rusqlite::ToSql for ReceiptKey<'_> {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        match self {
-            Self::Text(text) => text.to_sql(),
-            Self::Packed(bytes) => bytes.as_slice().to_sql(),
-            Self::Ordered(bytes) => bytes.as_slice().to_sql(),
-        }
-    }
-}
 
 // Receipt plans are immutable and outlive queue and event pruning.
 // Use exact action equality, including any spelling preserved on replay.
@@ -180,6 +150,8 @@ type ExchangeListener = Box<dyn FnMut(Vec<ExchangeUpdate>, Vec<SensorUpdate>) + 
 type Listener = Box<dyn FnMut(&mut Vec<CommittedResult>) + Send>;
 
 pub struct Store {
+    receipt_floor: u64,
+    receipt_clock: fn() -> u64,
     plans: RecentPlans,
     checkpoints: Option<checkpoint::Checkpoints>,
     chart: std::sync::OnceLock<(String, axum::body::Bytes)>,
@@ -214,6 +186,12 @@ impl Store {
         schema::initialize(&mut db, &[], bundled, None)?;
         let (world, cursor) = schema::load(&db)?;
         let mut store = Self {
+            receipt_floor: u64::try_from(db.query_row(
+                "SELECT receipt_floor FROM clock WHERE id=1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?)?,
+            receipt_clock: receipts::wall_ms,
             plans: RecentPlans::default(),
             checkpoints: None,
             chart: Default::default(),
@@ -1007,6 +985,8 @@ impl Store {
         // Restore the cache only after commit. A failed write can roll
         // back new IDs and allow a different plan to take the same cursor.
         let mut plans = std::mem::take(&mut self.plans);
+        // An already committed burst must finish indexing even after a long outage.
+        let window = expected.is_none().then(|| self.window());
         self.advance_with(now, true, Some(&mut |db, w, cursor| {
             let mut statements = Admission {
                 plans: &mut plans,
@@ -1028,7 +1008,7 @@ impl Store {
             let mut dirty = Vec::with_capacity(batches.len());
             for b in batches {
                 let before = *cursor;
-                replies.push(Self::accept(&mut statements, w, cursor, now, b)?);
+                replies.push(Self::accept(&mut statements, w, cursor, now, b, window)?);
                 if *cursor == before {
                     continue; // Retry or rejection. No new state to persist or publish.
                 }
@@ -1086,6 +1066,7 @@ impl Store {
         cursor: &mut i64,
         now: u64,
         b: &Batch,
+        window: Option<receipts::Window>,
     ) -> Result<EncodedSubmission> {
         if b.pilot >= w.pilots.len() {
             return Ok(Submission::Invalid("unknown pilot"));
@@ -1095,7 +1076,12 @@ impl Store {
         }
         // Every durable request advances queue_end or edits an existing
         // queue. This high-water mark never drops, even after clearing.
-        let key = receipt_key(b.pilot, &b.request_id);
+        if let Some(window) = window {
+            if let Err(msg) = window.check(&b.request_id) {
+                return Ok(Submission::Invalid(msg));
+            }
+        }
+        let key = receipts::key(&b.request_id);
         if w.pilots[b.pilot].record.queue_end != 0 {
             let mut rows = sql.prior.query(params![b.pilot as i64, key])?;
             if let Some(row) = rows.next()? {
@@ -1230,7 +1216,7 @@ mod tests {
             0,
             Batch {
                 pilot: 0,
-                request_id: "wake".into(),
+                request_id: crate::store::test_key("wake"),
                 actions: vec![Action::Fly(crate::Place::Field)],
             },
         )?;
@@ -1268,10 +1254,12 @@ mod tests {
         drop(s);
         let mut s = Store::open(&path)?;
         let orders = || {
-            serde_json::from_value::<Batch>(json!({"pilot":0,"request_id":"orbit","actions":[
-                {"Frontier":{"Maneuver":{"mode":"Orbit","target":1,"distance":2500}}},
-                {"Frontier":{"Target":1}}
-            ]}))
+            serde_json::from_value::<Batch>(
+                json!({"pilot":0,"request_id":test_key("orbit"),"actions":[
+                    {"Frontier":{"Maneuver":{"mode":"Orbit","target":1,"distance":2500}}},
+                    {"Frontier":{"Target":1}}
+                ]}),
+            )
             .unwrap()
         };
         let ack = s.submit(0, orders())?;
@@ -1313,7 +1301,7 @@ mod tests {
         drop(s);
         let mut s = Store::open(&path)?;
         let batch: Batch = serde_json::from_value(
-            json!({"pilot":0,"request_id":"lock","actions":[{"Frontier":{"Target":1}}]}),
+            json!({"pilot":0,"request_id":test_key("lock"),"actions":[{"Frontier":{"Target":1}}]}),
         )?;
         s.submit(0, batch)?;
         s.advance(250)?;
@@ -1351,7 +1339,7 @@ mod tests {
         let f = |c| Action::Frontier(Box::new(c));
         let batch = || Batch {
             pilot: 0,
-            request_id: "assemble".into(),
+            request_id: crate::store::test_key("assemble"),
             actions: vec![
                 f(Unload {
                     item: "plate".into(),
@@ -1392,7 +1380,7 @@ mod tests {
             at,
             Batch {
                 pilot: 0,
-                request_id: "fit".into(),
+                request_id: crate::store::test_key("fit"),
                 actions: vec![
                     f(Unload {
                         item: item.clone(),
@@ -1434,7 +1422,7 @@ mod tests {
         s.submit(
             0,
             serde_json::from_value(json!({
-                "pilot":0,"request_id":"line","actions":[
+                "pilot":0,"request_id":test_key("line"),"actions":[
                     {"Frontier":{"Unload":{"item":"plate","units":10}}},
                     {"Frontier":{"Unload":{"item":"circuit","units":2}}},
                     {"Frontier":{"Unload":{"item":"ore","units":10}}},
@@ -1467,7 +1455,7 @@ mod tests {
     fn trip() -> Batch {
         Batch {
             pilot: 0,
-            request_id: "a".into(),
+            request_id: crate::store::test_key("a"),
             actions: TRIP.to_vec(),
         }
     }
@@ -1505,7 +1493,7 @@ mod tests {
         s.submit(
             0,
             serde_json::from_value(json!({
-                "pilot":0,"request_id":"parts","actions":[
+                "pilot":0,"request_id":test_key("parts"),"actions":[
                     {"Frontier":{"Unload":{"item":"parts","units":9}}},
                     {"Frontier":{"Limit":{"item":"parts","units":9,"buy":false,"price":80}}}
                 ]
@@ -1570,7 +1558,7 @@ mod tests {
             32250,
             Batch {
                 pilot: 0,
-                request_id: "buy".into(),
+                request_id: crate::store::test_key("buy"),
                 actions: vec![action],
             },
         )?;
@@ -1594,7 +1582,7 @@ mod tests {
         let mut s = Store::open(&path)?;
         s.submit(0, trip())?;
         s.submit(0,serde_json::from_value(json!({
-            "pilot":1,"request_id":"ice","actions":[{"Swap":"longhaul"},"Undock",{"Fly":"Field"},
+            "pilot":1,"request_id":test_key("ice"),"actions":[{"Swap":"longhaul"},"Undock",{"Fly":"Field"},
                 {"Gather":"ice"},{"Gather":"ice"},{"Fly":"Port"},"Dock",{"Trade":"ice"}]
         }))?)?;
         while s.stations()["NewSol"]["market"]["maintenance_kit"]["supply"] == 0 {
@@ -1602,7 +1590,7 @@ mod tests {
         }
         let purchase = || Batch {
             pilot: 0,
-            request_id: "kit".into(),
+            request_id: crate::store::test_key("kit"),
             actions: vec![Action::Buy {
                 item: "maintenance_kit".into(),
                 max_lot_credits: 1600,
@@ -1653,7 +1641,7 @@ mod tests {
             0,
             Batch {
                 pilot: 0,
-                request_id: "ice".into(),
+                request_id: crate::store::test_key("ice"),
                 actions: vec![
                     Action::Swap("longhaul".into()),
                     Action::Undock,
@@ -1824,7 +1812,7 @@ mod tests {
         let mut s = Store::open(&path)?;
         let plan = || Batch {
             pilot: 0,
-            request_id: "drop".into(),
+            request_id: crate::store::test_key("drop"),
             actions: vec![
                 Action::Undock,
                 Action::Fly(crate::Place::Field),
@@ -1851,7 +1839,7 @@ mod tests {
         );
         let pickup = || Batch {
             pilot: 0,
-            request_id: "scoop".into(),
+            request_id: crate::store::test_key("scoop"),
             actions: vec![Action::Scoop {
                 source: crate::frontier::Source::Jettison,
                 item: "ore".into(),
@@ -1888,7 +1876,7 @@ mod tests {
         let f = |c| Action::Frontier(Box::new(c));
         let batch = || Batch {
             pilot: 0,
-            request_id: "fill".into(),
+            request_id: crate::store::test_key("fill"),
             actions: vec![
                 f(Unload {
                     item: "plate".into(),
@@ -1914,7 +1902,7 @@ mod tests {
             5000,
             Batch {
                 pilot: 0,
-                request_id: "empty".into(),
+                request_id: crate::store::test_key("empty"),
                 actions: vec![f(EmptyTanks(1))],
             },
         )?;
@@ -2081,7 +2069,7 @@ mod tests {
         });
         let order = |pilot, id: &str, action| Batch {
             pilot,
-            request_id: id.into(),
+            request_id: crate::store::test_key(id),
             actions: vec![action],
         };
         // 0 and 1 share a complete view. Pilot 2 shares their durable record
@@ -2149,7 +2137,7 @@ mod tests {
         let receipt = store.submit(0, trip())?;
         let edit = Edit {
             pilot: 0,
-            request_id: "clear".into(),
+            request_id: crate::store::test_key("clear"),
             revision: 1,
             change: Change::Clear,
         };
@@ -2162,7 +2150,7 @@ mod tests {
             recovered.submit(
                 0,
                 Batch {
-                    request_id: "clear".into(),
+                    request_id: crate::store::test_key("clear"),
                     ..trip()
                 }
             )?,
@@ -2326,7 +2314,7 @@ mod tests {
             32000,
             Batch {
                 pilot: 0,
-                request_id: "store".into(),
+                request_id: crate::store::test_key("store"),
                 actions: vec![action],
             },
         )?;
@@ -2353,12 +2341,13 @@ mod tests {
         let path = dir.path().join("keys.sqlite");
         let mut store = Store::open(&path)?;
         let suffix = "a".repeat(32);
+        let t = receipts::wall_ms();
         let ids = [
-            format!("ffffffffffff{suffix}"),
-            format!("000000000000{suffix}"),
-            format!("000000000000{}", suffix.to_uppercase()),
-            format!("000000000000{}b", &suffix[1..]),
-            suffix,
+            format!("{t:012x}{suffix}"),
+            format!("{:012x}{suffix}", t - 1),
+            test_key(suffix.to_uppercase()),
+            format!("{t:012x}{}b", &suffix[1..]),
+            test_key(suffix),
         ];
         let batches = ids.map(|request_id| Batch {
             request_id,
@@ -2391,12 +2380,12 @@ mod tests {
             trip(),
             Batch { pilot: 1, ..trip() },
             Batch {
-                request_id: "b".into(),
+                request_id: crate::store::test_key("b"),
                 actions: vec![Action::Dock],
                 ..trip()
             },
             Batch {
-                request_id: "c".into(),
+                request_id: crate::store::test_key("c"),
                 ..trip()
             },
         ];
@@ -2449,14 +2438,14 @@ mod tests {
             trip(),
             Batch {
                 pilot: 1,
-                request_id: "航行".into(),
+                request_id: crate::store::test_key("航行"),
                 ..trip()
             },
         ];
         let receipts = s.submit_encoded(20, &batches)?;
         let edit = |key: &str| Edit {
             pilot: 0,
-            request_id: key.into(),
+            request_id: crate::store::test_key(key),
             revision: 1,
             change: Change::Replace(vec![Action::Undock]),
         };
@@ -2475,7 +2464,7 @@ mod tests {
             s.submit_encoded(
                 50000,
                 &[Batch {
-                    request_id: "replace".into(),
+                    request_id: crate::store::test_key("replace"),
                     ..trip()
                 }]
             )?,
@@ -2532,7 +2521,7 @@ mod tests {
         store.db.execute_batch("CREATE TRIGGER immutable BEFORE UPDATE ON queue_batches BEGIN SELECT RAISE(ABORT,'batch mutated'); END;")?;
         let batch = |key: &str, actions: Vec<Action>| Batch {
             pilot: 0,
-            request_id: key.into(),
+            request_id: crate::store::test_key(key),
             actions,
         };
         let first = store.submit(0, batch("a", vec![Action::Undock, Action::Dock]))?;
@@ -2588,7 +2577,7 @@ mod tests {
                 0,
                 Batch {
                     pilot: 0,
-                    request_id: i.to_string(),
+                    request_id: crate::store::test_key(i.to_string()),
                     actions: b.to_vec(),
                 },
             )?;

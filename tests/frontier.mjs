@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Run after cargo build --locked --release, Node 24 on Linux.
 import { connect } from "../examples/client.mjs";
 import { server, sample } from "./world.mjs";
@@ -34,7 +35,7 @@ try {
   const writes=()=>Number(readFileSync("/proc/"+host.pid+"/io","utf8").match(/^write_bytes: (\d+)/m)[1]);
   const size=()=>statSync(path).size+statSync(path+"-wal").size;
   const start=sample(host), w=writes(), initial=size();
-  const accepted=await client.queue(0,"expedition",actions);
+  const accepted=await client.queue(0,testKey("expedition"),actions);
   await done.promise;
   const end=sample(host);
   assert.equal(client.pilot(0).pending,0);
@@ -48,7 +49,7 @@ try {
   client=await connect(await host.ready,()=>{});
   await client.request("subscribe");
   assert.deepEqual(client.exchange(0,"Port"),book);
-  assert.deepEqual(await client.queue(0,"expedition",actions),accepted);
+  assert.deepEqual(await client.queue(0,testKey("expedition"),actions),accepted);
   console.log("PASS trade, production, restart and idempotent retry");
 } finally {
   clearTimeout(timer); client?.close(); await host.stop(); rmSync(root,{recursive:true,force:true});

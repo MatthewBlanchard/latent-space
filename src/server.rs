@@ -173,6 +173,13 @@ impl Server {
             .map_err(|_| anyhow::anyhow!("admissions stopped"))?;
         Ok(rx.await?)
     }
+    async fn maintain_receipts(&self) -> Result<()> {
+        loop {
+            let more = self.access(|s| s.expire_receipts())?;
+            tokio::time::sleep(Duration::from_millis(if more { 25 } else { 1000 })).await;
+        }
+    }
+
     async fn drive(&self, shared: bool) -> Result<()> {
         let cadence_ms: u64 = 50;
         #[cfg(feature = "fleet-bench")]
@@ -372,6 +379,9 @@ async fn command<const WATCH: bool>(
                 out.extend_from_slice(&v[1..]);
                 return out;
             }
+            Ok(Submission::Invalid(
+                msg @ ("receipt_expired" | "invalid_request_id" | "request_in_future"),
+            )) => return error(id, msg, msg),
             Ok(Submission::Invalid(msg)) => return error(id, "invalid_batch", msg),
             Ok(Submission::Conflict) => {
                 return error(
@@ -606,7 +616,7 @@ async fn serve_world(
                     0,
                     Batch {
                         pilot: id,
-                        request_id: format!("orbit-{id}"),
+                        request_id: agentic_space::store::request_id(format!("orbit-{id}")),
                         actions: vec![order]
                     }
                 )?,
@@ -723,6 +733,7 @@ async fn serve_world(
             None => std::future::pending().await,
         }
     }=>Ok(()),
+    result=app.maintain_receipts()=>result,
     result=app.drive(hub.is_some())=>result,
     result=app.admissions(rx)=>result,
     result=app.write_edits(edit_rx)=>result,
@@ -770,7 +781,7 @@ mod tests {
                 app.now(),
                 Batch {
                     pilot: 0,
-                    request_id: "wake".into(),
+                    request_id: agentic_space::store::request_id("wake"),
                     actions: vec![agentic_space::Action::Undock, agentic_space::Action::Dock],
                 },
             )
@@ -878,7 +889,7 @@ mod tests {
             let batches = (index..index + size)
                 .map(|n| Batch {
                     pilot: n % 2,
-                    request_id: n.to_string(),
+                    request_id: agentic_space::store::request_id(n.to_string()),
                     actions: vec![agentic_space::Action::Undock],
                 })
                 .collect();
@@ -899,7 +910,15 @@ mod tests {
                     panic!("unexpected rejection")
                 };
                 let event: Value = wire::decode(event)?;
-                assert_eq!(event["request_id"], (start + i).to_string());
+                assert_eq!(
+                    event["request_id"]
+                        .as_str()
+                        .unwrap()
+                        .split_once(':')
+                        .unwrap()
+                        .1,
+                    (start + i).to_string()
+                );
                 assert_eq!(event["cursor"], start + i + 1);
             }
         }

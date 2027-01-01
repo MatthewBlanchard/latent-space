@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Node 24 and a fleet-bench server. Compare identical commits on live sockets.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -70,19 +71,19 @@ try {
     client.ws.send(encode({ runs }));
     return (await client.read(rows => rows.at(-1)?.error || rows.at(-1)?.results)).rows.at(-1);
   };
-  const run = (first, count) => [["Undock"], first, count, "plans"];
+  const run = (first, count) => [["Undock"], first, count, testKey("plans")];
   assert.equal((await request(plain, [run(0, 2)])).error, "invalid fleet batch");
   for (const runs of [[run(99, 2)], [run(0, 0)], [run(0, 100), run(0, 1)]])
     assert.equal((await request(plans, runs)).error, "invalid fleet batch");
   const result = await request(plans, [run(0, 2)]);
   assert.deepEqual(result.results.map(r => r.accepted.pilot), [0, 1]);
   plain.ws.send(encode({ batches: [0, 1].map(pilot =>
-    ({ pilot, actions: ["Undock"], request_id: "plans" })) }));
+    ({ pilot, actions: ["Undock"], request_id: testKey("plans") })) }));
   assert.deepEqual((await plain.read(rows => rows.at(-1)?.results)).rows.at(-1), result);
   const distinct = await connect({ ...hello, plans_v1: true, plans_v2: true });
   assert.equal((await distinct.read(ready)).rows.at(-1).plans_v2, true);
   const many = ids => [[["Undock"], 0, 2, ids]];
-  const ids = ["a", "b"];
+  const ids = ["a", "b"].map(testKey);
   assert.equal((await request(plans, many(ids))).error, "invalid fleet batch");
   for (const bad of [[], ids.slice(0, 1), [...ids, "c"], ["a", null]])
     assert.equal((await request(distinct, many(bad))).error, "invalid fleet batch");
@@ -130,5 +131,11 @@ for (const version of [1, 2]) {
     for (let i = 1; i < ids.length; i++)
       assert.deepEqual(results[i].accepted, { ...first, cursor: 8 + i, pilot: i, request_id: ids[i] });
   }
+  const mixed = client.queueMany(ids.slice(0, 2).map((request_id, pilot) => ({ pilot, request_id, actions })));
+  const original = [{invalid:"receipt_expired"}, {invalid:"unknown pilot"}];
+  deliver({results:original});
+  await Promise.resolve();
   client.close();
+  assert.deepEqual(await mixed, original);
+  assert.equal(client.syncStatus().state, "closed");
 }

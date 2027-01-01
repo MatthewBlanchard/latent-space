@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 import { server } from "./world.mjs";
 import { connect } from "../examples/client.mjs";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -90,7 +91,7 @@ try {
   observer = await connect(watcher, (e) => events.push(e));
   const state = await observer.request("subscribe");
   assert.equal(state.pilots[0].pending, 0);
-  const batch = { pilot: 0, request_id: "view", actions: ["Undock"] };
+  const batch = { pilot: 0, request_id: testKey("view"), actions: ["Undock"] };
   const denied = (e) => e.code === "read_only";
   await assert.rejects(observer.request("queue", { batch }), denied);
   await assert.rejects(
@@ -100,7 +101,7 @@ try {
   await assert.rejects(
     observer.editQueue({
       pilot: 0,
-      request_id: "view",
+      request_id: testKey("view"),
       revision: 0,
       change: "Pause",
     }),
@@ -108,14 +109,16 @@ try {
   );
   assert.equal((await run("status")).cursor, state.cursor);
   const actions = JSON.stringify(["Undock", { Fly: "Field" }, "Gather"]);
-  const accepted = await run("queue", "0", "demo", actions);
-  assert.deepEqual(await run("queue", "0", "demo", actions), accepted);
+  const demo = (await promisify(execFile)("./ops", ["request-id"])).stdout.trim();
+  assert.match(demo, /^[a-f0-9]{44}$/);
+  const accepted = await run("queue", "0", demo, actions);
+  assert.deepEqual(await run("queue", "0", demo, actions), accepted);
   const q = await run("inspect", "0");
   assert.equal(q.entries.length, 3);
   await run(
     "edit",
     "0",
-    "cancel",
+    testKey("cancel"),
     JSON.stringify({
       revision: q.revision,
       change: { Cancel: q.entries[1].id },
@@ -139,7 +142,7 @@ try {
   assert.equal(recovered.pilots[0].docked, false);
   assert.equal(recovered.pilots[0].paused, true);
   assert.equal(recovered.pilots[0].pending, 1);
-  assert.deepEqual(await run("queue", "0", "demo", actions), accepted);
+  assert.deepEqual(await run("queue", "0", demo, actions), accepted);
   console.log(
     "PASS browser assets, read-only enforcement, terminal submission, retry, queue edit and observer events",
   );

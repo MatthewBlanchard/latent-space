@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // A real socket, short work orders and no follow-up requests after admission.
 import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -38,7 +39,7 @@ try {
   await client.request("subscribe");
   assert.equal(client.station("NewSol").ore.demand, 10);
   await client.request("queue", {
-    batch: { pilot: 0, request_id: "supply", actions: [...trip, ...trip] },
+    batch: { pilot: 0, request_id: testKey("supply"), actions: [...trip, ...trip] },
   });
   const last = await done.promise;
   assert.deepEqual(changes, [

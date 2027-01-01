@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 import { packets } from "./history.mjs";
 import { encode, decode } from "../examples/wire.mjs";
 // Linux, Node 24. cargo build --release --features fleet-bench
@@ -190,14 +191,14 @@ benchmark: try {
     f.length = 0;
   }
   await assert.rejects(
-    clients[0].queueMany([{ pilot: 100, request_id: "bad", actions: trip }]),
+    clients[0].queueMany([{ pilot: 100, request_id: testKey("bad"), actions: trip }]),
     /invalid fleet/,
   );
   report("connect + isolation", before, measure());
   if (occupied) {
     await Promise.all(clients.map(async (c,i) => {
       const warm = Array.from({length:100}, (_,j) => ({
-        pilot:i*100+j, request_id:"warmup", actions:trip
+        pilot:i*100+j, request_id:testKey("warmup"), actions:trip
       }));
       const replies = await c.queueMany(warm);
       assert.ok(replies.every(r=>r.accepted));
@@ -205,7 +206,7 @@ benchmark: try {
     await until(()=>queued===10000);
   }
   const prepared = planMode && Array.from({length:10000},(_,pilot)=>({
-    pilot, request_id:pilot.toString(16).padStart(32,"0"),
+    pilot, request_id:testKey(pilot.toString(16).padStart(32,"0")),
     actions:[...trip.slice(0,-1),{Frontier:{Cancel:20000+(planMode==="distinct"?pilot:0)}}],
   }));
   const start = measure();
@@ -215,7 +216,7 @@ benchmark: try {
         await sleep(Math.max(0, start.t * 1000 + (spread * i) / 100 - now()));
       const batches = prepared ? prepared.slice(i*100,i*100+100) : Array.from({ length: 100 }, (_, j) => ({
         pilot: i * 100 + j,
-        request_id: "trip",
+        request_id: testKey("trip"),
         actions: trip,
       }));
       const t = now();
@@ -337,7 +338,7 @@ benchmark: try {
           const t = now();
           const ack = await c.editQueue({
             pilot,
-            request_id: change,
+            request_id: testKey(change),
             revision,
             change,
           });

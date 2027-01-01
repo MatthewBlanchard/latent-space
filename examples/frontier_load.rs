@@ -112,7 +112,7 @@ fn main() -> Result<()> {
                 };
                 Batch {
                     pilot,
-                    request_id: "industrial".into(),
+                    request_id: agentic_space::store::request_id("industrial"),
                     actions: commands
                         .into_iter()
                         .map(|a| Action::Frontier(Box::new(a)))

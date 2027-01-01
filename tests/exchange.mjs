@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Linux, Node 24. Run with the release fleet-bench server.
 import { fleet } from "../examples/fleet.mjs";
 import { server, sample } from "./world.mjs";
@@ -77,7 +78,7 @@ async function submit(buy) {
       const limit={Limit:{item:"ore",buy,units:5,price:1000}};
       const plan=buy?[limit,{Build:"refine"},"WaitForIndustry",{Load:{item:"plate",units:2}}]
                     :[{Unload:{item:"ore",units:5}},limit];
-      return {pilot,request_id:"market",actions:plan.map(action)};
+      return {pilot,request_id:testKey("market"),actions:plan.map(action)};
     });
     if(spread) await sleep(Math.max(0,start+spread*Math.floor(org/2)-performance.now()));
     const t=performance.now();
@@ -141,7 +142,7 @@ try {
   // Outside the measured interval, cross a partial maker and cancel the rest.
   async function queue(pilot, request_id, ...plan) {
     const [result] = await clients[owner(pilot)].queueMany([
-      {pilot, request_id, actions:plan.map(action)}
+      {pilot, request_id: testKey(request_id), actions:plan.map(action)}
     ]);
     assert.ok(result.accepted);
   }

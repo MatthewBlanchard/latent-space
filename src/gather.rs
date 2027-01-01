@@ -207,7 +207,7 @@ mod tests {
             0,
             Batch {
                 pilot: 0,
-                request_id: "q".into(),
+                request_id: crate::store::test_key("q"),
                 actions: vec![
                     Action::Swap("burrower".into()),
                     Action::Undock,
@@ -219,7 +219,7 @@ mod tests {
         )?;
         let edit = |revision, change| Edit {
             pilot: 0,
-            request_id: format!("e{revision}"),
+            request_id: crate::store::test_key(format!("e{revision}")),
             revision,
             change,
         };

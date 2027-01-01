@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Node 24. Exercise both SDK transports against the same saved queue.
 import { server } from "./world.mjs";
 import { connect } from "../examples/client.mjs";
@@ -40,7 +41,7 @@ try {
   await client.request("subscribe");
   const plan = {
     pilot: 0,
-    request_id: "start",
+    request_id: testKey("start"),
     actions: [
       { Swap: "burrower" },
       "Undock",
@@ -57,7 +58,7 @@ try {
   const edit = {
     pilot: 0,
     revision: q.revision,
-    request_id: "cancel-dock",
+    request_id: testKey("cancel-dock"),
     change: { Cancel: 6 },
   };
   const cancelled = await client.editQueue(edit);
@@ -66,7 +67,7 @@ try {
     code: "request_conflict",
   });
   await assert.rejects(
-    client.editQueue({ ...edit, request_id: "stale", change: "Clear" }),
+    client.editQueue({ ...edit, request_id: testKey("stale"), change: "Clear" }),
     { code: "stale_revision", revision: cancelled.revision },
   );
   const failed = await failure.promise;
@@ -102,7 +103,7 @@ try {
   assert.deepEqual(await client.editQueue(edit), cancelled);
   const skip = await client.editQueue({
     pilot: 0,
-    request_id: "recover",
+    request_id: testKey("recover"),
     revision: paused.revision,
     change: "Skip",
   });

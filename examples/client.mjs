@@ -147,14 +147,28 @@ export async function connect(url, onEvent, onDisconnect = () => {}) {
     station: (id) => stations?.[id],
     facility: (id) => facilityView(id, definitions, stations),
     travel: (ship) => travel?.[ship],
-    request(op, fields = {}) {
-      return new Promise((resolve, reject) => {
+    async request(op, fields = {}) {
+      const response = new Promise((resolve, reject) => {
         if (socket.readyState !== WebSocket.OPEN)
           return reject(new Error("socket closed"));
         const id = String(++counter);
         socket.send(encode({ ...fields, id, op }));
         pending.set(id, { resolve, reject });
       });
+      if (!["queue", "queue_many", "edit_queue"].includes(op)) return response;
+      const result = await response.catch(async error => {
+        if (error.code === "receipt_expired") {
+          try { await this.request("state"); }
+          catch (cause) { error.cause = cause; }
+        }
+        throw error;
+      });
+      if (expiredReceipt(result)) {
+        // A disconnect during refresh must not hide already accepted siblings.
+        try { await this.request("state"); }
+        catch { socket.close(); }
+      }
+      return result;
     },
     inspectQueue(pilot) {
       return this.request("inspect_queue", { pilot }).then(checkQueue);
@@ -210,4 +224,18 @@ export function facilityView(id, definitions, stations) {
   if (!definitions || !Object.hasOwn(definitions, id)) return undefined;
   const recipe = definitions[id];
   return { ...recipe, ...stations?.[recipe.station]?.facilities?.[id] };
+}
+
+// Keep this ID with the intent. Never generate a fresh one on a retry.
+const randomId = globalThis.newRequestId ?? (() =>
+  crypto.randomUUID().replaceAll("-", ""));
+// The prefix keeps new receipts together in SQLite. Ordering and uniqueness
+// never depend on the clock. Preserve the entire random ID on every intent.
+export function requestId() {
+  return Math.max(0, Date.now()).toString(16).padStart(12, "0") + randomId();
+}
+
+export function expiredReceipt(result) {
+  return result?.error === "receipt_expired" ||
+    (Array.isArray(result) && result.some(r => r?.invalid === "receipt_expired"));
 }

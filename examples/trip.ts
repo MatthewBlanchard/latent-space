@@ -1,4 +1,4 @@
-import { formatCredits, connect } from "./client.mjs";
+import { requestId, formatCredits, connect } from "./client.mjs";
 
 type Action = "Undock" | "Gather" | "Dock" | "Sell" | { Fly: "Field" | "Port" };
 type Pilot = { pending: number; paused: boolean; credits: number | bigint; ore: number };
@@ -19,5 +19,5 @@ function check(pilot: Pilot) {
   }
 }
 
-await client.request("queue", { batch: { pilot: 0, request_id: "trip-1", actions } });
+await client.request("queue", { batch: { pilot: 0, request_id: requestId(), actions } });
 check((await client.request("subscribe")).pilots[0]);

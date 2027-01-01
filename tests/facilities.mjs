@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // A new production chain, supplied at Port, with no server-side facility IDs.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -54,7 +55,7 @@ try {
   assert.ok(snapshot.facility_definitions?.shop, JSON.stringify(snapshot.facility_definitions));
   assert.equal(client.station("NewSol").market.ore.demand, 10);
   await client.request("queue", { batch: {
-    pilot: 0, request_id: "run", actions: [
+    pilot: 0, request_id: testKey("run"), actions: [
       "Undock", { Fly: "Field" }, "Gather", { Fly: "Port" }, "Dock", "Sell",
     ],
   } });

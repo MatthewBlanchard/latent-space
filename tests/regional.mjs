@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Exercise an ordinary starter with accelerated travel on a disposable save.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -28,7 +29,7 @@ try {
     f({ Limit: { item: "ore", units: 5, buy: false, price: 100 } }),
     f("Collect"), "Undock", { Fly: "FuelDepot" }, "Dock", "Refuel", "Undock", { Fly: "Shipyard" }, "Dock", f("RepairWear"),
   ];
-  const ack = await client.queue(0, "regional", route);
+  const ack = await client.queue(0, testKey("regional"), route);
   const deadline = Date.now() + 15000;
   while (client.pilot(0).credits !== 1250 || client.pilot(0).pending) {
     assert.ok(Date.now() < deadline, JSON.stringify(client.pilot(0)));
@@ -47,7 +48,7 @@ try {
   host = server(path);
   client = await connect(await host.ready, () => {});
   await client.request("subscribe");
-  assert.deepEqual(await client.queue(0, "regional", route), ack);
+  assert.deepEqual(await client.queue(0, testKey("regional"), route), ack);
   while (client.exchange(dest, "Port").supplies.parts !== 29) {
     assert.ok(Date.now() < deadline, "NPC production stalled");
     await sleep(25);

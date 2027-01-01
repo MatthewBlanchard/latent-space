@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -26,7 +27,7 @@ async function serve(test) {
     await stopped;
   }
 }
-const batch = { pilot: 0, request_id: "same", actions: trip };
+const batch = { pilot: 0, request_id: testKey("same"), actions: trip };
 const events = [];
 async function watch(url, until) {
   const { promise, resolve, reject } = Promise.withResolvers();

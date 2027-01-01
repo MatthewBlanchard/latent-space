@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Node 24 with a fleet-bench server. The bundled seed has buried bots in
 // system 104 and a dormant spore in 110. No hive state is injected.
 import assert from "node:assert/strict";
@@ -24,7 +25,7 @@ async function open() {
   await game.ready;
 }
 const intel = id => game.galaxy.systems.get(id).intelligence;
-const order = (pilot, request_id, actions) => game.queueMany([{pilot,request_id,actions}]);
+const order = (pilot, request_id, actions) => game.queueMany([{pilot,request_id: testKey(request_id),actions}]);
 const target = name => ({Frontier:{Target:name}});
 try {
   await host.ready;

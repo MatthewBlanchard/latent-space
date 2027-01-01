@@ -2,7 +2,7 @@ import { atlas } from "./galaxy.mjs";
 import { unpack } from "./block.mjs";
 import { markets } from "./market.mjs";
 import { decode, encode, reader } from "./wire.mjs";
-import { refuelQuote, checkQueue, mergeStations, facilityView } from "./client.mjs";
+import { expiredReceipt, refuelQuote, checkQueue, mergeStations, facilityView } from "./client.mjs";
 // Preserve the old view for consumers holding a reference across frames.
 // Matching removes by swapping with the last order, just like the server.
 function mergeBook(book, { changes, trades }) {
@@ -226,7 +226,19 @@ export function fleet(
     const request = Promise.withResolvers();
     socket.send(bytes);
     pending = request;
-    return request.promise;
+    const result = await request.promise;
+    if (expiredReceipt(result)) {
+      // Recover authoritative snapshots, preserving per-pilot results in a
+      // mixed group. Never give an expired operation a new request ID.
+      fresh = false;
+      delete positions.org;
+      delete positions.public;
+      socket.close();
+      // Keep the original results if reconnect times out or access is revoked.
+      // syncStatus still reports the disconnected or closed session.
+      try { await waitFor(() => fresh); } catch { return result; }
+    }
+    return result;
   }
   start();
   return {

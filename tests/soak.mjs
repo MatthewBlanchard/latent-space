@@ -168,6 +168,7 @@ function percentiles(values) {
     (p) => +values[Math.ceil(values.length * p) - 1].toFixed(2),
   );
 }
+const issued = [];
 async function runWave(wave) {
   const w = (current = {
     wave,
@@ -179,13 +180,13 @@ async function runWave(wave) {
     finished: 0,
     done: Promise.withResolvers(),
   });
-  // Generate reproducible SDK-shaped IDs outside the admission timer.
+  // Preserve the creation prefix for retries, including after restart.
+  const created = Date.now();
+  issued.push(created);
+  const stamp = created.toString(16).padStart(12, "0");
   const ids = requestIds === "shared" ? null : Array.from({ length: pilots }, (_, i) => {
     const random = hash("sha256", wave + "/" + i).slice(0, 32);
-    if (requestIds === "unique") return random;
-    // Model independent clients preparing 100 intents in the same millisecond.
-    const offset = Math.floor(spread * Math.floor(i / 100) / orgs);
-    return (1700000000000 + wave * 81000 + offset).toString(16).padStart(12, "0") + random;
+    return stamp + (requestIds === "unique" ? ":" : "") + random;
   });
   const before = measure(),
     receipt = [],
@@ -205,7 +206,7 @@ async function runWave(wave) {
       return {
         pilot,
         actions: plans[pilot].actions,
-        request_id: ids?.[pilot] ?? "wave-" + wave,
+        request_id: ids?.[pilot] ?? stamp + ":wave-" + wave,
       };
     });
     const t = clock();
@@ -289,6 +290,10 @@ async function runWave(wave) {
   await verify(clients, plans, reserve, wave, spent);
   const db = new DatabaseSync(path, { readOnly: true });
   const backlog = db.prepare("SELECT count(*) n FROM queue_batches").get().n;
+  // Take one sample after settlement, outside the latency measurement.
+  // A full-run report still verifies every surviving cohort after restart.
+  const retainedReceipts = hours
+    ? db.prepare("SELECT count(*) n FROM receipts").get().n : undefined;
   db.close();
   assert.equal(backlog, 0);
   if (wave <= historyWaves) {
@@ -323,6 +328,7 @@ async function runWave(wave) {
       traffic,
       between,
       backlog,
+      retainedReceipts,
       receiptMs: percentiles(receipt),
       // Bound each leg with the same inter-clock interval as action delivery.
       // Before includes transport and batching. After includes catch-up, the
@@ -405,9 +411,23 @@ benchmark: try {
   await open();
   await verify(clients, plans, reserve, wave, spent);
   const db = new DatabaseSync(path, { readOnly: true });
-  const receipts = db.prepare("SELECT count(*) n FROM receipts").get().n;
-  // Count retained pages outside the timed simulation. Receipt rows are retained
-  // indefinitely for retry safety while the event history has a moving cutoff.
+  // Check every unexpired cohort and bound cleanup lag independently of replay.
+  const retained = new Map(db.prepare(
+    // The baseline binary stores named keys as text. Both carry the same timestamp.
+    "SELECT CASE typeof(request_id) WHEN 'text' THEN substr(request_id,1,12) " +
+    "ELSE hex(substr(request_id,1,6)) END stamp, count(*) n FROM receipts GROUP BY stamp",
+  ).all().map(({stamp,n}) => [parseInt(stamp,16), n]));
+  const receipts = [...retained.values()].reduce((sum,n) => sum+n, 0);
+  const cutoff = Date.now() - 900000;
+  assert.equal(issued.length, wave);
+  for (const t of issued) {
+    const count = retained.get(t) ?? 0;
+    if (t > cutoff) assert.equal(count, pilots);
+    if (t < cutoff - 60000) assert.equal(count, 0, "receipt cleanup lagged over one minute");
+    assert.ok(count <= pilots);
+    retained.delete(t);
+  }
+  assert.equal(retained.size, 0);
   const pages = Object.fromEntries(
     db
       .prepare("SELECT name,sum(pgsize) bytes FROM dbstat GROUP BY name")
@@ -430,7 +450,7 @@ benchmark: try {
   assert.ok(history > 0 && stored >= history && stored - history < firstSpan);
   assert.ok(pages.receipts > 0 && pages.events > 0);
   db.close();
-  assert.equal(receipts, pilots * wave);
+  assert.ok(receipts > 0 && receipts <= pilots * wave);
   const elapsed = end.t - start.t;
   const perSecond = Object.fromEntries(
     Object.entries(counters).map(([k, n]) => [k, n / elapsed]),
@@ -446,6 +466,7 @@ benchmark: try {
       counters,
       perSecond,
       receipts,
+      expiredReceipts: pilots * wave - receipts,
       waves: wave - historyWaves,
       elapsed: end.t - start.t,
       cpu: end.user + end.sys - start.user - start.sys,

@@ -41,13 +41,14 @@ impl Store {
         ensure!(now >= self.now(), "clock moved backwards");
         ensure!((1..=128).contains(&edits.len()), "invalid edit group size");
         self.advance(now)?;
+        let window = self.window();
         let mut replies = Vec::with_capacity(edits.len());
         let mut changed = Vec::new();
         let streaming = self.listener.is_some();
         self.persist(|db, w, cursor| {
             for edit in edits {
                 let before = *cursor;
-                let reply = Self::apply_edit(db, w, cursor, now, edit)?;
+                let reply = Self::apply_edit(db, w, cursor, now, edit, window)?;
                 if streaming && before != *cursor {
                     changed.push((
                         edit.pilot,
@@ -74,6 +75,7 @@ impl Store {
         cursor: &mut i64,
         now: u64,
         edit: &Edit,
+        window: receipts::Window,
     ) -> Result<Value> {
         use Change::*;
         let id = edit.pilot;
@@ -83,7 +85,10 @@ impl Store {
         if edit.request_id.trim().is_empty() || edit.request_id.len() > 128 {
             return Ok(json!({"error":"invalid_request_id"}));
         }
-        let key = receipt_key(id, &edit.request_id);
+        if let Err(reason) = window.check(&edit.request_id) {
+            return Ok(json!({"error":reason}));
+        }
+        let key = receipts::key(&edit.request_id);
         let prior: Option<Option<Vec<u8>>> = db
             .query_row(
                 "SELECT edit FROM receipts WHERE pilot=? AND request_id=?",
@@ -242,7 +247,7 @@ mod tests {
             pilot: 0,
             revision,
             change,
-            request_id: format!("edit-{revision}"),
+            request_id: crate::store::test_key(format!("edit-{revision}")),
         }
     }
     fn setup(s: &mut Store) -> Result<()> {
@@ -250,7 +255,7 @@ mod tests {
             0,
             Batch {
                 pilot: 0,
-                request_id: "plan".into(),
+                request_id: crate::store::test_key("plan"),
                 actions: vec![Action::Undock, Action::Dock, Action::Sell, Action::Undock],
             },
         )?;
@@ -264,7 +269,7 @@ mod tests {
         setup(&mut store)?;
         let key = "000000000000000000000000000000aa";
         let pause = || Edit {
-            request_id: key.into(),
+            request_id: crate::store::test_key(key),
             ..edit(1, Pause)
         };
         let first = store.edit_queue(1, pause())?;
@@ -274,7 +279,7 @@ mod tests {
         assert_eq!(store.edit_queue(2, pause())?, first);
         let batch = |id: String| Batch {
             pilot: 0,
-            request_id: id,
+            request_id: crate::store::test_key(id),
             actions: vec![Action::Dock],
         };
         assert_eq!(store.submit(2, batch(key.into()))?, Submission::Conflict);
@@ -356,7 +361,7 @@ mod tests {
             200,
             Batch {
                 pilot: 0,
-                request_id: "next".into(),
+                request_id: crate::store::test_key("next"),
                 actions: vec![Action::Dock],
             },
         )?;

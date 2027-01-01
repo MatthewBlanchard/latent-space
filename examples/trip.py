@@ -4,10 +4,12 @@
 # ///
 from wire import encode, decode
 import sys
+import time
+import secrets
 from websockets.sync.client import connect
 
 trip = ["Undock", {"Fly": "Field"}, "Gather", {"Fly": "Port"}, "Dock", "Sell"]
-batch = {"pilot": 0, "request_id": "trip-1", "actions": trip}
+batch = {"pilot": 0, "request_id": f"{time.time_ns() // 1_000_000:012x}{secrets.token_hex(16)}", "actions": trip}
 url = sys.argv[1] if len(sys.argv) > 1 else "ws://127.0.0.1:4317/ws"
 with connect(url) as socket:
     socket.send(encode({"id": "2", "op": "queue", "batch": batch}))

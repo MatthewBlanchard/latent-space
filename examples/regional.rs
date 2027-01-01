@@ -168,7 +168,7 @@ fn main() -> Result<()> {
                 .filter(|i| roles.contains(&(i % 10)))
                 .map(|pilot| Batch {
                     pilot,
-                    request_id: format!("loop-{at}"),
+                    request_id: agentic_space::store::request_id(format!("loop-{at}")),
                     actions: actions
                         .iter()
                         .map(|a| {

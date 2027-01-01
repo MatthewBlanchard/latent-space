@@ -141,10 +141,11 @@ with Client(sys.argv[1]) as c:
     assert.match(run("node","inspect.mts",target),/^false \[ 0/);
     native(cwd+"/compiled/debug/latent-space-sdk",target);
   }
-  if (process.argv.includes("--all")) bindings(cwd,clean.XDG_DATA_HOME,reader.path,writer.path);
+  const saved = process.argv.includes("--all")
+    ? bindings(cwd,clean.XDG_DATA_HOME,reader.path,writer.path) : "";
   for (const target of [sandbox,writer.path]) {
     native("/usr/bin/python3","-c",`
-import sys
+import json, sys
 from latent_space import Client
 with Client(sys.argv[1]) as c:
     assert c.can_control(0)
@@ -173,7 +174,7 @@ with Client(sys.argv[1]) as c:
         except RuntimeError as error:
             assert "shared world" in str(error)
     actions = c.mining_trip() if trip else ["Undock"]
-    batch = [{"pilot":0,"request_id":"lang-1","actions":actions}]
+    batch = json.loads(sys.argv[3]) if sys.argv[3] else [c.prepare_batch(0, actions)]
     accepted = c.queue_many(batch)
     assert c.queue_many(batch) == accepted
     if not trip:
@@ -197,7 +198,7 @@ with Client(sys.argv[1]) as c:
         except RuntimeError as error:
             assert "request_conflict" in str(error)
         assert c.wait_idle(0, reply["revision"], 5000)["docked"]
-`,target,target===writer.path ? "trip" : "undock");
+`,target,target===writer.path ? "trip" : "undock", target===writer.path ? saved : "");
   }
   const live = spawn(bin,["--sdk",writer.path],{cwd,env:clean});
   const done = once(live,"exit");

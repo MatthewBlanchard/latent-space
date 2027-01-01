@@ -197,7 +197,7 @@ Select an undocked pilot and open **Tactical view**. Ships at the same place mov
 Gun and helm orders are independent. For example, pilot 0 can escort pilot 1 and fire at pilot 2. All three must be undocked at the same place. In policed space firing on a pilot is fatal to the attacker.
 
 ```js
-await game.queueMany([{pilot: 0, request_id: "cover-hauler", actions: [
+await game.queueMany([{pilot: 0, request_id: requestId(), actions: [
   {Frontier: {Maneuver: {mode: "Escort", target: 1, distance: 1200}}},
   {Frontier: {Target: 2}}
 ]}]);

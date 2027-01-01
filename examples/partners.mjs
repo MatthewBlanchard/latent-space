@@ -1,7 +1,8 @@
+import { requestId } from "./client.mjs";
 // One independent controller per Org on a fresh two-player shared world.
 const frontier = (Frontier) => ({ Frontier });
-async function queue(game, pilot, request_id, actions) {
-  const [reply] = await game.queueMany([{ pilot, request_id, actions }], {
+async function queue(game, pilot, label, actions) {
+  const [reply] = await game.queueMany([{ pilot, request_id: requestId(), actions }], {
     retryDisconnect: true,
   });
   if (!reply.accepted) throw Error(JSON.stringify(reply));
@@ -9,7 +10,7 @@ async function queue(game, pilot, request_id, actions) {
     const state = game.pilot(pilot);
     if (state.revision < reply.accepted.revision) return false;
     if (state.paused)
-      throw Error(request_id + " " + JSON.stringify(state.failure));
+      throw Error(label + " " + JSON.stringify(state.failure));
     return !state.pending;
   });
 }

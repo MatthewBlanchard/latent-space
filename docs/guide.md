@@ -20,13 +20,18 @@ Ask an agent to inspect your pilots, choose a route and queue the actions. The [
 ./ops status
 ./ops system "New Sol"
 ./ops inspect 0
-./ops queue 0 first-trip '["Undock",{"Fly":"Field"},"Gather",{"Fly":"Port"},"Dock","Sell"]'
+order=$(./ops request-id)
+./ops queue 0 "$order" '["Undock",{"Fly":"Field"},"Gather",{"Fly":"Port"},"Dock","Sell"]'
 ./ops watch
 ```
 
-Watch prints an initial status and streams events until Ctrl+C. Keep the request ID and payload unchanged on retries. Use a new ID for a new operation. To edit a queue, inspect it first and use its current revision, for example `./ops edit 0 pause-1 '{"revision":1,"change":"Pause"}'` when the revision is 1. The server rejects stale edits. Your tool makes the decisions. The viewer only observes.
+Watch prints an initial status and streams events until Ctrl+C. Keep the request ID and payload unchanged on retries. Use a new ID for a new operation. To edit a queue, inspect it first and use its current revision, for example `pause=$(./ops request-id)` followed by `./ops edit 0 "$pause" '{"revision":1,"change":"Pause"}'` when the revision is 1. The server rejects stale edits. Your tool makes the decisions. The viewer only observes.
 
-Treat SDK-generated request IDs as opaque strings. A prepared intent now has 44 lowercase hex digits. The first 12 encode client creation time in milliseconds so SQLite can store nearby requests together. The remaining 32 retain the random ID. A clock adjustment does not change execution order or retry behavior. Anyone with the ID can read the creation time. Caller-supplied IDs are still accepted unchanged.
+### Retrying orders and edits
+
+Save the prepared request before sending it. For **15 minutes from ID creation**, retrying the same request returns the original acceptance, even after a restart. The window uses wall time, including downtime. A retry never extends it. After expiry the server rejects the ID with `receipt_expired`, even if the first attempt never arrived. This leaves existing orders alone. The SDK refreshes state. Inspect the queue, cargo and balances before deciding what to do next. Generating a new ID can repeat a successful order.
+
+For JavaScript import `requestId` from `examples/client.mjs`. In shell use `./ops request-id`. Replace `<saved-request-id>` in wire examples with the saved value for that operation. SDK IDs contain 12 lowercase hex digits of Unix milliseconds followed by 32 random hex digits. Custom IDs can instead append a colon and a nonblank label to the timestamp (128 bytes total maximum). Untimed IDs return `invalid_request_id`. Keep clocks synchronized. IDs over 30 seconds ahead return `request_in_future`.
 
 The viewer opens on the galaxy. Select a star, a search result or a pilot in Ships to enter a system. **Back to galaxy** in the upper left restores your previous map view.
 
@@ -57,7 +62,8 @@ read -rs LATENT_TOKEN
 export LATENT_TOKEN
 ./ops status
 ./ops inspect 0  # Alice
-./ops queue 0 trip-1 '["Undock",{"Fly":"Field"},"Gather",{"Fly":"Port"},"Dock","Sell"]'
+order=$(./ops request-id)
+./ops queue 0 "$order" '["Undock",{"Fly":"Field"},"Gather",{"Fly":"Port"},"Dock","Sell"]'
 ./ops watch
 ```
 
@@ -145,7 +151,7 @@ Each cycle reports `receipt.moved` and keeps the same action ID. While another c
 Run a starter ore sale first to fund refueling. The Burrower carries 1,200 fuel but inherits only the fuel left in the previous ship. Top off before the crystal run.
 
 ```json
-{"id":"p","op":"queue","batch":{"pilot":0,"request_id":"crystals-1","actions":[{"Swap":"burrower"},"Undock",{"Fly":"FuelDepot"},"Dock","Refuel","Undock",{"Fly":"Field"},{"GatherTarget":"prism"},{"Fly":"Port"},"Dock",{"Trade":"prism"}]}}
+{"id":"p","op":"queue","batch":{"pilot":0,"request_id":"<saved-request-id>","actions":[{"Swap":"burrower"},"Undock",{"Fly":"FuelDepot"},"Dock","Refuel","Undock",{"Fly":"Field"},{"GatherTarget":"prism"},{"Fly":"Port"},"Dock",{"Trade":"prism"}]}}
 ```
 
 Gather checks the current ship at execution. Missing equipment pauses the queue with `MissingModule` and the required module ID. Unknown IDs reject the entire batch. `{"Gather":"ore"}` and `"Mine"` run one fixed cycle. They respect targeting modules. `"Sell"` refers to ore. Run `cargo build && node tests/catalog.mjs` to test a customized world and restart.
@@ -226,7 +232,7 @@ Use `system.travel(fromPOI, toPOI, client.travel("burrower"))` for local quotes.
 Dock at a fuel depot to refill. Reserve enough fuel for the flight there. A Kestrel can sell ten ore at New Sol, fly to the depot and refill in one queue.
 
 ```json
-{"id":"depart","op":"queue","batch":{"pilot":0,"request_id":"return-1","actions":["Sell","Undock",{"Fly":"FuelDepot"},"Dock","Refuel"]}}
+{"id":"depart","op":"queue","batch":{"pilot":0,"request_id":"<saved-request-id>","actions":["Sell","Undock",{"Fly":"FuelDepot"},"Dock","Refuel"]}}
 ```
 
 The server calculates the top-off at execution. It takes 250 ms. NPC depots charge 0.01 credits per unit. A 50-unit top-off at 0.03 costs exactly 1.50 credits. A single unit can be bought or sold. Player depots can set a price or reserve stock for their Org. A full tank succeeds for zero credits. A shortage of funds or stock pauses the queue without changing the tank or wallet. The result includes `receipt.refuel` with the actual `units` and `credits` spent.
@@ -262,13 +268,13 @@ if (q.paused && q.failure?.MissingModule) {
   await client.editQueue({
     pilot: 0,
     revision: q.revision,
-    request_id: crypto.randomUUID(),
+    request_id: requestId(),
     change: { Replace: ["Gather", { Fly: "Port" }, "Dock"] },
   });
 }
 ```
 
-This example assumes the pilot is at the field. Save the entire edit before sending if you need to retry after a disconnect. An identical retry returns the original acknowledgment. Use a fresh request ID for each new decision.
+This example assumes the pilot is at the field. Save the entire edit before sending if you need to retry after a disconnect. Within 15 minutes an identical retry returns the original acknowledgment. Use a fresh request ID for each new decision.
 
 | Change | Effect |
 | --- | --- |
@@ -282,7 +288,7 @@ This example assumes the pilot is at the field. Save the entire edit before send
 
 The server commits any actions already due before applying an edit. Completed work and cargo stand. A stale edit returns `stale_revision` with the current revision. A late cancellation distinguishes `already_completed`, `already_cancelled` and `unknown_action`. JavaScript helpers reject with `error.code`. Inspect returns `entries`, `paused`, `failure`, `pause_after`, `due_ms` and `revision`.
 
-The normal socket uses `{"id":"i","op":"inspect_queue","pilot":0}` and `{"id":"e","op":"edit_queue","edit":{"pilot":0,"revision":1,"request_id":"pause-1","change":"Pause"}}`. Successful edits publish a `queue_edited` event. For a full test of cancellation, stale revisions, restart, authorization and recovery, build the debug server and the release fleet fixture, then run `node tests/queue.mjs`.
+The normal socket uses `{"id":"i","op":"inspect_queue","pilot":0}` and `{"id":"e","op":"edit_queue","edit":{"pilot":0,"revision":1,"request_id":"<saved-request-id>","change":"Pause"}}`. Successful edits publish a `queue_edited` event. For a full test of cancellation, stale revisions, restart, authorization and recovery, build the debug server and the release fleet fixture, then run `node tests/queue.mjs`.
 
 ### Gameplay protocol
 
@@ -290,20 +296,20 @@ Connect to `ws://127.0.0.1:4317/ws`. Send one [binary command](#binary-gameplay-
 
 ```json
 {"id":"a","op":"subscribe"}
-{"id":"b","op":"queue","batch":{"pilot":0,"request_id":"trip-1","actions":["Undock",{"Fly":"Field"},"Gather",{"Fly":"Port"},"Dock","Sell"]}}
+{"id":"b","op":"queue","batch":{"pilot":0,"request_id":"<saved-request-id>","actions":["Undock",{"Fly":"Field"},"Gather",{"Fly":"Port"},"Dock","Sell"]}}
 {"id":"c","op":"state"}
 ```
 
 - Give each in-flight command a unique string `id`. Match responses by ID even when events arrive between replies. Success returns `{"type":"reply","id":"c","data":...}`. Errors carry `type`, `id`, `code` and `message`. Malformed frames without a usable ID return a null ID.
 - Send up to 128 pilot batches in one message with `{"id":"fleet","op":"queue_many","batches":[...]}`. Each element uses the same batch fields as `queue`. The reply lists `accepted`, `invalid` or `"conflict"` in input order. Invalid batches do not block other pilots. Storage failures roll back the group. The 64 KiB message limit still applies.
-- A queue submission has a separate durable `request_id` scoped to the zero-based pilot ID. Send 1–256 actions. If disconnected before acknowledgment, retry the same batch with a new transport ID. The original acceptance is returned. Changed actions produce `request_conflict`.
+- A queue submission has a separate durable `request_id` scoped to the zero-based pilot ID. Send 1–256 actions. If disconnected before acknowledgment, retry the same batch with a new transport ID. Within the retry window the original acceptance is returned. Changed actions produce `request_conflict`.
 - `subscribe` returns a snapshot and then pushes `{"type":"event","data":...}` messages for subsequent accepted batches, edits and results. Store the last processed event's `data.cursor`. A queue reply may repeat an acceptance, so advance the event cursor only from the subscription. Use `state` for a one-off snapshot.
 - Full snapshots include each pilot's `queue`. In new result events, read `pilot_state.pending`, `next_action`, `queue_cursor` and `queue_end` instead of the queue array. The per-pilot cursor points to the next unfinished action. The end position is exclusive. These positions are separate from the global event cursor.
 - Reconnect with `{"id":"d","op":"subscribe","after":4}` to replay events starting at 5 and continue live. A new subscription replaces the previous one. On `invalid_cursor`, subscribe without `after` for a fresh snapshot. Send `{"id":"e","op":"unsubscribe"}` to stop events without stopping queued actions.
 
 SQLite commits changed pilots, material balances, deadlines, the simulation clock and ordered events together. A separate durable receipt preserves retry behavior after the last 100,000 events roll out of replay history. See [storage and recovery](benchmarks.md). Simulation time resumes at the last committed event after a restart. Uncommitted elapsed time and downtime do not advance the world. Run `cargo build && node tests/restart.mjs` to verify two pilots sharing one socket, two process kills and one payout.
 
-The local sandbox protocol has no user authentication or Org permissions. Shared worlds use the authenticated fleet protocol. The server still serializes writes through one SQLite connection. Request receipts are retained indefinitely. Sustained mixed-workload tests remain planned.
+The local sandbox protocol has no user authentication or Org permissions. Shared worlds use the authenticated fleet protocol. The server still serializes writes through one SQLite connection. The [benchmark](benchmarks.md) checks recovery and receipt retention.
 
 ### Binary gameplay v1
 

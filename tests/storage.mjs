@@ -1,3 +1,4 @@
+import { testKey } from "./intent.mjs";
 // Node 24. Exercise the normal WebSocket server with two pilots and a restart.
 import { randomBytes } from "node:crypto";
 import { fleet } from "../examples/fleet.mjs";
@@ -36,7 +37,7 @@ const personal = { storage: "personal", items },
 const site = process.argv.includes("--outpost") ? "Outpost" : "Port";
 const load = {
   pilot: 0,
-  request_id: "load",
+  request_id: testKey("load"),
   actions: [
     { Swap: "longhaul" },
     "Undock",
@@ -111,13 +112,13 @@ try {
   assert.deepEqual(await client.request("queue", { batch: load }), accepted);
   await run({
     pilot: 0,
-    request_id: "share",
+    request_id: testKey("share"),
     actions: [{ Withdraw: personal }, { Deposit: org }],
   });
-  if (site === "Outpost") await run({pilot:1,request_id:"approach", actions:["Undock",{Fly:site},"Dock"]});
+  if (site === "Outpost") await run({pilot:1,request_id:testKey("approach"), actions:["Undock",{Fly:site},"Dock"]});
   const [, transfer] = await run({
     pilot: 1,
-    request_id: "haul",
+    request_id: testKey("haul"),
     actions: [{ Withdraw: org }, { Transfer: { to: 0, items } }],
   });
   assert.deepEqual(transfer.pilot_state.cargo, {});

@@ -11,11 +11,11 @@ Queue batches, retry receipts and event history use [binary gameplay records](gu
 ## What survives a restart
 
 - The definitions table pins the world catalog. The clock stores the last committed simulation time, scheduling sequence and event cursor.
-- Each pilot row holds its state, queue cursor, exclusive end position, deadline and tie breaker. Each accepted list creates one immutable row in `queue_batches`. Successful actions advance the cursor. A repeating gather holds its cursor across cycles and persists its last resource alongside the yield. Failure keeps it on the unsuccessful action. A transaction removes only batches fully behind the cursor. Acceptance receipts outlive those batches.
+- Each pilot row holds its state, queue cursor, exclusive end position, deadline and tie breaker. Each accepted list creates one immutable row in `queue_batches`. Successful actions advance the cursor. A repeating gather holds its cursor across cycles and persists its last resource alongside the yield. Failure keeps it on the unsuccessful action. A transaction removes only batches fully behind the cursor. An active queue keeps its plan even when its acceptance receipt expires.
 - Startup rebuilds the FIFO from remaining batch ranges, skipping the completed prefix of the first batch. It checks range continuity, references, tail position and deadline consistency before serving the world. Idle and paused pilots have no deadline.
 - Nonempty storage bins have one row per station and owner. Inventory actions commit the acting pilot, the changed storage bin or receiving pilot, the queue cursor and the result together. Empty bins are deleted.
 - Each material has its own field and depot balance. A sale commits the pilot, balances, clock and event together.
-- An accepted batch gets a durable receipt keyed by pilot and request ID in the same transaction. Retrying returns that receipt even after its public event expires. Clients must keep the same request ID and actions through uncertain outcomes.
+- An accepted batch gets a durable receipt keyed by pilot and request ID in the same transaction. For 15 minutes from request creation a retry returns that receipt even after its public event expires. Clients must keep the same request ID and actions through uncertain outcomes.
 - The latest 100,000 events support reconnects. A stale client should subscribe without a cursor for a fresh snapshot. A connected reader that falls behind the window may be disconnected and must resubscribe. This log is not a full historical replay archive.
 
 Up to 512 due actions commit together. Within a group, actions still resolve in simulation order and emit separate results. The server holds the store lock until commit. After a failed transaction it reloads committed rows before serving more requests. If recovery itself fails, stop and inspect the database. Downtime and elapsed time since the last commit do not advance the simulation.
@@ -127,9 +127,9 @@ Time starts just before submission and ends on receipt of the last action result
 
 ### Compact retry receipts
 
-Adjacent accepted batches with equal actions in one transaction share an immutable `receipt_plans` row keyed by the first event cursor. The writer retains one previous encoding until commit. Each pilot keeps its request ID, revision, first action ID, cursor and acceptance time. Pending queues use the same plan reference. Queue replacement stores its new actions inline until completion. Pruning events and draining queues never expires a receipt. Backups check foreign keys as well as SQLite integrity.
+Adjacent accepted batches with equal actions in one transaction share an immutable `receipt_plans` row keyed by the first event cursor. The writer retains one previous encoding until commit. Each pilot keeps its request ID, revision, first action ID, cursor and acceptance time. Pending queues use the same plan reference. Queue replacement stores its new actions inline until completion. Receipt expiry follows the ID timestamp independently of event pruning and queue progress. Backups check foreign keys as well as SQLite integrity.
 
-Run `RECEIPT_PLANS=shared node tests/fleet.mjs --admission-only` and repeat with `RECEIPT_PLANS=distinct`. Use the release fleet build below and set `AGENTIC_BIN` to compare saved binaries. Both workloads use 32-character request IDs, varying only the final cancellation target to control plan repetition. Each burst stops after 100 subscribed Orgs accept 10,000 batches with zero executed actions and 10,000 pending rows. These are medians of five interleaved trials per case on the local i5-12600K and Btrfs with FULL WAL. Payload counts SDK receive bytes through admission. Outbound requests, allocator activity and retention beyond the burst were unmeasured here.
+Run `RECEIPT_PLANS=shared node tests/fleet.mjs --admission-only` and repeat with `RECEIPT_PLANS=distinct`. Use the release fleet build below and set `AGENTIC_BIN` to compare saved binaries. Both workloads use timestamped IDs with 32-character labels, varying only the final cancellation target to control plan repetition. Each burst stops after 100 subscribed Orgs accept 10,000 batches with zero executed actions and 10,000 pending rows. These are medians of five interleaved trials per case on the local i5-12600K and Btrfs with FULL WAL. Payload counts SDK receive bytes through admission. Outbound requests, allocator activity and retention beyond the burst were unmeasured here.
 
 | Plans and format | Wall ms | CPU s | Peak MiB | Writes B | DB + WAL growth B | Payload B | p50 / p95 / p99 / max ms | Receipt + plan B | Pending B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
@@ -159,14 +159,14 @@ HOURS=24 SPREAD_MS=1000 node tests/soak.mjs 10000 >target/day.jsonl
 node tests/soak-report.mjs target/day.jsonl
 ```
 
-The driver keeps the same world, connections, pilot IDs, clocks and queues throughout the timed run. It submits one batch per Org per wave, with 100 pilots per batch. Each wave uses a new request ID per pilot. The next wave starts once all pilots return and settlement checks pass. Faster pilots may be idle between waves. This synchronized pattern exposes stragglers. It does not measure continuously full queues. There are no resets or direct gameplay state writes after the opening fixture.
+The driver keeps the same world, connections, pilot IDs, clocks and queues throughout the timed run. It submits one batch per Org per wave, with 100 pilots per batch. Each wave uses fresh timestamped IDs. The shared workload reuses one ID across distinct pilots. The next wave starts once all pilots return and settlement checks pass. Faster pilots may be idle between waves. This synchronized pattern exposes stragglers. It does not measure continuously full queues. There are no resets or direct gameplay state writes after the opening fixture.
 
 - Each miner makes two round trips and deposits 20 ore into Org storage, refuels at the depot and returns to port.
 - At each station five pilots sell ore to five buyers from another Org. All ten submit four refinery jobs each. They wait for the actual factory slots and retain the plates in station accounts. The two-slot limit and blueprint duration come from normal game rules.
 - Each patrol takes a real lane from a core system to a wild belt, fires once at a fortified pirate outpost, clears its lock, jumps back, uses repair plates at the shipyard and refuels. The current chart has 84 eligible wild belts next to policed systems. The earlier measurements below used 17. Compare role counts before comparing throughput. Patrols return to their original stations before the next wave.
 - The opening fixture sizes credits, station accounts, field ore, fuel depots and repair plates for a finite run. Raw ore moved to trading accounts is accounted for separately from field stock. Player orders provide demand. This exercises ongoing work without depending on a self-sustaining NPC economy.
 
-The client checks action IDs, result order, fuel purchases, damage, shots, account goods, outstanding orders, wallets and Org stock. Each wave must drain all queue rows. After the timed interval a server restart and fresh subscriptions must recover balances, queues and receipt counts. SQLite page usage is measured after restart. A separate accelerated correctness run with `AGENTIC_BENCH_RATE=100 WAVES=12 node tests/soak.mjs 500` reached the 100,000-event retention limit and recovered 6,000 receipts. The report tool rejects accelerated or truncated logs.
+The client checks action IDs, result order, fuel purchases, damage, shots, account goods, outstanding orders, wallets and Org stock. Each wave must drain all queue rows. After the timed interval a server restart and fresh subscriptions must recover balances, queues and receipt counts. SQLite page usage is measured after restart. The driver checks every live cohort, permits one minute of physical deletion lag and reports retained and expired counts separately. Old linear storage projections below describe builds before receipt expiry. A separate accelerated correctness run with `AGENTIC_BENCH_RATE=100 WAVES=12 node tests/soak.mjs 500` reached the 100,000-event retention limit and recovered 6,000 receipts. The report tool rejects accelerated or truncated logs.
 
 The JSON lines include one record per wave, with admission and scheduled-result to SDK p50, p95, p99 and maximum milliseconds by activity. Clock bounds follow the mixed fleet benchmark below. Queue peaks reflect observed pending work on the SDK connections. End-of-wave backlog comes from SQLite. The report shows the worst per-wave percentiles. CPU and Linux write counters cover the server. Payload excludes initial sync, client acknowledgments at the transport layer, framing and TLS. The 30-day estimate scales the measured payload and retained receipt pages at a constant request rate. It excludes other tables, WAL space, checkpoints outside the interval, backups and provider overhead. Process writes measure disk traffic and cannot be added to retained storage.
 
@@ -2347,3 +2347,81 @@ rose 3%. No sustained latency improvement is established by these pairs.
 | Burst combined | 49.59 | 445.28 | 668.44 | 2.08 | 442.15 | 1.04 | 221.08 | 111.58 |
 | Paced B previous | 49.04 | 440.37 | 661.07 | 2.06 | 437.28 | 1.03 | 218.64 | 110.35 |
 | Paced B combined | 49.04 | 440.29 | 660.95 | 2.06 | 437.20 | 1.03 | 218.60 | 110.33 |
+
+## Fifteen-minute retry retention
+
+The server checks the [request timestamp](guide.md#retrying-orders-and-edits)
+before looking up a response. At age 900,000 ms, the ID is rejected even
+if the row is still present. Keys sort by timestamp. A background task
+checks the oldest key once a second, then deletes up to 512 rows per
+transaction with 25 ms between full chunks. Each deletion commits an
+inclusive cutoff in the same transaction to prevent reuse after a clock
+rollback or restart. Empty checks write nothing. A shared action plan
+survives until its last queue and receipt are both gone. SQLite can reuse
+freed pages without shrinking the file. This bounds retention by recent
+order volume. It does not eliminate cumulative writes.
+
+Run `AGENTIC_BIN=target/release/agentic-space node tests/receipt-expiry.mjs`
+with the release fleet-bench build. The test ages IDs without changing
+the server clock. On tmpfs it removed 10,000 synchronized receipts
+within 1.56 seconds of expiry while all 10,000 queues were still active.
+It also checks retries, edits, mixed results, refresh and restart.
+This is a correctness test. Measure storage and write rates with the
+real-time workload above over multiple expiration cycles.
+
+### Short SSD comparison before cleanup
+
+Compared 72f2ebd with the expiry build on the same local i5-12600K,
+Btrfs SSD and FULL WAL settings. Both ran the same timestamped shared
+keys, 10,000 pilots, 100 Orgs and 100 subscribed SDK connections. Each
+two-wave run completed 401,496 actions with zero backlog, identical
+activity counts and 20,000 receipts verified after restart. Paced TLS
+spread submissions over one second. Synchronized bursts used direct
+loopback. Traffic columns show application MB. CPU is server time unless
+labelled controller. Process writes are Linux write_bytes, write calls
+are wchar and growth includes SQLite and WAL. The controller shared the
+host. Some low-priority tests ran concurrently on tmpfs. One pair per
+schedule cannot establish a latency improvement.
+
+| Run | Wall / CPU s | Peak MiB | Controller CPU s | Process writes / write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave | Writes TB / 30 days |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced parent | 163.14 / 15.18 | 111.01 | 34.40 | 275.99 / 94.28 / 20.16 | 0.21 / 35.92 | 46.23 / 68.36, 46.63 / 57.51 | 4.38 |
+| Paced expiry | 163.13 / 14.24 | 108.95 | 32.58 | 267.84 / 98.08 / 20.38 | 0.21 / 36.37 | 25.14 / 34.47, 28.90 / 31.36 | 4.26 |
+| Burst parent | 161.32 / 6.02 | 132.65 | 13.55 | 125.75 / 69.02 / 19.18 | 0.21 / 26.53 | 35.52 / 36.52, 28.21 / 28.78 | 2.02 |
+| Burst expiry | 161.26 / 5.98 | 130.82 | 13.28 | 125.15 / 69.73 / 19.69 | 0.21 / 26.43 | 22.42 / 22.74, 35.33 / 35.46 | 2.01 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced parent | 49.04 | 440.30 | 660.96 | 2.06 | 437.21 | 1.03 | 218.60 | 110.33 |
+| Paced expiry | 49.04 | 440.33 | 661.01 | 2.06 | 437.24 | 1.03 | 218.62 | 110.34 |
+| Burst parent | 49.59 | 445.26 | 668.42 | 2.08 | 442.14 | 1.04 | 221.07 | 111.58 |
+| Burst expiry | 49.61 | 445.44 | 668.68 | 2.08 | 442.31 | 1.04 | 221.16 | 111.62 |
+
+With the two extra plan indexes, the pages for receipts, plans and
+their indexes increased from 962,560 to 1,336,320 bytes in the paced pair.
+Estimated monthly IPv4 outbound including TLS went from 819 to 826 GB.
+Both samples ended before routine expiry. Use the sustained run to measure
+cleanup costs. The progress report includes the latest and peak retained
+receipt counts sampled at the end of each wave. Final verification checks
+each cohort after restart.
+
+### First natural expiry cycles on SSD
+
+The first 14 completed waves of the 24-hour paced TLS run on 89c3eff
+covered 1,141.43 active seconds. The same 100 subscribed Orgs submitted
+140,000 orders. Waves 11–14 each ended with 110,000 receipts. A read-only
+sample during wave 14 found eleven groups of 10,000, aged 31–847 seconds,
+and 8.14 MB of receipt, plan and related index pages including live queues.
+SQLite plus WAL measured 29.69 MB after wave 11 and 30.28 MB after wave 14.
+These early observations do not establish a long-term size ceiling.
+
+Worst wave receipt p95 / p99 was 38.24 / 49.36 ms. The slowest individual
+receipt took 51.04 ms. All queues drained. Server CPU was 117.19 seconds,
+peak RSS 120.90 MiB, process writes 2,025.41 MB (4.60 TB per 30 days),
+write calls 724.41 MB, growth 27.53 MB and application traffic 1.50 MB in
+and 237.56 MB out. These active-wave counters exclude setup, time between
+waves, transport overhead and final restart verification.
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First 14 waves | 49.06 | 440.52 | 661.30 | 2.06 | 437.43 | 1.03 | 218.72 | 110.39 |
