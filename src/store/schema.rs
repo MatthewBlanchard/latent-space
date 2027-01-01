@@ -65,15 +65,18 @@ pub(super) fn checkpoint_industry(
         "INSERT INTO exchanges VALUES(?,?) ON CONFLICT(station) DO UPDATE SET data=excluded.data",
     )?;
     for key in std::mem::take(&mut g.dirty_books) {
-        let json = serde_json::to_string(&g.exchanges[&key])?;
-        if !seed && (1024..=MAX_BOOK).contains(&json.len()) {
-            let compressed = lz4_flex::compress_prepend_size(json.as_bytes());
-            if compressed.len() < json.len() {
-                books.execute(params![key, compressed])?;
+        let book = g
+            .exchanges
+            .get_mut(&key)
+            .context("missing dirty exchange")?;
+        if !seed {
+            let packet = book.storage_packet()?;
+            if packet.len() <= MAX_BOOK {
+                books.execute(params![key, lz4_flex::compress_prepend_size(&packet)])?;
                 continue;
             }
         }
-        books.execute(params![key, json])?;
+        books.execute(params![key, serde_json::to_string(book)?])?;
     }
     let mut jobs = db.prepare_cached("INSERT OR REPLACE INTO production_jobs VALUES(?,?)")?;
     let mut done = db.prepare_cached("DELETE FROM production_jobs WHERE at_ms=?")?;
@@ -175,11 +178,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 52;
+const VERSION: i64 = 55;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 53;
-pub(super) const STEAM: i64 = 54;
+pub(super) const SHARED: i64 = 56;
+pub(super) const STEAM: i64 = 57;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -515,10 +518,10 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
                 rusqlite::types::ValueRef::Blob(bytes) => {
                     let header = bytes.get(..4).context("truncated exchange header")?;
                     let len = u32::from_le_bytes(header.try_into()?) as usize;
-                    ensure!((1024..=MAX_BOOK).contains(&len), "invalid exchange size");
-                    let json = lz4_flex::decompress_size_prepended(bytes)?;
-                    ensure!(json.len() == len, "incomplete exchange");
-                    serde_json::from_slice(&json)?
+                    ensure!((1..=MAX_BOOK).contains(&len), "invalid exchange size");
+                    let packet = lz4_flex::decompress_size_prepended(bytes)?;
+                    ensure!(packet.len() == len, "incomplete exchange");
+                    crate::frontier::Exchange::from_storage_packet(&packet)?
                 }
                 value => serde_json::from_str(value.as_str()?)?,
             };
@@ -579,15 +582,15 @@ mod tests {
         let path = dir.path().join("books.db");
         let s = Store::open(&path)?;
         let expected = s.state();
-        let mut book: String = s.db.query_row(
+        let book: String = s.db.query_row(
             "SELECT data FROM exchanges WHERE station='0/Port'",
             [],
             |row| row.get(0),
         )?;
-        book.push_str(&" ".repeat(1024));
+        let mut book: crate::frontier::Exchange = serde_json::from_str(&book)?;
         s.db.execute(
             "UPDATE exchanges SET data=? WHERE station='0/Port'",
-            [lz4_flex::compress_prepend_size(book.as_bytes())],
+            [lz4_flex::compress_prepend_size(&book.storage_packet()?)],
         )?;
         drop(s);
         let s = Store::open(&path)?;

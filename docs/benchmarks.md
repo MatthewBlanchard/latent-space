@@ -2080,3 +2080,68 @@ replies. Receipt p95 was 32.21 ms for shared IDs and 35.06 ms for distinct
 IDs. The four-worker release tests `durable_mining` and `durable_navigation`
 with 10,000 pilots and no subscribers matched baseline digests of ordered
 replay bytes and full world state after reopening.
+
+### Station storage after 800,000 orders
+
+To measure a world with populated trade histories and retained retry receipts,
+run the release fleet-bench server with the same harness for each binary.
+
+```sh
+HISTORY_WAVES=80 WAVES=2 SPREAD_MS=1000 bash tests/soak-tls.sh 10000 >history.jsonl
+node tests/soak-report.mjs history.jsonl
+```
+
+The 80 setup waves use synchronized commands at 50× simulation speed. Each
+checks gameplay state and an empty queue. The server then restarts at normal
+speed with 100 Orgs and 100 subscribed connections. Timing and traffic start
+after reconnect. Two paced waves each submit 10,000 orders over one second.
+A second restart verifies state and counts all 820,000 receipts. The report
+uses bytes per retained receipt to project storage at the measured order
+rate. History runs cannot satisfy the 24-hour gate.
+
+Each updated station book stores its first trade time and subsequent
+millisecond gaps in a typed packet compressed with LZ4. Equal timestamps
+use a zero gap. The 128-trade limit, absolute times delivered to clients,
+transaction boundaries and FULL synchronization are unchanged. Seed books
+and packets over 16 MiB use JSON.
+
+| Build | Wall / server CPU s | Peak MiB | Controller CPU s | Write calls / DB and WAL growth MB | Station pages KB | In / out / TLS out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parent 6c58f89 | 152.66 / 13.81 | 112.62 | 37.31 | 189.63 / 1.95 | 207 | 0.204 / 37.43 / 41.76 | 30.59 / 41.95, 34.13 / 40.05 |
+| Pilot changes 94f5b67 | 152.67 / 12.71 | 110.52 | 36.14 | 112.16 / 1.85 | 206 | 0.204 / 37.74 / 42.07 | 30.36 / 34.31, 19.20 / 26.04 |
+| Plus compact books | 152.61 / 13.03 | 109.89 | 35.39 | 100.58 / 1.90 | 103 | 0.204 / 37.72 / 42.05 | 28.59 / 33.49, 27.58 / 36.80 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parent | 52.41 | 470.54 | 706.37 | 2.20 | 467.24 | 1.10 | 233.62 | 117.91 |
+| Pilot changes | 52.40 | 470.50 | 706.30 | 2.20 | 467.20 | 1.10 | 233.60 | 117.90 |
+| Plus compact books | 52.42 | 470.69 | 706.58 | 2.20 | 467.38 | 1.10 | 233.69 | 117.95 |
+
+All three completed the same 401,496 timed activities with zero backlog.
+Compact books reduced write-call bytes by 10.3% versus 94f5b67 and 47.0%
+versus the parent. CPU rose 0.32 seconds versus 94f5b67 and fell 0.78
+seconds versus the parent. The second wave had higher p95 than 94f5b67.
+These are single tmpfs trials sharing CPU with a separate SSD soak.
+Write-call bytes include sockets. Physical writes and sustained latency
+require separate measurements. Two forced process kills also recovered
+all 10,000 replies each with shared and distinct request IDs.
+
+Fresh worlds with compact books completed the same two waves, restarted
+with 20,000 receipts and drained all work. Compared with 94f5b67 above,
+paced write-call bytes rose 1.8% and burst CPU rose 0.47 seconds.
+The storage benefit was concentrated in worlds with full trade histories.
+
+| Fresh mode | Wall / server CPU s | Peak MiB | Controller CPU s | Write calls / DB and WAL growth MB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Paced | 163.11 / 11.80 | 108.14 | 32.38 | 94.46 / 19.87 | 0.203 / 36.19 | 34.71 / 41.51, 33.93 / 38.16 |
+| Burst | 161.31 / 5.02 | 129.73 | 13.44 | 66.30 / 18.69 | 0.203 / 26.44 | 34.07 / 34.28, 26.23 / 26.49 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fresh paced | 49.05 | 440.39 | 661.10 | 2.06 | 437.30 | 1.03 | 218.65 | 110.36 |
+| Fresh burst | 49.59 | 445.31 | 668.48 | 2.08 | 442.18 | 1.04 | 221.09 | 111.59 |
+
+The two paced trials project 647.49 GB fresh and 714.25 GB with history
+per 30 days of outbound TLS/TCP payload. With modeled IPv4 overhead the
+estimates are 817.47 and 887.38 GB. These exclude initial sync, reconnects
+and unrelated server traffic. The burst trial measured application bytes only.

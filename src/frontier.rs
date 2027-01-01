@@ -486,6 +486,50 @@ fn pay(p: &mut PilotRecord, price: u64) -> Result<(), Failure> {
     Ok(())
 }
 impl Exchange {
+    const HISTORY_LIMIT: usize = 128;
+
+    // Store the first trade time and successive gaps. Keep public history
+    // absolute, including multiple executions at the same millisecond.
+    pub(crate) fn storage_packet(&mut self) -> anyhow::Result<Vec<u8>> {
+        ensure!(self.history.len() <= Self::HISTORY_LIMIT, "too many trades");
+        let history = std::mem::take(&mut self.history);
+        let result = (|| {
+            let mut rows = Vec::with_capacity(history.len());
+            let mut prior = 0;
+            for trade in &history {
+                ensure!(trade.at >= prior, "out-of-order trade");
+                rows.push((trade.at - prior, &trade.item, trade.price, trade.units));
+                prior = trade.at;
+            }
+            crate::wire::encode_typed(&(&*self, rows))
+        })();
+        self.history = history;
+        result
+    }
+
+    pub(crate) fn from_storage_packet(bytes: &[u8]) -> anyhow::Result<Self> {
+        type Row = (u64, String, u32, u32);
+        let (mut book, rows): (Self, Vec<Row>) =
+            serde_json::from_value(crate::wire::decode(bytes)?)?;
+        ensure!(
+            book.history.is_empty() && rows.len() <= Self::HISTORY_LIMIT,
+            "invalid trade history"
+        );
+        let mut at = 0u64;
+        for (gap, item, price, units) in rows {
+            at = at
+                .checked_add(gap)
+                .ok_or_else(|| anyhow::anyhow!("trade time overflow"))?;
+            book.history.push_back(Trade {
+                at,
+                item,
+                price,
+                units,
+            });
+        }
+        Ok(book)
+    }
+
     fn seed(r: &Rules, system: u32) -> Self {
         let mut x = Self::default();
         for (i, item) in ["ore", "ice", "prism"].into_iter().enumerate() {
@@ -622,7 +666,7 @@ impl Exchange {
                 units: qty,
             });
             self.executions.push(self.history.back().unwrap().clone());
-            if self.history.len() > 128 {
+            if self.history.len() > Self::HISTORY_LIMIT {
                 self.history.pop_front();
             }
             order.units -= qty;
@@ -1680,6 +1724,36 @@ mod tests {
     }
     fn book(w: &World) -> &Exchange {
         &w.galaxy().unwrap().exchanges["0/Port"]
+    }
+    #[test]
+    fn station_history_round_trips_and_rejects_invalid_times() -> anyhow::Result<()> {
+        let mut x = book(&start()).clone();
+        x.accounts.entry(99).or_default().credits = 12345;
+        for i in 0..Exchange::HISTORY_LIMIT {
+            x.history.push_back(Trade {
+                at: (1 << 45) + (i as u64 / 2) * 7000,
+                item: "ore".into(),
+                price: 900,
+                units: i as u32 + 1,
+            });
+        }
+        let expected = json!(&x);
+        let bytes = x.storage_packet()?;
+        assert_eq!(json!(&x), expected);
+        assert_eq!(json!(Exchange::from_storage_packet(&bytes)?), expected);
+        assert!(Exchange::from_storage_packet(&bytes[..bytes.len() - 1]).is_err());
+        x.history[1].at = 0;
+        let invalid = json!(&x);
+        assert!(x.storage_packet().is_err());
+        assert_eq!(json!(&x), invalid);
+        for rows in [
+            vec![(u64::MAX, "ore", 1, 1), (1, "ice", 1, 1)],
+            vec![(0, "ore", 1, 1); Exchange::HISTORY_LIMIT + 1],
+        ] {
+            let packet = crate::wire::encode_typed(&(Exchange::default(), rows))?;
+            assert!(Exchange::from_storage_packet(&packet).is_err());
+        }
+        Ok(())
     }
     fn cmd(c: Command) -> Action {
         Action::Frontier(Box::new(c))

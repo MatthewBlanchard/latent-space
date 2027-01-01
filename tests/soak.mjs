@@ -20,8 +20,11 @@ const pilots = Number(process.argv[2] ?? 500),
   orgs = pilots / 100;
 const waves = Number(process.env.WAVES ?? 2),
   hours = Number(process.env.HOURS ?? 0);
-const spread = Number(process.env.SPREAD_MS ?? 0),
-  rate = Number(process.env.AGENTIC_BENCH_RATE ?? 1);
+const spread = Number(process.env.SPREAD_MS ?? 0);
+let rate = Number(process.env.AGENTIC_BENCH_RATE ?? 1);
+const historyWaves = Number(process.env.HISTORY_WAVES ?? 0);
+assert.ok(Number.isInteger(historyWaves) && historyWaves >= 0);
+if (historyWaves) assert.ok(!hours && !crash && rate === 1 && historyWaves + waves <= 1500);
 assert.ok([500, 5000, 9000, 10000].includes(pilots));
 assert.ok(Number.isInteger(spread) && spread >= 0 && spread <= 1000);
 assert.ok(Number.isInteger(rate) && rate >= 1 && rate <= 100);
@@ -29,7 +32,7 @@ assert.ok(Number.isInteger(waves) && waves >= 1 && waves <= 1500);
 assert.ok(hours >= 0 && hours <= 24);
 if (hours) assert.ok(rate === 1 && process.env.WAVES === undefined);
 if (crash) assert.ok(waves === 1 && !hours && rate === 1);
-const reserve = hours ? Math.ceil(hours * 60) + 1 : waves;
+const reserve = hours ? Math.ceil(hours * 60) + 1 : historyWaves + waves;
 const keys = Array.from({ length: 101 }, () => randomBytes(24).toString("hex"));
 const env = {
   AGENTIC_FIXTURE: JSON.stringify(keys),
@@ -189,7 +192,7 @@ async function runWave(wave) {
   const retry = [];
   const admissionStart = process.cpuUsage();
   const sent = clients.map(async (c, org) => {
-    if (spread)
+    if (spread && wave > historyWaves)
       await sleep(
         Math.max(0, before.t * 1000 + (spread * org) / orgs - clock()),
       );
@@ -284,6 +287,11 @@ async function runWave(wave) {
   const backlog = db.prepare("SELECT count(*) n FROM queue_batches").get().n;
   db.close();
   assert.equal(backlog, 0);
+  if (wave <= historyWaves) {
+    if (wave % 10 === 0 || wave === historyWaves)
+      console.error("Verified history wave", wave, "of", historyWaves);
+    return;
+  }
   const activity = {};
   for (const [k, v] of Object.entries(w.activity)) {
     counters[k] = (counters[k] ?? 0) + v.length;
@@ -295,7 +303,7 @@ async function runWave(wave) {
   }
   console.log(
     JSON.stringify({
-      wave,
+      wave: wave - historyWaves,
       wall,
       cpu: end.user + end.sys - before.user - before.sys,
       peakMiB: end.peakMiB,
@@ -332,6 +340,20 @@ benchmark: try {
   }
   await close();
   prepare(path, plans, reserve);
+  if (historyWaves) {
+    // Use the normal server to build and verify history. A clean restart
+    // keeps accelerated time, traffic and CPU out of the timed interval.
+    rate = 50;
+    host = server(path, { ...env, AGENTIC_BENCH_RATE: String(rate) });
+    await open();
+    accounted = outbound;
+    meter.take(outbound);
+    for (let wave = 1; wave <= historyWaves; wave++) await runWave(wave);
+    await close();
+    meter.take(outbound - accounted);
+    rate = 1;
+    inbound = outbound = accounted = peak.pilots = peak.actions = 0;
+  }
   host = server(path, env);
   await open();
   const connected = relay?.sample();
@@ -344,6 +366,7 @@ benchmark: try {
       spread,
       rate,
       reserve,
+      historyWaves,
       requestIds,
       hours,
       syncBytes: start.outbound,
@@ -357,11 +380,11 @@ benchmark: try {
   );
   accounted = start.outbound;
   if (crash) { await runWave(1); break benchmark; }
-  let wave = 0;
+  let wave = historyWaves;
   do {
     assert.ok(wave < reserve, "opening reserve exhausted");
     await runWave(++wave);
-  } while (hours ? clock() / 1000 - start.t < hours * 3600 : wave < waves);
+  } while (hours ? clock() / 1000 - start.t < hours * 3600 : wave < reserve);
   const end = measure();
   const tail = meter.take(end.outbound - accounted);
   const network = relay?.sample();
@@ -419,7 +442,7 @@ benchmark: try {
       counters,
       perSecond,
       receipts,
-      waves: wave,
+      waves: wave - historyWaves,
       elapsed: end.t - start.t,
       cpu: end.user + end.sys - start.user - start.sys,
       peakMiB: end.peakMiB,

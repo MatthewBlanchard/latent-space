@@ -11,13 +11,16 @@ assert.ok(Number.isSafeInteger(from) && from > 0, "invalid first wave");
 const raw = readFileSync(path ?? 0, "utf8");
 // A running process may still be writing the last line.
 const complete = progress ? raw.slice(0, raw.lastIndexOf("\n") + 1) : raw;
+assert.ok(complete.trim(), "no run header yet, setup may still be in progress");
 const lines = complete.trim().split("\n").map(line => JSON.parse(line));
 const start = lines.shift();
+const historyWaves = start.historyWaves ?? 0;
+assert.ok(Number.isSafeInteger(historyWaves) && historyWaves >= 0);
 const end = !progress || lines.at(-1)?.verifiedAfterRestart === true ? lines.pop() : undefined;
 if (!progress) {
   assert.equal(end?.verifiedAfterRestart, true, "incomplete run or restart audit failed");
   assert.equal(end.waves, lines.length);
-  assert.equal(end.receipts, start.pilots * lines.length);
+  assert.equal(end.receipts, start.pilots * (historyWaves + lines.length));
   assert.ok(end.elapsed >= start.hours * 3600);
 }
 assert.equal(start.rate, 1, "accelerated runs are for correctness only");
@@ -87,6 +90,7 @@ if (progress) {
   console.log(JSON.stringify({
     scope: "Completed waves only. Excludes setup, between-wave costs and restart audit.",
     verifiedAfterRestart: false,
+    historyWaves,
     pilots: start.pilots, subscribers: start.subscribers,
     firstWave: from, lastWave: lines.length, activeSeconds: seconds,
     worstWaveReceiptP95Ms: maximum("receiptMs", 1),
@@ -124,7 +128,10 @@ function finalReport() {
     assert.equal(Object.values(outboundByType).reduce((a,b) => a+b, 0), end.outbound);
   }
   const monthly = (bytes) => (bytes * (30 * 86400)) / end.elapsed;
-  const durationMet = end.elapsed >= 86400 && start.pilots === 10000;
+  // Estimate storage per order across all retained receipts, then charge
+  // only orders submitted during the measured interval.
+  const bytesPerOrder = (end.pages.receipts + (end.pages.receipt_plans ?? 0)) / end.receipts;
+  const durationMet = !historyWaves && end.elapsed >= 86400 && start.pilots === 10000;
   // Keep measured TLS/TCP payload separate from modeled WAN packetization.
   // Budget an extra segment per 1448 data bytes beyond observed loopback segments.
   const net = end.network;
@@ -139,6 +146,7 @@ function finalReport() {
     };
   }
   const report = {
+    historyWaves,
     pilots: start.pilots,
     subscribers: start.subscribers,
     waves: end.waves,
@@ -171,7 +179,7 @@ function finalReport() {
     projection30Days: {
       ...transport,
       payloadGB: +(monthly(end.outbound) / 1e9).toFixed(2),
-      receiptStorageGB: +(monthly(end.pages.receipts + (end.pages.receipt_plans ?? 0)) / 1e9).toFixed(2),
+      receiptStorageGB: +(monthly(bytesPerOrder * start.pilots * end.waves) / 1e9).toFixed(2),
       // tmpfs reports zero physical writes even under a heavy SQLite workload.
       processWritesGB: end.written > 0 ? +(monthly(end.written) / 1e9).toFixed(2) : null,
       assumptions:
