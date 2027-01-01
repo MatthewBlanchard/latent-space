@@ -181,6 +181,13 @@ function finalReport() {
       ? lines.map(w => w.admissionCpu) : undefined,
     peakMiB: end.peakMiB,
     processWrites: end.written,
+    // Keep this one-off cost out of steady-state per-month projections.
+    ...(end.finalCheckpoint && {
+      restartWrites: end.restartWrites,
+      finalCheckpoint: end.finalCheckpoint,
+      processWritesWithRestartAndCheckpoint:
+        end.written + end.restartWrites.written + end.finalCheckpoint.written,
+    }),
     writeSyscallBytes: end.writeChars,
     dbPlusWalGrowth: end.growth,
     retainedPagesBytes: end.pages,

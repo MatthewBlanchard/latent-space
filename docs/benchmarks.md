@@ -2913,3 +2913,35 @@ logs retain only rounded p50, p95, p99 and maximum times. For those logs
 the report gives minimum and maximum possible counts using the measured
 percentile ranks. A value rounded to exactly the threshold is ambiguous.
 The existing per-wave p95 target is unchanged.
+
+### Accounting for a final SQLite checkpoint
+
+Short runs may end with different amounts of work still in the WAL.
+For a comparison, use the same soak scripts on both server builds.
+Run `node --test tests/soak*.test.mjs` on Linux with Node 24 to check
+the accounting helpers. A pinned reader must make an incomplete final
+checkpoint fail the test.
+
+The normal soak still stops the server and verifies the world after
+restart with its original WAL. After that audit, stop the restarted
+server and run a FULL checkpoint on the private fixture before removal.
+The final report separates these quantities.
+
+- `processWrites` measures the server during the active workload.
+  Only this rate feeds the steady-state monthly write projection.
+- `restartWrites` samples the restarted server from launch through the
+  audit. It includes any cleanup performed on startup.
+- `finalCheckpoint` records WAL frames, elapsed seconds, CPU seconds,
+  Linux write bytes and write syscall bytes for the synchronous final
+  checkpoint, including opening and closing the controller connection.
+  Frames count the log, including frames already copied. Repeated writes
+  to a page can require just one copy.
+- `processWritesWithRestartAndCheckpoint` adds the three measured
+  Linux write-byte counters. It excludes setup, the tiny interval from
+  each last sample to process exit and filesystem work charged to other
+  processes. Compare this sum alongside the active rate. It is neither
+  a storage-space requirement nor a measurement of physical SSD wear.
+
+Older logs and live progress reports lack the extra measurements.
+The forced-crash admission test still terminates immediately after
+receipts and verifies retries before removing its private fixture.
