@@ -3022,3 +3022,46 @@ A repeated accelerated 10,000-pilot control reached 53.04 ms SDK p95
 and 52 temporary empty queues before finishing. The client batching
 delay adds time to the decision path even when it shortens SDK call
 time. Neither setting proves the real-time SSD budget.
+
+### Small shared-world submissions
+
+For shared worlds only, allow up to 6 ms from the oldest enqueue for
+1–99 pilot submissions to share a durable transaction across connections.
+A group reaching 100 pilots switches to the existing 3 ms deadline,
+also measured from the oldest submission. The writer still drains
+immediately when full. Local small orders keep their immediate path.
+The SDK, validation, transaction and reply ordering remain unchanged.
+
+Run the rolling test in the order below with two release fleet-bench
+servers on tmpfs. The control is the #23 runtime used by #29. Both
+servers use the same #29 script, 100 connections and 100 subscribed
+Orgs. The simulation runs at 4×. All runs verified the same 200,748
+activity results and 30,916 receipts after restart with zero backlog.
+
+```sh
+for bin in "$CONTROL" "$CANDIDATE" "$CANDIDATE" "$CONTROL"; do
+  SEED=17 CYCLES=1 SPREAD_MS=4000 BATCH_MS=0 AGENTIC_BENCH_RATE=4 \
+    AGENTIC_BIN="$bin" node tests/rolling.mjs 10000
+done
+```
+
+| Build | Wall / server / controller CPU s | Peak MiB | SDK requests | Write calls / growth MB | In / out MB | SDK p50 / p95 / p99 ms | Eligible to reply p95 ms | Revision changes / starvation |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 22.169 / 13.26 / 36.08 | 177.89 | 22023 | 614.13 / 28.17 | 3.43 / 80.66 | 5.34 / 50.44 / 85.63 | 102.12 | 191 / 20 |
+| Candidate | 22.172 / 11.75 / 30.81 | 162.63 | 25148 | 574.57 / 26.78 | 3.44 / 74.61 | 9.25 / 29.94 / 47.47 | 53.40 | 50 / 0 |
+| Candidate | 22.169 / 11.63 / 30.52 | 165.07 | 25311 | 578.55 / 26.68 | 3.45 / 74.70 | 9.00 / 30.75 / 50.78 | 57.93 | 55 / 0 |
+| Control | 22.174 / 12.50 / 35.75 | 181.05 | 23226 | 629.01 / 28.25 | 3.43 / 82.89 | 5.00 / 38.99 / 66.77 | 84.71 | 95 / 0 |
+
+Per measured second across those runs, Limit, Build and WaitForIndustry
+each reached 180.4, Undock and Dock each 1,619.8–1,620.1, Fly
+2,431.5–2,432.0, Jump and Target each 7.6, Gather 1,608.4–1,608.7,
+Weapon and RepairHull each 3.8, Deposit 804.2–804.4 and Refuel
+405.9–406.0.
+
+Mean write syscall bytes fell by 7.2% and server CPU by 9.2%. Median
+SDK latency rose by about 4 ms. Request counts differ because clients
+group ready pilots while a previous call is outstanding. The Linux
+disk counter was zero on tmpfs. Real-time SSD performance is unverified.
+Separate forced-crash trials recovered all 10,000 replies each. SDK p95
+was 18.26 ms synchronized and 53.06 ms paced with TLS. The latter
+missed 50 ms on the unchanged full-fleet path.
