@@ -3201,3 +3201,59 @@ increased in both comparisons. The burst had the opposite result, so
 repeat on isolated hardware before attributing a latency change to storage.
 Account rows still occupy memory and contribute to initial sync for the
 owning Org. Neither the original nor the split layout expires player assets.
+
+### Login with accumulated holdings
+
+Use the same server settings as above. Run the same SDK against both
+release binaries by setting `AGENTIC_BIN` to each absolute path in turn.
+
+```sh
+for stored in 0 10 50; do
+  STORED_AT=$stored node tests/holdings-login.mjs
+done
+```
+
+The server now seeds restored balances directly into each Org's latest
+snapshot state, one account at a time. A new feed generation starts without
+replay entries for old balances. Private snapshots can group accounts by
+station, with consecutive pilot IDs encoded as gaps. The SDK expands every
+entry locally. A live update replaces the corresponding encoded balance
+and appends an ordinary replay entry.
+
+The login test records server RSS at bind and after 100 subscribed SDK
+clients are ready. Open time and server CPU include server startup. Login
+traffic sums WebSocket payloads through readiness. The test checks every
+seeded balance, Org isolation, equality with a client omitting the new
+option, replay from a prior cursor after withdrawing ore, and a fresh login
+after the withdrawal. It excludes the scout and database setup from timings.
+It does not measure allocator calls, client memory or physical I/O.
+
+Local tmpfs measurements with 10,000 pilots compare commit `765c339` to
+grouped snapshots. Rows show medians of three runs except for the 500,000
+account stress case, sampled once per build. Plate quantities repeat, which
+helps compression. More varied inventories may require more bytes.
+
+| Extra accounts | Build | Idle MiB | Connected MiB | Open ms | Server CPU s | Login MB |
+|---:|---|---:|---:|---:|---:|---:|
+| 0 | Before | 23.348 | 30.750 | 203.664 | 0.100 | 0.389 |
+| 0 | Grouped | 22.473 | 30.148 | 156.419 | 0.060 | 0.387 |
+| 100,000 | Before | 216.422 | 226.355 | 531.378 | 0.260 | 1.484 |
+| 100,000 | Grouped | 83.070 | 91.449 | 437.839 | 0.150 | 0.720 |
+| 500,000 | Before | 967.973 | 992.328 | 2038.196 | 1.110 | 5.837 |
+| 500,000 | Grouped | 334.152 | 346.527 | 1437.261 | 0.530 | 0.847 |
+
+The same mixed gameplay runs with 100,000 extra holdings produced the
+following results. Compare against the split rows above. Each passed the
+same 200,748-event audit with no backlog and verified balances on restart.
+These are individual samples with overlapping local work. Peak memory fell
+in all three cases, but paced CPU rose from 4.71 to 6.15 seconds and warm
+CPU from 5.43 to 6.66 seconds. The paced and warm runs overlapped each other
+and some login tests. An isolated repeat is needed to attribute the CPU
+difference. Snapshot grouping only changes login traffic. Live updates
+still carry full account keys.
+
+| Submissions | Open ms | Wall s | CPU s | Peak MiB | Writes MB | Growth MB | Outbound MB | SDK p95 ms | p99 ms | Checkpoint MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Burst | 376.07 | 80.66 | 2.54 | 205.86 | 41.99 | 20.26 | 15.41 | 25.07 | 26.46 | 3.46 |
+| Paced | 405.50 | 81.58 | 6.15 | 195.55 | 49.68 | 17.01 | 19.91 | 12.36 | 14.84 | 3.39 |
+| Warm paced | 440.69 | 81.60 | 6.66 | 203.56 | 46.32 | 2.38 | 19.99 | 18.30 | 22.87 | 0.17 |

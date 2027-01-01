@@ -472,6 +472,19 @@ impl Store {
                 json!({"state":Self::pilot_state(&self.world,id)}),
             );
         }
+        // Seed one private balance at a time. Restored state predates
+        // this feed generation and never needs a replay entry.
+        if let Some(g) = self.world.galaxy() {
+            for (station, book) in &g.exchanges {
+                for &id in book.accounts.keys() {
+                    put(
+                        self.world.pilots[id].record.org,
+                        format!("account/{station}/{id}"),
+                        book.account_view(id),
+                    );
+                }
+            }
+        }
         for (location, stock) in &self.world.storage {
             let org = self
                 .world

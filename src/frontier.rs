@@ -490,6 +490,21 @@ fn pay(p: &mut PilotRecord, price: u64) -> Result<(), Failure> {
     Ok(())
 }
 impl Exchange {
+    pub(crate) fn account_view(&self, id: usize) -> Value {
+        let mut account = json!(self.accounts[&id]);
+        if let Some(line) = self.lines.get(&id) {
+            account["line"] = json!(line);
+        }
+        account["orders"] = json!(
+            self.orders
+                .iter()
+                .filter(|o| o.owner == Some(id))
+                .map(|o| o.id)
+                .collect::<Vec<_>>()
+        );
+        account
+    }
+
     const HISTORY_LIMIT: usize = 128;
 
     // Store the first trade time and successive gaps. Keep public history
@@ -1616,10 +1631,8 @@ pub(crate) struct FeedChanges {
 impl FeedChanges {
     pub fn restore(&mut self, g: &Galaxy) {
         self.depots.extend(g.depots.keys());
-        for (key, x) in &g.exchanges {
+        for key in g.exchanges.keys() {
             self.books.insert(key.clone(), None);
-            self.accounts
-                .extend(x.accounts.keys().map(|id| (key.clone(), *id)));
         }
     }
     pub fn observe(&mut self, patch: &Value) {
@@ -1686,17 +1699,7 @@ impl FeedChanges {
         }
         for (key, id) in self.accounts {
             let x = &g.exchanges[&key];
-            let mut account = json!(x.accounts[&id]);
-            if let Some(line) = x.lines.get(&id) {
-                account["line"] = json!(line);
-            }
-            account["orders"] = json!(
-                x.orders
-                    .iter()
-                    .filter(|o| o.owner == Some(id))
-                    .map(|o| o.id)
-                    .collect::<Vec<_>>()
-            );
+            let account = x.account_view(id);
             send(
                 Some(w.pilots[id].record.org),
                 format!("account/{key}/{id}"),
