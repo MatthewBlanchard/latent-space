@@ -9,6 +9,7 @@ import { server, sample } from "./world.mjs";
 import { routes, prepare, verify } from "./soak-plans.mjs";
 import { bandwidth } from "./bandwidth.mjs";
 import { countSlowReplies } from "./soak-latency.mjs";
+import { finishCheckpoint } from "./soak-checkpoint.mjs";
 import { tlsMeter } from "./tls-meter.mjs";
 const meter = bandwidth();
 const requestIds = process.env.REQUEST_IDS ?? "shared";
@@ -167,6 +168,7 @@ async function close(signal) {
   const closing = relay?.close();
   relay = undefined;
   await host.stop(signal);
+  host = undefined;
   await closing;
 }
 function percentiles(values) {
@@ -470,6 +472,9 @@ benchmark: try {
   assert.ok(pages.receipts > 0 && pages.events > 0);
   db.close();
   assert.ok(receipts > 0 && receipts <= pilots * wave);
+  const audit = measure();
+  await close();
+  const finalCheckpoint = finishCheckpoint(path);
   const elapsed = end.t - start.t;
   const perSecond = Object.fromEntries(
     Object.entries(counters).map(([k, n]) => [k, n / elapsed]),
@@ -477,6 +482,8 @@ benchmark: try {
   console.log(
     JSON.stringify({
       verifiedAfterRestart: true,
+      restartWrites: { written: audit.writes, writeChars: audit.writeChars },
+      finalCheckpoint,
       network,
       tail,
       history,
@@ -501,6 +508,6 @@ benchmark: try {
     }),
   );
 } finally {
-  await close();
+  if (host) await close();
   rmSync(dir, { recursive: true, force: true });
 }
