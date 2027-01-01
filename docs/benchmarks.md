@@ -2610,3 +2610,46 @@ writer timestamps rose from 85 to 95.5 as arrival spacing changed.
 This shows sensitivity to the load generator. It cannot attribute a
 specific SSD stall or establish a production improvement. Concurrent local
 benchmarks shared CPU. Process disk writes were zero on tmpfs.
+
+### SSD comparison of durable receipt timing
+
+Six sequential release runs used the same local i5-12600K, Btrfs SSD,
+FULL WAL, shared IDs, 10,000 pilots and 100 subscribed Orgs. Each run
+completed two real-time waves with the same 401,496 actions, no batches
+left queued after either wave and a successful restart audit. Use the
+commands above, omitting the timing variable for the parent (7c2feec)
+and early reply (0df13ca). Paced TLS used the inline relay. Synchronized
+bursts used direct WebSockets. The rows follow execution order.
+Traffic counts application payload. The projections extrapolate Linux
+process writes and omit the shutdown checkpoint.
+
+| Build and traffic | Wall / server CPU s | Peak MiB | Controller CPU s | Process writes / write calls / growth MB | In / out MB | Receipt p95 / p99 ms by wave | Writes TB / 30 days |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Timing paced | 163.12 / 15.98 | 108.64 | 34.49 | 278.16 / 100.07 / 17.17 | 0.21 / 36.19 | 26.25 / 29.86, 33.08 / 48.34 | 4.42 |
+| Early reply paced | 163.10 / 15.70 | 107.65 | 34.14 | 286.17 / 97.64 / 20.59 | 0.21 / 35.66 | 30.78 / 33.19, 31.28 / 45.77 | 4.55 |
+| Parent paced | 163.09 / 15.57 | 108.71 | 35.53 | 275.65 / 98.85 / 18.83 | 0.21 / 35.79 | 39.62 / 42.72, 43.87 / 47.15 | 4.38 |
+| Parent burst | 161.28 / 5.89 | 128.88 | 13.54 | 120.57 / 70.57 / 19.77 | 0.21 / 26.55 | 37.80 / 38.43, 37.83 / 37.88 | 1.94 |
+| Early reply burst | 161.29 / 5.89 | 131.65 | 13.39 | 123.97 / 70.01 / 19.67 | 0.21 / 26.44 | 23.34 / 23.61, 31.02 / 31.34 | 1.99 |
+| Timing burst | 161.27 / 5.95 | 130.66 | 13.48 | 124.03 / 69.66 / 19.58 | 0.21 / 26.43 | 24.51 / 24.82, 28.66 / 28.99 | 1.99 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Timing paced | 49.04 | 440.36 | 661.06 | 2.06 | 437.27 | 1.03 | 218.64 | 110.35 |
+| Early reply paced | 49.05 | 440.42 | 661.15 | 2.06 | 437.33 | 1.03 | 218.67 | 110.36 |
+| Parent paced | 49.05 | 440.43 | 661.16 | 2.06 | 437.34 | 1.03 | 218.67 | 110.37 |
+| Parent burst | 49.60 | 445.38 | 668.58 | 2.08 | 442.25 | 1.04 | 221.13 | 111.60 |
+| Early reply burst | 49.60 | 445.37 | 668.57 | 2.08 | 442.24 | 1.04 | 221.12 | 111.60 |
+| Timing burst | 49.61 | 445.42 | 668.65 | 2.08 | 442.29 | 1.04 | 221.15 | 111.62 |
+
+The worse of two per-wave p95s fell from 43.87 to 31.28 ms paced and
+37.83 to 31.02 ms synchronized. Process writes increased by 3.8% paced
+and 2.8% synchronized compared with the parent. The timing build added
+0.28 and 0.06 server CPU seconds respectively compared with early reply.
+One run per condition cannot establish sustained gains or isolate noise.
+
+Both timing runs matched all 200 requests apiece. The slowest paced
+request took 61.89 ms. Queueing accounted for 20.39 ms, other writer
+work 9.00 ms, SQLite commit 3.47 ms, socket work 0.48 ms, transport
+28.38 ms and SDK encoding and decoding 0.17 ms. This was the only
+request over 50 ms in either timing run. The synchronized maximum was
+29.25 ms. These short samples cannot rule out longer storage stalls.
