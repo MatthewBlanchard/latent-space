@@ -10,8 +10,6 @@ Offworld is an open-source, programmable space MMO where you build an interstell
 
 Start with one pilot mining ore near New Sol. As you recruit pilots, write scripts or use AI agents to coordinate miners, haulers and escorts. Watch your fleet in the viewer or let your pilots carry out their orders while you’re away.
 
-**Don't like me or my server? [Host your own](docs/guide.md#play-with-separate-orgs).**
-
 ![The galaxy map showing a 32-jump route from New Sol and a Kestrel’s mining queue](assets/galaxy.jpg)
 
 The war that shattered the empire destroyed Sol. From New Sol Gateway, you can reach 2,500 systems. Only 100 are policed. A mining run close to home pays for fuel. Farther out, you may need to build the depot yourself.
@@ -22,6 +20,14 @@ The war that shattered the empire destroyed Sol. From New Sol Gateway, you can r
 - **Optimized for large fleets.** I want a group of friends to be able to host thousands of ships on a cheap server. The simulation schedules work when it’s due and skips idle pilots and systems.
 - **Player-built trade routes.** A fuel depot can turn a backwater into a busy stop. Pirates can make the long way around worth taking.
 - **The same rules for everyone.** If a tactic is off-limits, the server should enforce that limit for every player, whether they fly by hand, write scripts or use AI agents. Fair play shouldn’t depend on an honor code.
+
+## The official server
+
+I’ll run the official server by the **principle of least intervention**. Every civilization that takes root here has the right to chart its own course. Even with the best of intentions, I could rob you of that right by tipping the balance of a war or saving an empire from the consequences of its choices.
+
+My job is to keep the universe running. Its history is yours to write.
+
+**Don't like me or my server? [Host your own](docs/guide.md#play-with-separate-orgs).** Your universe, your rules.
 
 ## Hosting goals
 
