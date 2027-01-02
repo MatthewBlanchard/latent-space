@@ -1550,3 +1550,46 @@ The read benchmark uses the exported session and JSON Lines dispatcher in one No
 Server CPU stayed below one sampling tick and server peak RSS was 53.3 MiB throughout the read phases. Process peak memory is cumulative. The measurement includes local JSON encoding and decoding. It excludes OS pipes, separate controller processes, native model conversion, allocation counts and retained heap after collection. The read phases issue no commands and perform no persistence operations. Full chart replies are sizable locally. Per-connection wire encoding and server chart sharing remain unchanged.
 
 These short local runs do not verify the 24-hour capacity, storage retention, transfer bill or US$30/month VPS target.
+
+## Adaptive station tests
+
+Run from the project root with Node 24. Use a fresh world for these release fixtures. The [station model](station-economy.md) changes district state and adds field IDs to the bundled codecs. Run the matching SDK and server.
+
+```sh
+cargo test --locked --all-features
+cargo test --locked --lib station_month -- --ignored --nocapture
+cargo test --locked --lib frontier::civic -- --nocapture
+cargo build --locked --release --features fleet-bench
+node tests/regional.mjs
+node tests/workshops.mjs
+AGENTIC_BENCH_RATE=100 node tests/partners.mjs 30
+AGENTIC_BENCH_RATE=100 node tests/civilian.mjs 4 2
+AGENTIC_BENCH_RATE=100 node tests/civilian.mjs 4 1 --premium
+node tests/exchange.mjs
+node tests/exchange.mjs paced
+```
+
+### What the pilots retain
+
+The monthly fixture uses four independent scripted inventory policies in one market. One pilot responds to the highest bid, one keeps a buffer, one waits for a premium and cancels stale asks, and one refines privately and sells only excess finished plates. Controllers can decline to mine. The fixture injects the ore they choose to deliver, so flight times, field depletion and fuel costs are outside this test. No bids depend on pilots' unlisted goods. A separate test hides 100,000 ore in a pilot account and checks that public orders and district state are unchanged.
+
+Each day contains six hours each of normal supply, an embargo on new deliveries, a surge and recovery. Run three deterministic controller seeds both with an extra review trigger each minute and with only gameplay scheduling. Check every minute for balanced district cash, bid escrow, ore conservation including jobs and freight, and bounded inventory and orders. Each day needs nonzero normal sales and at least half that volume in recovery. Serialize and restore the galaxy daily. SQLite restart, failed commits, retry, shared book order and private settlements are exercised separately in the store and SDK tests.
+
+All six 30-day runs passed. With seed 314159 and no extra visits, 237,645 ore entered player accounts. Pilots sold 151,465 and privately refined 85,980, leaving 200 held or in escrow. Cumulative sales in the four phases were 48,050, 1,110, 54,115 and 48,190. Peak private stock was 235 units and the public book peaked at 12 orders. The lowest treasury balance was 97.21 credits. This demonstrates recovery for these policies. It does not estimate how much real players would sell.
+
+In a separate 100x clock run two connected Orgs made 13 mining trips and 24 builds in two production waves. In 13.31 wall seconds the server used 0.43 CPU seconds and 14.51 MiB peak RSS. Process writes were 47.86 MB, database plus WAL growth 7.58 MB and received payload 0.274 MB. Admission p95 / p99 was 6.83 / 10.36 ms with zero pending actions after restart. Throughput was 0.98 trips and 1.80 builds per wall second. A premium-price run left eight units for sale after restart. Both pilots retained personal reserves. These are single runs with synthetic time acceleration.
+
+The separate forced-sale stress test lists every delivery regardless of price signals. Five ore per delivery left five circulating halfway through and zero at the end. A tenfold surge left 30,630 and 61,215 respectively. This is deliberately unsustainable. The 18-hour private refining run produced 60 batches, then zero during shutdown, then 61 after reopening.
+
+### Cost of station state
+
+Linux release tests on the same workstation and filesystem with the same seed and durable commits. Each row is the per-metric median of three short trials alternating builds. The benchmark connects 100 subscribed Orgs with 10,000 pilots, checks 5,000 fills, 5,000 builds and 10,000 loaded plates, reconnects and verifies zero pending work after restart. Each activity column counts operations per second. MB is decimal. Payload excludes transport overhead. These short trials end before the first scheduled district review. The separate accelerated tests above cover actual reviews. The final drawdown scheduling fix therefore has no effect on this comparison.
+
+| Build | Pattern | Wall s | CPU s | Peak MiB | Writes MB | DB + WAL growth MB | SDK MB | Admission p95 / p99 ms | Fills / builds / loads per s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 7e5471d | Burst | 3.098 | 1.08 | 90.5 | 194.0 | 48.0 | 11.49 | 28.2 / 31.8 | 1614 / 1614 / 3228 |
+| Adaptive | Burst | 3.118 | 1.08 | 92.9 | 193.3 | 45.6 | 11.89 | 30.4 / 34.5 | 1604 / 1604 / 3207 |
+| 7e5471d | Paced | 3.818 | 1.12 | 88.6 | 222.6 | 46.8 | 11.38 | 16.6 / 33.1 | 1310 / 1310 / 2619 |
+| Adaptive | Paced | 3.812 | 1.29 | 90.8 | 240.8 | 46.5 | 11.79 | 29.6 / 65.2 | 1312 / 1312 / 2623 |
+
+Adding numeric economy field IDs reduced the initial adaptive burst payload from 15.21 MB to about 11.89 MB across all clients. Paced CPU, writes and tail latency remain higher. The 50 ms p95 goal held for these medians, with p99 above 50 ms in paced traffic. Process writes are cumulative I/O. These runs do not establish the 24-hour VPS target, economy-wide inflation, real player strategy frequencies or monthly storage costs.

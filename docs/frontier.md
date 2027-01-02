@@ -112,7 +112,7 @@ If a loaded ship runs out of fuel, inspect its paused queue. To abandon the load
 
 Regional stations buy raw and manufactured goods on the local book. Opening iron bids cover 30 units at the industrial price, 20 at two credits and 40 at one. Unfilled quantities remain for sale. NPCs run the same timed fuel, refining and spare parts recipes on shared slots as players, retaining four plates before converting surplus to parts. New Sol uses the same exchange and service rules alongside the tutorial counters.
 
-Frontier `RepairHull` uses one plate per 20 damage, `RepairWear` uses one spare part per 25 wear, both rounded up, and `Repair` does both. Repairs use your exchange stock first, then buy the shortfall from `stations[i].supplies`. A shortage leaves credits, condition and inventory unchanged. At default prices repair plates cost 14, and parts cost six. Service revenue funds replacement bids. Hull services alternate between importing finished stock and bidding for raw inputs in recipe-sized batches. Spare parts are bought directly.
+Frontier `RepairHull` uses one plate per 20 damage, `RepairWear` uses one spare part per 25 wear, both rounded up, and `Repair` does both. Repairs use your exchange stock first, then buy the shortfall from `stations[i].supplies`. A shortage leaves credits, condition and inventory unchanged. Before the first review repair plates cost 14 credits and parts cost six. Later repairs use local procurement quotes. Service revenue goes to the district treasury.
 
 ### Fuel logistics
 
@@ -171,11 +171,7 @@ This example buys missing iron at up to seven credits each, refines at most twic
 
 ### Civilian demand
 
-A station starts with 250 credits in addition to its opening orders. Blueprint and construction fees, rental tax and equipment sales fund procurement. Active stations review local needs at most once a minute. Residents consume fuel, parts and specialist goods. Service work accumulates across deliveries. A project requires six consumed parts per population tier and one plate above the two-plate reserve. At most one project waits for a plate. Every ten projects increases local consumption up to five times the initial rate. Each six parts consumed earns at most 20 new credits, limited to the shortfall below 250.
-
-Each review bids 0.90 credits per finished part toward one review of demand, starting at six parts. Existing supplies and open station bids count toward the target. A higher private bid has priority. If affordable player offers of parts or plates remain after a review consumes parts or fills orders, the station schedules another review a minute later. The chain stops when progress stops or the eligible offers clear. Expensive listings alone cannot keep a station awake.
-
-When fewer than six parts remain, the station tries to buy two plates above its four-plate repair reserve. Iron bids fall from three credits to two and then one as parts accumulate. New procurement reserves its full bid and returns price improvements to the treasury. When essential stock is low a crew first tries to move five units from an active station one jump away in ten seconds. If a belt exists and parts and iron are scarce, a mining trip can bring back five iron in 30 seconds. Both spend fuel and remove real stock. Activity drives reviews, so empty systems need no periodic simulation. Read `station.district` for cash (`treasury`), pending work (`project_progress`), completed projects, consumption and shipments. Procurement is measured in hundredths. The cumulative `procurement` amount equals funds currently held for civic orders (`reserved`), payments already made (`spent`) and returned price improvements (`savings`) added together. Opening bids and repair-funded orders use separate funding even when prices match.
+Read [station economies](station-economy.md) for player ownership, levies, local pricing, employment, migration and accounts. Ports buy against the public book with real funds, sell physical surplus and commission profitable batches as stocks run down. Private inventories do not set prices. Highly priced offers can remain open indefinitely.
 
 Run the [regional workload](benchmarks.md#regional-economy) for a repeatable comparison. Prices and recovery are starting values. Finite opening orders can run out, and a single profitable trip does not establish long-run balance.
 

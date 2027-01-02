@@ -28,6 +28,22 @@ export async function operate(
   for (let round = 0; round < cycles; round++) {
     const sell = (round + game.orgId) % 2 === 0;
     const id = "partners-" + wave + "-" + round;
+    // Liquidate only enough spare plates to cover the next production
+    // round. Leave a construction reserve even during a cash shortage.
+    const cash = game.pilot(pilot).credits;
+    const target = sell ? 300 : 1800;
+    if (cash < target && account()?.goods.plate > 2) {
+      const units = Math.min(
+        account().goods.plate - 2,
+        Math.ceil((target - cash) / 300),
+      );
+      await queue(game, pilot, id + "-capital", [
+        frontier({ Limit: { item: "plate", units, price: 300, buy: false } }),
+      ]);
+      await game.waitFor(() => account().orders.length === 0);
+      await queue(game, pilot, id + "-sweep", [frontier("Collect")]);
+      report({ liquidated: units, pilot });
+    }
     // Give this round's fabricator priority over the last five units.
     const bid = book().orders.find(
       (o) => o.npc && o.buy && o.item === "ore" && o.units >= (sell ? 5 : 10),
@@ -74,19 +90,24 @@ export async function operate(
     if (sell)
       actions.push(frontier({ Build: "parts" }), frontier("WaitForIndustry"));
     await queue(game, pilot, id, actions);
-    const offer = () =>
+    // The buyer commits funds first. A standing ask could otherwise be
+    // taken by the station while the other pilot is still in flight.
+    const partnerBid = () =>
       book().orders.find(
-        (o) =>
-          !o.npc &&
-          !o.buy &&
-          o.item === "parts" &&
-          o.units === 3 &&
-          o.price <= 100,
+        (o) => !o.npc && o.buy && o.item === "parts" && o.units === 3,
       );
-    const price = sell ? 100 : (await game.waitFor(offer)).price;
+    const price = sell
+      ? (await game.waitFor(partnerBid)).price
+      : Math.max(
+          100,
+          ...book()
+            .orders.filter((o) => o.buy && o.item === "parts")
+            .map((o) => Math.ceil(o.price * 1.25)),
+        );
     await queue(game, pilot, id + "-trade", [
       frontier({ Limit: { item: "parts", units: 3, buy: !sell, price } }),
     ]);
+    if (!sell) await game.waitFor(() => !partnerBid());
     if (sell) {
       await game.waitFor(() => account().credits >= 3 * price);
       await queue(game, pilot, id + "-collect", [frontier("Collect")]);
@@ -107,16 +128,21 @@ export async function operate(
 
 // Offer only finished stock. Escrowed goods remain on the book if the
 // station cannot afford them. A subsequent Collect sweeps settled proceeds.
-export async function offerSurplus(game, wave = 0, platePrice = 800) {
+export async function offerSurplus(
+  game,
+  wave = 0,
+  platePrice = 800,
+  reserve = { parts: 2, plate: 1 },
+) {
   const pilot = game.orgId;
   const goods = game.account(0, "Port", pilot).goods;
   const actions = ["parts", "plate"]
-    .filter((item) => goods[item])
+    .filter((item) => goods[item] > reserve[item])
     .map((item) =>
       frontier({
         Limit: {
           item,
-          units: goods[item],
+          units: goods[item] - reserve[item],
           price: item === "plate" ? platePrice : 80,
           buy: false,
         },

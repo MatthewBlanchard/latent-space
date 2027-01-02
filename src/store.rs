@@ -551,7 +551,7 @@ impl Store {
                         if let Some(feed) = &mut feed_changes {
                             feed.observe(&patch);
                             if let Some(books)=patch["exchanges"].as_object(){
-                                for (k,b) in books { if b.get("lines").is_some() || b.get("supplies").is_some(){factories.insert(k.clone());} }
+                                for (k,b) in books { if b.get("lines").is_some() || b.get("supplies").is_some() || b.get("district").is_some(){factories.insert(k.clone());} }
                             }
                             if let crate::frontier::Job::Supply{station,..}=&job { factories.insert(station.clone()); }
                         }
@@ -717,7 +717,7 @@ impl Store {
                     if let (Some(feed), Some(patch)) = (&mut feed_changes, &frontier_patch) {
                         feed.observe(patch);
                         if let Some(books)=patch["exchanges"].as_object(){
-                            for (k,b) in books {if b.get("usage").is_some() || b.get("lines").is_some() || (b.get("district").is_some() && b.get("orders").is_none()){factories.insert(k.clone());}}
+                            for (k,b) in books {if b.get("lines").is_some() || b.get("district").is_some(){factories.insert(k.clone());}}
                         }
                     }
                     let state = Self::pilot_state(w, receipt.pilot);
@@ -1392,11 +1392,13 @@ mod tests {
         let first = s.state();
         let x = &first["frontier"]["exchanges"]["0/Port"];
         assert_eq!(x["accounts"]["0"]["credits"], 480);
-        assert_eq!(x["district"]["savings"], 60);
+        let bid = x["district"]["economy"]["bids"]["parts"].as_u64().unwrap();
+        assert!(bid > 80);
+        assert_eq!(x["district"]["savings"], (bid - 80) * 6);
         assert_eq!(x["district"]["spent"], 480);
         assert_eq!(
             x["district"]["reserved"],
-            x["district"]["procurement"].as_u64().unwrap() - 540
+            x["district"]["procurement"].as_u64().unwrap() - bid * 6
         );
         assert_eq!(x["supplies"]["parts"], 6);
         assert_eq!(x["district"]["review"], at + 60_000);
@@ -1408,11 +1410,15 @@ mod tests {
         let x = &after["frontier"]["exchanges"]["0/Port"];
         assert_eq!(x["accounts"]["0"]["credits"], 720);
         assert_eq!(x["district"]["consumed"]["parts"], 6);
-        assert_eq!(x["district"]["savings"], 90);
+        let second = x["district"]["economy"]["bids"]["parts"].as_u64().unwrap();
+        assert_eq!(x["district"]["savings"], (bid - 80) * 6 + (second - 80) * 3);
         assert_eq!(x["district"]["spent"], 720);
         assert_eq!(
             x["district"]["reserved"],
-            x["district"]["procurement"].as_u64().unwrap() - 810
+            x["district"]["procurement"].as_u64().unwrap()
+                - bid * 6
+                - second * 3
+                - x["district"]["released"].as_u64().unwrap()
         );
         drop(s);
         assert_eq!(Store::open(&path)?.state(), after);

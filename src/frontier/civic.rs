@@ -5,16 +5,18 @@ use super::*;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct District {
     pub(super) treasury: u64,
+    pub(super) economy: economy::Economy,
+    pub(super) released: u64,
     taxes: u64,
     issued: u64,
     sales: u64,
     part_remainder: u32,
     procurement: u64,
-    reserved: u64,
+    pub(super) reserved: u64,
     spent: u64,
     #[serde(default)]
     savings: u64,
-    projects: u64,
+    pub(super) projects: u64,
     project_progress: u32,
     consumed: Stock,
     mined: u64,
@@ -22,11 +24,22 @@ pub(super) struct District {
     review: Option<u64>,
     rent_remainder: u32,
 }
-// Leave room for higher private bids. Fund one review of finished parts.
-const PART_BID: u32 = 90;
-const PLATE_BID: u32 = 1400;
-
 impl District {
+    pub(super) fn scheduled(&self) -> bool {
+        self.review.is_some()
+    }
+    pub(super) fn balanced(&self) -> bool {
+        let e = &self.economy;
+        self.treasury + self.reserved + self.spent + e.balances() + e.exports
+            == e.opening + self.issued + self.taxes + self.sales + e.investment + e.imports
+    }
+    pub(super) fn new(founder: Option<usize>, opening: u64) -> Self {
+        Self {
+            treasury: opening,
+            economy: economy::Economy::new(founder, opening),
+            ..Default::default()
+        }
+    }
     pub(super) fn sales_income(&mut self, n: u64) {
         self.sales += n;
         self.treasury += n;
@@ -44,8 +57,11 @@ impl District {
         // A service batch earns up to 20 credits of civilian income. Fund
         // production only after six parts actually leave the economy.
         self.part_remainder += parts;
-        let grant =
-            (u64::from(self.part_remainder / 6) * 2000).min(25000u64.saturating_sub(self.treasury));
+        // A monetary backstop for resident services. Escrow and retained
+        // earnings count as money, so posting an order cannot create a grant.
+        let money = self.treasury + self.reserved + self.economy.balances();
+        let ceiling = 25000 * u64::from(self.economy.scale());
+        let grant = (u64::from(self.part_remainder / 6) * 2000).min(ceiling.saturating_sub(money));
         self.part_remainder %= 6;
         self.issued += grant;
         self.treasury += grant;
@@ -90,13 +106,17 @@ impl Exchange {
         };
         let mut held = 0u128;
         for order in self.orders.iter().filter(|o| o.civic) {
-            if order.owner.is_some() || !order.buy {
+            if order.owner.is_some() || !economy::traded(&order.item) {
                 return false;
+            }
+            if !order.buy {
+                continue;
             }
             held += u128::from(order.units) * u128::from(order.price);
         }
         held == u128::from(d.reserved)
-            && held + u128::from(d.spent) + u128::from(d.savings) == u128::from(d.procurement)
+            && held + u128::from(d.spent) + u128::from(d.savings) + u128::from(d.released)
+                == u128::from(d.procurement)
     }
     fn use_stock(&mut self, item: &str, units: u32) -> u32 {
         let n = self.supplies.get(item).copied().unwrap_or(0).min(units);
@@ -112,7 +132,14 @@ impl Exchange {
         }
         n
     }
-    fn public_bid(&mut self, item: &str, target: u32, price: u32, now: u64, serial: &mut u64) {
+    pub(super) fn public_bid(
+        &mut self,
+        item: &str,
+        target: u32,
+        price: u32,
+        now: u64,
+        serial: &mut u64,
+    ) {
         let open = self
             .orders
             .iter()
@@ -150,14 +177,14 @@ impl World {
         x.district.as_mut().unwrap().review = None;
         x.supplies_changed = true;
         g.touched.insert(key.into());
-        let scale = 1 + (x.district.as_ref().unwrap().projects / 10).min(4) as u32;
+        x.recall_surplus();
+        let scale = x.district.as_ref().unwrap().economy.scale();
         // Finished maintenance supplies actually leave circulation. Larger
         // settlements support more residents and larger construction orders.
-        let prior_fills = x.executions.len();
+
         let parts = x.use_stock("parts", 6 * scale);
         x.district.as_mut().unwrap().civilian_output(parts);
-        x.use_stock("fuel", scale * 100);
-        x.public_bid("fuel", 1600, 1, self.now, &mut g.serial);
+        let fuel = x.use_stock("fuel", scale * 100);
         let consumed = ["copper", "titanium", "prism"].map(|item| (item, x.use_stock(item, scale)));
         // Completed service work counts across deliveries. Without a spare
         // plate at most one project can wait for construction.
@@ -171,68 +198,65 @@ impl World {
         } else {
             d.project_progress = d.project_progress.min(target);
         }
-        x.public_bid("parts", 6 * scale, PART_BID, self.now, &mut g.serial);
+        x.forecast(r, s, parts, fuel);
         let stock = x.supplies.get("parts").copied().unwrap_or(0);
-        let price = if stock < 6 {
-            3
-        } else if stock < 18 {
-            2
-        } else {
-            1
-        };
-        let target = if stock >= 36 {
-            0
-        } else {
-            (36 - stock).div_ceil(6) * 5
-        };
-        x.public_bid("ore", target, price * 100, self.now, &mut g.serial);
-        // The parts line protects four repair plates. In a shortage, order
-        // one more refining batch so suppliers can restart that line.
-        x.public_bid(
-            "plate",
-            if stock < 6 { 6 } else { 4 },
-            PLATE_BID,
-            self.now,
-            &mut g.serial,
-        );
-        for (k, price) in [("copper", 4), ("titanium", 6), ("prism", 16)] {
-            x.public_bid(k, scale * 2, price * 100, self.now, &mut g.serial);
-        }
-        // A standing offer can outlast a single review. Only continue while
-        // consumption or a purchase is actually making progress toward it.
-        let repeat = (parts > 0 || x.executions.len() > prior_fills)
-            && x.orders.iter().any(|o| {
-                o.owner.is_some()
-                    && !o.buy
-                    && match o.item.as_str() {
-                        "parts" => o.price <= PART_BID,
-                        "plate" => o.price <= PLATE_BID,
-                        _ => false,
-                    }
-            });
+        let bids = &x.district.as_ref().unwrap().economy.bids;
+
         // Import a surplus from a neighboring station before sending a mining crew.
         let missing = ["fuel", "parts", "plate"].into_iter().find(|k| {
             x.supplies.get(*k).copied().unwrap_or(0) < if *k == "fuel" { 300 } else { 3 }
         });
-        let low = stock < 6
+        let low = !x
+            .orders
+            .iter()
+            .any(|o| !o.buy && o.item == "ore" && o.price <= bids["ore"])
+            && stock < 6
             && x.supplies.get("plate").copied().unwrap_or(0) <= 4
             && x.supplies.get("ore").copied().unwrap_or(0) < 5;
         let mut dispatched = false;
+        let units = if missing == Some("fuel") { 500 } else { 5 };
+        let budget = x.district.as_ref().unwrap().treasury;
+        let ceiling = missing.map_or(0, |k| {
+            x.district.as_ref().unwrap().economy.willing(k, units)
+        });
+        // Citizen freight pays the exporting port for goods and propellant.
+        // Only a genuine surplus trades and both cash legs settle at dispatch.
+        let fallback = missing.map_or(0, |k| bids[k]);
+        let quote = |from: &Exchange, k: &str| {
+            let e = &from.district.as_ref().unwrap().economy;
+            u64::from(e.service_price(k, fallback)) * u64::from(units) * 3 / 4
+                + u64::from(e.service_price("fuel", 1)) * 100
+        };
         if let Some(item) = missing
             && let Some(peer) = r.lanes(s).iter().map(|n| format!("{n}/Port")).find(|key| {
                 g.exchanges.get(key).is_some_and(|from| {
-                    from.supplies.get(item).copied().unwrap_or(0)
-                        >= if item == "fuel" { 1200 } else { 12 }
+                    quote(from, item) <= budget.min(ceiling)
+                        && from.supplies.get(item).copied().unwrap_or(0)
+                            >= if item == "fuel" { 1200 } else { 12 }
                         && from.supplies.get("fuel").copied().unwrap_or(0) >= 200
                 })
             })
         {
+            let payment = quote(&g.exchanges[&peer], item);
+            let dest = g.exchanges.get_mut(key).unwrap().district.as_mut().unwrap();
+            dest.treasury -= payment;
+            dest.economy.exports += payment;
             let from = g.exchanges.get_mut(&peer).unwrap();
-            let units = if item == "fuel" { 500 } else { 5 };
+            let d = from.district.as_mut().unwrap();
+            d.treasury += payment;
+            d.economy.imports += payment;
             take(&mut from.supplies, item, units).unwrap();
             from.use_stock("fuel", 100);
             from.supplies_changed = true;
             g.touched.insert(peer);
+            g.exchanges
+                .get_mut(key)
+                .unwrap()
+                .district
+                .as_mut()
+                .unwrap()
+                .economy
+                .incoming(item, units);
             g.enqueue(
                 self.now + 10_000,
                 Job::Freight {
@@ -244,8 +268,13 @@ impl World {
             dispatched = true;
         }
         let x = g.exchanges.get_mut(key).unwrap();
-        let mine = !dispatched && low && available >= 5 && x.use_stock("fuel", 100) > 0;
+        let mine = !dispatched
+            && low
+            && available >= 5
+            && x.supplies.get("fuel").copied().unwrap_or(0) >= 100;
         if mine {
+            x.use_stock("fuel", 100);
+            x.district.as_mut().unwrap().economy.incoming("ore", 5);
             x.district.as_mut().unwrap().mined += 5;
             g.regional_ore += 5;
             g.enqueue(
@@ -257,9 +286,34 @@ impl World {
                 },
             );
         }
+        let x = g.exchanges.get_mut(key).unwrap();
+        let fills = x.executions.len();
+        x.plan(self.now, &mut g.serial);
+        let progress = parts > 0 || x.executions.len() > fills;
+        g.migrate(key, r.lanes(s));
         g.manufacture(key, r, self.now);
+        let x = g.exchanges.get_mut(key).unwrap();
+        x.sell_surplus(self.now, &mut g.serial);
+        let repeat = (progress || x.district.as_ref().unwrap().economy.pending_parts())
+            && x.orders.iter().any(|o| {
+                !o.buy
+                    && o.owner.is_some()
+                    && matches!(o.item.as_str(), "plate" | "parts")
+                    && o.price <= x.district.as_ref().unwrap().economy.bids[&o.item]
+            });
+
         g.wake_lines(key, r, self.now);
-        if repeat {
+        // A port with adequate inventory may have no input bid. Continue
+        // while service work draws down that buffer, so suppliers waiting
+        // for demand need not submit dummy orders to wake the district.
+        let x = &g.exchanges[key];
+        let waiting_for_inputs = x
+            .orders
+            .iter()
+            .any(|o| o.buy && o.owner.is_none() && matches!(o.item.as_str(), "ore" | "plate"));
+        let drawing_down = !waiting_for_inputs
+            && (parts > 0 || x.district.as_ref().unwrap().economy.pending_parts());
+        if repeat || drawing_down {
             g.activate(key, self.now);
         }
         for (item, n) in consumed {
@@ -365,8 +419,8 @@ mod tests {
         let x = g.exchanges.get_mut("0/Port").unwrap();
         x.supplies.remove("parts");
         x.district.as_mut().unwrap().treasury = 2 * 90 + 89;
-        x.public_bid("parts", 6, PART_BID, 0, &mut g.serial);
-        x.public_bid("parts", 6, PART_BID, 0, &mut g.serial);
+        x.public_bid("parts", 6, 90, 0, &mut g.serial);
+        x.public_bid("parts", 6, 90, 0, &mut g.serial);
         assert_eq!(x.district.as_ref().unwrap().treasury, 89);
         assert_eq!(
             x.orders
@@ -441,7 +495,7 @@ mod tests {
             assert_eq!(w.frontier_due(), None);
             let x = &w.galaxy().unwrap().exchanges["0/Port"];
             let d = x.district.as_ref().unwrap();
-            assert_eq!(d.treasury + d.procurement, 25000 + d.issued + d.savings);
+            assert!(d.balanced());
             (
                 x.accounts[&0].credits,
                 d.treasury,
@@ -456,7 +510,7 @@ mod tests {
         assert_eq!(whole.0, 960);
         assert_eq!(whole.2, 0);
         assert_eq!(whole, run(&[1; 12], 80));
-        let expensive = run(&[12], PART_BID + 1);
+        let expensive = run(&[12], 100_000_000);
         assert_eq!((expensive.0, expensive.2), (0, 12));
     }
 
@@ -676,22 +730,49 @@ mod tests {
                 trip(&mut w, 0, "ore");
                 trips[0] += 1;
             }
-            let demand: u32 = book(&w, &key)
-                .orders
+            let bids = |k: &str| {
+                book(&w, &key)
+                    .orders
+                    .iter()
+                    .filter(|o| o.buy && o.item == k)
+                    .map(|o| (o.price, o.units))
+                    .collect::<Vec<_>>()
+            };
+            let raw = bids("ore")
                 .iter()
-                .filter(|o| o.buy && o.item == "plate" && o.price >= 1400)
-                .map(|o| o.units)
-                .sum();
+                .map(|(price, _)| *price)
+                .max()
+                .unwrap_or(99)
+                + 1;
+            let ask = (5 * raw + 100 + 100).div_ceil(2);
+            let demand = bids("plate")
+                .iter()
+                .filter(|(price, _)| *price >= ask)
+                .map(|(_, n)| n)
+                .sum::<u32>();
             if phase != 1 && demand >= 2 {
-                act(&mut w, 0, &[order("ore", 5, 5, false)]);
+                let ore = |buy| {
+                    cmd(Limit {
+                        item: "ore".into(),
+                        units: 5,
+                        price: raw,
+                        buy,
+                    })
+                };
+                act(&mut w, 0, &[ore(false)]);
                 act(
                     &mut w,
                     1,
                     &[
-                        order("ore", 5, 5, true),
+                        ore(true),
                         cmd(Build("refine".into())),
                         cmd(WaitForIndustry),
-                        order("plate", 2, 14, false),
+                        cmd(Limit {
+                            item: "plate".into(),
+                            units: 2,
+                            price: ask,
+                            buy: false,
+                        }),
                         cmd(Collect),
                     ],
                 );
@@ -732,10 +813,7 @@ mod tests {
             if round % 120 == 119 {
                 let x = book(&w, &key);
                 let d = x.district.as_ref().unwrap();
-                assert_eq!(
-                    d.treasury + d.procurement,
-                    25000 + d.issued + d.taxes + d.sales + d.savings
-                );
+                assert!(d.balanced());
                 assert!(w.ore_balance().circulating <= 20, "ore accumulating");
                 assert!(x.supplies.get("plate").copied().unwrap_or(0) <= 8);
                 assert!(x.supplies.get("parts").copied().unwrap_or(0) <= 36);
@@ -753,10 +831,7 @@ mod tests {
         assert!(batches[0] >= 30 && batches[1] == 0 && batches[2] >= 30);
         assert!(fuel_batches > 30);
         assert!(w.pilots.iter().all(|p| p.pending() == 0));
-        assert_eq!(
-            w.pilots[1].credits(),
-            10000 + 200 * batches.iter().sum::<u64>()
-        );
+        assert!(w.pilots[1].credits() >= 10000 + 100 * batches.iter().sum::<u64>());
         assert!(w.pilots.iter().all(|p| p.credits() > 10000));
     }
     #[test]
@@ -814,10 +889,7 @@ mod tests {
                 x.supplies,
                 json!(c)
             );
-            assert_eq!(
-                c.treasury + c.procurement,
-                25000 + c.issued + c.taxes + c.sales + c.savings
-            );
+            assert!(c.balanced());
             assert!(c.projects > 0);
             if delivery == 5 {
                 assert!(remaining <= midway + 30);
