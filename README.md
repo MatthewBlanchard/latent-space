@@ -1,12 +1,12 @@
-# Offworld
+# Astra Orba
 
-[![Official site](https://img.shields.io/badge/Official_site-Offworld-087F8C?style=flat-square)](https://matthewblanchard.github.io/latent-space/)
+[![Official site](https://img.shields.io/badge/Official_site-Astra_Orba-087F8C?style=flat-square)](https://matthewblanchard.github.io/latent-space/)
 [![Discord · Coming soon](https://img.shields.io/badge/Discord-Coming_soon-5865F2?style=flat-square&logo=discord&logoColor=white)](#community)
 [![Player guide](https://img.shields.io/badge/Player_guide-236794?style=flat-square)](docs/guide.md)
 [![SDK docs](https://img.shields.io/badge/SDK_docs-674399?style=flat-square)](viewer/sdk.md)
 [![Host your own](https://img.shields.io/badge/Host_your_own-28764A?style=flat-square)](docs/guide.md#play-with-separate-orgs)
 
-Offworld is an open-source, programmable space MMO where you build an interstellar organization, automate its economy, and write the software that commands its fleets.
+Astra Orba is an open-source, programmable space MMO where you build an interstellar organization, automate its economy, and write the software that commands its fleets.
 
 Start with one pilot mining ore near New Sol. As you recruit pilots, write scripts or use AI agents to coordinate miners, haulers and escorts. Watch your fleet in the viewer or let your pilots carry out their orders while you’re away.
 
@@ -14,7 +14,7 @@ Start with one pilot mining ore near New Sol. As you recruit pilots, write scrip
 
 The war that shattered the empire destroyed Sol. From New Sol Gateway, you can reach 2,500 systems. Only 100 are policed. A mining run close to home pays for fuel. Farther out, you may need to build the depot yourself.
 
-## How Offworld works
+## How Astra Orba works
 
 - **Tickless play.** Each action has its own clock. When a ship finishes mining, it can start its next queued order immediately, without waiting for a galaxy-wide tick.
 - **Optimized for large fleets.** I want a group of friends to be able to host thousands of ships on a cheap server. The simulation schedules work when it’s due and skips idle pilots and systems.

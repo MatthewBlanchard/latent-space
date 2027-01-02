@@ -17,7 +17,7 @@ document.querySelector("#signup").onclick = () =>
   );
 document.querySelector("#discord").onclick = () =>
   show(
-    "Offworld Discord",
+    "Astra Orba Discord",
     "The public invite is coming soon. In the meantime, share ideas and report bugs on GitHub.",
     "Visit GitHub issues ↗",
     repo + "/issues",
