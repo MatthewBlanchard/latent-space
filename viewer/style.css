@@ -61,9 +61,6 @@ header {
   font-weight: 600;
   letter-spacing: -0.6px;
 }
-.brand svg {
-  color: var(--accent);
-}
 .tools {
   background: #10161beb;
   border: 1px solid var(--line);
@@ -407,7 +404,7 @@ h3 {
     font-size: 15px;
     gap: 5px;
   }
-  .brand svg {
+  .brand img {
     width: 26px;
   }
   main {
@@ -478,7 +475,7 @@ header {
   position: relative;
   z-index: 1;
 }
-.brand svg {
+.brand img {
   width: 29px;
 }
 .tabs {
@@ -577,7 +574,7 @@ header {
   .section > h3:first-child {
     margin-inline: -12px;
   }
-  .brand svg {
+  .brand img {
     width: 24px;
   }
 }
@@ -630,7 +627,7 @@ header {
 #welcome::backdrop { background:#050a1126 }
 #welcome[open] { display:grid; align-items:safe center }
 .welcome-content { width:min(510px,84vw); margin:42px 0 42px 8vw }
-.welcome-content > svg { color:var(--accent); margin-left:-5px }
+.welcome-content > img { margin-left:-5px }
 #welcome-title { font:600 clamp(42px,5.7vw,78px)/1.1 system-ui,sans-serif; letter-spacing:-.055em; margin:12px 0 20px }
 #welcome p { font-size:clamp(17px,1.45vw,20px); color:#c1ccd3; max-width:43ch; margin:0 0 32px; line-height:1.55 }
 .welcome-actions { display:flex; gap:12px; flex-wrap:wrap }

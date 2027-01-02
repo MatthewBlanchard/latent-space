@@ -32,7 +32,7 @@ try {
   await launch(async url => {
     const root = new URL(url.replace(/^ws:/, "http:")).origin;
     const page = await (await fetch(root)).text();
-    assert.match(page, /<title>Offworld<\/title>/);
+    assert.match(page, /<title>Astra Orba<\/title>/);
     assert.match(page, /href="\/offworld-sdk\.zip"/);
     assert.match(page, /Ask an agent/);
     assert.match(page, /Download SDK/);

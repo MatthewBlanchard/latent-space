@@ -1,4 +1,4 @@
-# Astra Orba
+# <img src="site/mark.svg" width="36" alt=""> Astra Orba
 
 [![Official site](https://img.shields.io/badge/Official_site-Astra_Orba-087F8C?style=flat-square)](https://matthewblanchard.github.io/latent-space/)
 [![Discord · Coming soon](https://img.shields.io/badge/Discord-Coming_soon-5865F2?style=flat-square&logo=discord&logoColor=white)](#community)
