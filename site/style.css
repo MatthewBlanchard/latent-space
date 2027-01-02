@@ -75,7 +75,7 @@ i {
   border-radius: 50%;
 }
 h1 {
-  font-size: clamp(72px, 10vw, 180px);
+  font-size: clamp(60px, 8.3vw, 150px);
   font-weight: 600;
   line-height: 1;
   letter-spacing: -0.067em;
@@ -186,7 +186,7 @@ dialog p {
     padding: 40svh 0 6vh;
   }
   h1 {
-    font-size: 18vw;
+    font-size: 16vw;
   }
   p {
     max-width: 27em;
