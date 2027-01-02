@@ -3,6 +3,8 @@ import { updateRoster } from "./access.mjs";
 import { fleet } from "/examples/fleet.mjs";
 import { createMap } from "./map.mjs";
 import { tactical } from "./tactical.mjs";
+import { pages } from "./lists.mjs";
+const lists = { ships: pages("ships", 100), queue: pages("queue", 30), orders: pages("orders", 30) };
 const scope = tactical();
 document.getElementById("tactical").addEventListener("close", () => schedule(true));
 const $ = (id) => document.getElementById(id);
@@ -10,7 +12,9 @@ const esc = (v) =>
   String(v ?? "").replace(/[<>&"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const fmt = (v) => (typeof v === "string" ? v : stringifyJson(v));
 let queueIds = new Map();
+let accessDenied = false;
 let game,
+  view = "map",
   tab = "ships",
   id = 0,
   galaxy = true,
@@ -111,6 +115,23 @@ const colors = [
   "#7acada",
   "#5986e5",
 ];
+function marketOrders(point) {
+  const rows = point.market?.orders ?? [];
+  const orders = view === "market"
+    ? { rows, controls: "" }
+    : lists.orders.read(rows, id + "/" + point.id);
+  return section(
+    "Market orders",
+    orders.controls + (orders.rows
+      .map((o) =>
+        stat(
+          (o.buy ? "Bid · " : "Ask · ") + title(o.item),
+          o.units + " × " + formatCredits(o.price) + " cr",
+        ),
+      )
+      .join("") || note("No open orders")),
+  );
+}
 function places(s) {
   const point = s.pois.find((p) => p.id === focus),
     obs = s.intelligence;
@@ -161,19 +182,7 @@ function places(s) {
           .map(([id, line]) => stat(title(line.facility) + " · Pilot " + id,
             formatCredits(line.rent) + " cr · Level " + line.level))
           .join(""));
-      const orders = point.market?.orders ?? [];
-      html += section(
-        "Market orders",
-        orders
-          .slice(0, 30)
-          .map((o) =>
-            stat(
-              (o.buy ? "Bid · " : "Ask · ") + title(o.item),
-              o.units + " × " + formatCredits(o.price) + " cr",
-            ),
-          )
-          .join("") || note("No open orders"),
-      );
+      html += marketOrders(point);
     } else if (point.kind === "fuel_depot") {
       html += section("Fuel",
         stat("Available", point.stock + " / " + point.capacity) +
@@ -306,6 +315,8 @@ function shipPanel() {
       filter.toLowerCase(),
     ),
   );
+  const roster = lists.ships.read(rows, filter);
+  const queue = q.length ? lists.queue.read(q, pilot) : null;
   let html =
     '<div class="between"><h2>My ships</h2><small>' +
     ships.size +
@@ -316,8 +327,7 @@ function shipPanel() {
         '">'
       : "") +
     '<div class="list">' +
-    rows
-      .slice(0, 100)
+    roster.rows
       .map(
         ([i, v]) =>
           '<button class="row ' +
@@ -347,9 +357,8 @@ function shipPanel() {
           "</strong></button>",
       )
       .join("") +
-    "</div>";
-  if (rows.length > 100)
-    html += note("Showing 100 ships. Narrow the search to see more.");
+    "</div>" + roster.controls;
+  if (!rows.length) html += note("No matching ships.");
   if (!p) return html;
   return (
     html +
@@ -382,9 +391,8 @@ function shipPanel() {
       "Action queue · " + (shared ? p.pending : q.length),
       (p.paused ? note("Paused · " + fmt(p.failure ?? "Operator hold")) : "") +
         (q.length
-          ? '<ol class="queue">' +
-            q
-              .slice(0, 30)
+          ? queue.controls + '<ol class="queue" start="' + queue.start + '">' +
+            queue.rows
               .map((a) => "<li>" + esc(action(a)) + "</li>")
               .join("") +
             "</ol>"
@@ -466,14 +474,60 @@ function event(d) {
   if (!r?.motion) log.unshift([
     time(r?.at_ms ?? d.at_ms),
     (n !== undefined ? "Pilot " + n + " · " : "") + desc,
+    Boolean(r?.weapon || r?.encounter),
   ]);
   log.length = Math.min(100, log.length);
   schedule();
 }
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+function selectView(selected) {
+  view = selected.getAttribute("aria-controls");
+  for (const button of tabs) {
+    const active = button === selected;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    $(button.getAttribute("aria-controls")).hidden = !active;
+  }
+  $("toggle").hidden = view !== "map";
+  schedule();
+}
+tabs.forEach((button, index) => {
+  button.onclick = () => selectView(button);
+  button.onkeydown = (event) => {
+    const next = {
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    tabs[next].focus();
+    selectView(tabs[next]);
+  };
+});
+function report(s) {
+  if (view === "market") {
+    const station = s.pois.find(p => p.kind === "station");
+    return "<h1>" + esc(station?.name ?? s.name) + "</h1>" +
+      note("Select a system on the map to view its market.") +
+      (station ? marketOrders(station) : note("No station in this system."));
+  }
+  return "<h1>Battles</h1>" + section("Recent combat",
+    log.filter(([, , combat]) => combat)
+      .map(([t, v]) => stat(t, v)).join("") ||
+    note("No combat in recent fleet activity."));
+}
 function render() {
+  if (accessDenied) return;
   scope.update(game,ships);
   if (document.getElementById("tactical").open) return;
   const s = sys();
+  if (view !== "map") {
+    const html = s ? report(s) : note($("status").textContent);
+    if ($(view).innerHTML !== html) $(view).innerHTML = html;
+    return;
+  }
   if (!s) return;
   $("name").textContent = galaxy ? "Galaxy" : s.name;
   $("subtitle").textContent = galaxy
@@ -580,7 +634,12 @@ $("panel").oninput = (e) => {
 };
 document.onclick = (e) => {
   const data = e.target.closest("button")?.dataset ?? {};
-  if (data.scope !== undefined) scope.open(+data.scope);
+  if (data.page !== undefined) {
+    lists[data.page].move(Number(data.step));
+    const list = $("panel").querySelector(".list");
+    if (data.page === "ships" && list) list.scrollTop = 0;
+    schedule();
+  } else if (data.scope !== undefined) scope.open(+data.scope);
   else if (data.go !== undefined) go(+data.go);
   else if (data.poi) showPlace(data.poi);
   else if (data.pilot !== undefined) {
@@ -594,12 +653,15 @@ $("search").oninput = (e) => {
     result = $("matches");
   result.hidden = !q;
   if (!game || !q) return;
-  let list = [];
+  const list = [];
   for (const s of game.galaxy.systems) {
-    if (s.name.toLowerCase().includes(q) || String(s.id) === q)
-      list.push('<button data-go="' + s.id + '">' + esc(s.name) + "</button>");
-    if (list.length === 7) break;
+    const name = s.name.toLowerCase();
+    if (!name.includes(q) && String(s.id) !== q) continue;
+    const row = '<button data-go="' + s.id + '">' + esc(s.name) + "</button>";
+    if (String(s.id) === q || name === q) list.unshift(row);
+    else list.push(row);
   }
+  result.scrollTop = 0;
   result.innerHTML = list.join("") || note("No matching system");
 };
 $("search").onkeydown = (e) => {
@@ -664,10 +726,12 @@ function changed(fresh, changes, closed) {
   $("status").textContent = closed ? "Access denied" : fresh ? "Live · Org " + game.orgId : "Reconnecting";
   $("status").className = fresh ? "live" : "";
   if (closed) {
+    accessDenied = true;
     ships.clear();
     queues.clear();
     log = [];
     $("panel").replaceChildren();
+    $("market").textContent = $("battles").textContent = "Access denied";
     $("chart").hidden = true;
     $("matches").replaceChildren();
     $("name").textContent = "Disconnected";
@@ -698,7 +762,7 @@ function changed(fresh, changes, closed) {
     if (r?.motion) continue;
     const desc = r ? describeReceipt(r)
       : value.edit ? "Queue edited" : "Queue updated";
-    log.unshift([time(r?.at_ms ?? value.at_ms), "Pilot " + n + " · " + desc]);
+    log.unshift([time(r?.at_ms ?? value.at_ms), "Pilot " + n + " · " + desc, Boolean(r?.weapon || r?.encounter)]);
   }
   if (ships.size !== previousSize || changes.some(change => change.ready))
     updateRoster([...ships.keys()]);
@@ -709,7 +773,8 @@ if (shared) {
   game = fleet("ws://" + location.host + "/watch", location.hash.slice(1).split(":")[0], {
     onChange: changed,
     onFrame(frame) {
-      if (tab === "places" && frame.key === "intel/" + id) schedule();
+      if ((tab === "places" && frame.key === "intel/" + id) ||
+          (view === "market" && frame.key === "book/" + id + "/Port")) schedule();
     }
   });
   game.ready.catch(() => changed(false, [], true));

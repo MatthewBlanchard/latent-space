@@ -103,7 +103,7 @@ pub const TRIP: [Action; 7] = [
     Action::Sell,
 ];
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
 pub enum Failure {
     Frontier(String),
     InvalidLocation,
@@ -179,6 +179,16 @@ pub struct Pilot {
     deadline: Option<(u64, u64)>,
 }
 
+// A starter begins the account clock on its first order. A recruit records
+// the successful settlement time, even if it never receives an order.
+#[derive(PartialEq, Eq, Serialize, Deserialize, Debug, Clone, Copy, Default)]
+enum Enrollment {
+    #[default]
+    Idle,
+    Started(u64),
+    Hired(u64),
+}
+
 // Durable pilot state and result messages never serialize the pending FIFO.
 #[derive(PartialEq, Eq, Serialize, Deserialize, Debug, Clone)]
 struct PilotRecord {
@@ -186,6 +196,8 @@ struct PilotRecord {
     profile: Option<Box<frontier::Profile>>,
     #[serde(default)]
     org: usize,
+    #[serde(default)]
+    enrollment: Enrollment,
     place: Place,
     docked: bool,
     fuel: u32,
@@ -255,6 +267,7 @@ impl Pilot {
             record: PilotRecord {
                 profile: None,
                 org: 0,
+                enrollment: Enrollment::Idle,
                 queue_cursor: 0,
                 queue_end: 0,
                 place: Place::Port,
@@ -549,6 +562,9 @@ impl World {
             .queue_end
             .checked_add(actions.len() as u64)
             .ok_or("queue position overflow")?;
+        if p.record.enrollment == Enrollment::Idle {
+            p.record.enrollment = Enrollment::Started(self.now);
+        }
         p.record.revision += 1;
         p.queue.extend(actions.iter().cloned());
         if idle {

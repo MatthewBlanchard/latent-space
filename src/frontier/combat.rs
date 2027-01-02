@@ -213,11 +213,13 @@ mod tests {
     #[test]
     fn docking_breaks_lock_without_pausing_the_shooter() {
         let mut w = arena();
-        w.pilots[1]
-            .record
+        let founder = &mut w.pilots[1].record;
+        founder.ship = "burrower".into();
+        founder.credits += 2000;
+        founder
             .profile_mut()
             .freight
-            .insert("habitat".into(), 1);
+            .extend([("plate".into(), 8), ("circuit".into(), 4)]);
         w.frontier_action(1, &Command::EstablishStation).unwrap();
         w.submit(0, &[aim(Some(1)), Action::Fly(Place::Field)])
             .unwrap();

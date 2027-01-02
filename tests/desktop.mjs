@@ -6,8 +6,8 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 
-const cwd = mkdtempSync(tmpdir() + "/latent-");
-const exe = cwd + "/LatentSpace";
+const cwd = mkdtempSync(tmpdir() + "/offworld-");
+const exe = cwd + "/Offworld";
 const env = { PATH: process.env.PATH, XDG_DATA_HOME: cwd, AGENTIC_PORT: "0" };
 const run = (cmd, ...args) => execFileSync(cmd, args, { cwd, env, timeout: 90000 });
 async function launch(test) {
@@ -16,15 +16,15 @@ async function launch(test) {
   try {
     const lines = createInterface({ input: child.stderr });
     const [line] = await Promise.race([once(lines, "line"), done]);
-    assert.match(line, /^Latent Space ws:/);
-    await test(line.split(" ")[2]);
+    assert.match(line, /^Offworld ws:/);
+    await test(line.split(" ")[1]);
   } finally {
     child.kill();
     await done;
   }
 }
 try {
-  copyFileSync((process.env.CARGO_TARGET_DIR ?? "target") + "/steam-linux/LatentSpace", exe);
+  copyFileSync((process.env.CARGO_TARGET_DIR ?? "target") + "/steam-linux/Offworld", exe);
   const terms = run(exe, "--license").toString();
   assert.ok(terms.includes(readFileSync("LICENSE", "utf8")));
   assert.ok(terms.includes(readFileSync("sdk/LICENSE", "utf8")));
@@ -32,14 +32,16 @@ try {
   await launch(async url => {
     const root = new URL(url.replace(/^ws:/, "http:")).origin;
     const page = await (await fetch(root)).text();
+    assert.match(page, /<title>Offworld<\/title>/);
+    assert.match(page, /href="\/offworld-sdk\.zip"/);
     assert.match(page, /Ask an agent/);
     assert.match(page, /Download SDK/);
-    const zip = await fetch(root + "/latent-space-sdk.zip");
+    const zip = await fetch(root + "/offworld-sdk.zip");
     assert.match(zip.headers.get("content-disposition"), /attachment/);
     run(exe, "--export-sdk");
     assert.throws(() => run(exe, "--export-sdk"), /Unable to export/);
     const bytes = Buffer.from(await zip.arrayBuffer());
-    assert.deepEqual(bytes, readFileSync(cwd + "/latent-space-sdk.zip"));
+    assert.deepEqual(bytes, readFileSync(cwd + "/offworld-sdk.zip"));
     writeFileSync(cwd + "/download.zip", bytes);
     run("python3", "-m", "zipfile", "-e", "download.zip", "sdk");
     for (const path of ["LICENSE", "rust/LICENSE"]) {

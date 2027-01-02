@@ -46,9 +46,9 @@ static inline int ls_open(ls_client *c, const char *target) {
             root = getenv("HOME");
             suffix = "/.local/share";
         }
-        exe = (char *)"LatentSpace";
+        exe = (char *)"Offworld";
         if (root && root[0] == '/') {
-            int n = snprintf(link, sizeof link, "%s%s/latent-space/sdk-v1", root, suffix);
+            int n = snprintf(link, sizeof link, "%s%s/offworld/sdk-v1", root, suffix);
             struct stat st;
             if (n > 0 && (size_t)n < sizeof link && !lstat(link, &st)
                 && S_ISLNK(st.st_mode) && !access(link, X_OK)) exe = link;

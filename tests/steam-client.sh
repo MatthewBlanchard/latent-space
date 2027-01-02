@@ -20,17 +20,17 @@ exports = check_output(["nm","-D",sdk/"redistributable_bin/linux64/libsteam_api.
 names = re.findall(r"X\((\w+)\)", Path("viewer/steam.cpp").read_text())
 assert names and all(" SteamAPI_"+name+"\n" in exports for name in names)
 shim = CDLL(str(root/"shim.so"))
-shim.latent_init.argtypes=[c_void_p,c_size_t,c_uint32]
-shim.latent_init.restype=c_bool
-shim.latent_request.restype=c_bool
-shim.latent_poll.argtypes=[c_void_p,c_size_t]
+shim.offworld_init.argtypes=[c_void_p,c_size_t,c_uint32]
+shim.offworld_init.restype=c_bool
+shim.offworld_request.restype=c_bool
+shim.offworld_poll.argtypes=[c_void_p,c_size_t]
 image=(root/"fixture.so").read_bytes()
-assert shim.latent_init(image,len(image),123)
+assert shim.offworld_init(image,len(image),123)
 out=create_string_buffer(2560)
-assert shim.latent_request() and shim.latent_poll(out,len(out))==3
-assert out.raw[:3]==b"abc" and shim.latent_poll(out,len(out))==0
-shim.latent_cancel()
-assert shim.latent_request() and shim.latent_poll(out,len(out))<0
-shim.latent_cancel()
+assert shim.offworld_request() and shim.offworld_poll(out,len(out))==3
+assert out.raw[:3]==b"abc" and shim.offworld_poll(out,len(out))==0
+shim.offworld_cancel()
+assert shim.offworld_request() and shim.offworld_poll(out,len(out))<0
+shim.offworld_cancel()
 print("PASS SDK exports, embedded loader, callback ownership, cancellation and account change")
 PY

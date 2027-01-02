@@ -96,6 +96,10 @@ try {
   assert.equal(Object.values(home.intelligence.stock).reduce((a,b)=>a+b),belt.capacity);
   assert.ok(home.intelligence.live);
   assert.equal(home.discovery, undefined);
+  const jumps = a.galaxy.route(0, 2499).length - 1;
+  const destination = systems.get(2499);
+  assert.ok(systems.withinJumps(0, jumps).includes(destination));
+  assert.ok(!systems.withinJumps(0, jumps - 1).includes(destination));
   const near = systems.withinJumps("New Sol", 1);
   assert.deepEqual(
     near.map((s) => s.id),
