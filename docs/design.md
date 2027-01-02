@@ -44,7 +44,7 @@ No mission system is planned for the initial release. Player contracts and marke
 
 ## Ships and crew
 
-A pilot can own multiple ships and leave them at different stations. Each active ship has one pilot plus crew. Crew roles and fitting rules remain open. Cargo capacity is measured by volume and propulsion uses one universal fuel.
+A pilot can own multiple ships and leave them at different stations. Each active ship has one pilot plus crew. Crew roles remain open. The [ship fitting proposal](fitting.md) explores module budgets, defenses and industrial hulls. Cargo capacity is measured by volume and propulsion uses one universal fuel.
 
 Some endgame hulls are small by design. Give them top-tier roles where speed, signature or access matters. Carriers physically move embarked ships and their pilots together. An embarked ship cannot simultaneously operate at the departure station.
 
