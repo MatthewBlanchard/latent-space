@@ -8,6 +8,7 @@ type Point = (i32, i32);
 pub(super) struct Network {
     pub positions: Vec<Point>,
     pub lanes: Vec<Vec<u32>>,
+    pub names: Vec<String>,
     pub deep: Vec<bool>,
 }
 impl Rules {
@@ -219,6 +220,7 @@ impl Network {
         let positions = scatter(r);
         let mut chart = Self {
             lanes: vec![vec![]; positions.len()],
+            names: Vec::new(),
             deep: vec![true; positions.len()],
             positions,
         };
@@ -231,6 +233,7 @@ impl Network {
         let mut chart = Self::candidates(r);
         chart.thin_lanes(r);
         chart.place_patrols(r);
+        chart.names = r.chart_names(&chart.lanes);
         // Mark the inner 19 jumps once, using final lanes and ignoring wormholes.
         chart.deep[0] = false;
         let mut queue = std::collections::VecDeque::from([(0, 0)]);
@@ -655,6 +658,10 @@ mod tests {
                 }
             }
             assert!(!depth.contains(&usize::MAX));
+            let mut names = std::collections::HashSet::new();
+            for name in &graph.names {
+                assert!(names.insert(name.to_ascii_lowercase()), "{name}");
+            }
             for (i, &jumps) in depth.iter().enumerate() {
                 assert_eq!(graph.deep[i], jumps >= 20);
             }
