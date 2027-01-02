@@ -14,12 +14,12 @@ export function bindings(cwd, dataHome, reader, writer) {
   });
   save("Probe.csproj",`<Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
-    <ItemGroup><Compile Include="Program.cs" /><Compile Include="Offworld.cs" /></ItemGroup>
+    <ItemGroup><Compile Include="Program.cs" /><Compile Include="AstraOrba.cs" /></ItemGroup>
   </Project>`);
   save("Program.cs",`
 using System;
 using System.Text.Json;
-using var game = new Offworld(args[0]);
+using var game = new AstraOrba(args[0]);
 if (game.System(0).GetProperty("name").GetString() != "New Sol" ||
     game.Route(0, 0).GetArrayLength() != 1 ||
     game.Intel(2499).ValueKind != JsonValueKind.Null) throw new Exception();
@@ -28,9 +28,9 @@ Console.WriteLine(game.CanControl(0).GetBoolean()
     : game.InspectQueue(0));`);
   run("dotnet","build","Probe.csproj","--nologo","-p:NuGetAudit=false","-o","compiled-net");
   save("go/main.go",`package main
-import ("encoding/json"; "os"; "offworld.local/sdk/offworld")
+import ("encoding/json"; "os"; "astraorba.local/sdk/astraorba")
 func main() {
-    game,err := offworld.Open(os.Args[1])
+    game,err := astraorba.Open(os.Args[1])
     if err != nil { panic(err) }
     defer game.Close()
     lanes,err := game.Lanes(0)
@@ -54,7 +54,7 @@ func main() {
     assert.deepEqual(queue.entries,[]);
   }
   // Lose the first acknowledgement, then retry from independent controllers.
-  execFileSync(dataHome+"/offworld/sdk-v1",["--sdk",writer],{
+  execFileSync(dataHome+"/astraorba/sdk-v1",["--sdk",writer],{
     cwd,timeout:10000,stdio:["pipe","ignore","pipe"],
     input:JSON.stringify({method:"queue_many",args:[JSON.parse(batch)]})+"\n"
   });

@@ -10,9 +10,9 @@ import {promisify} from "node:util";
 import {connect} from "../examples/client.mjs";
 
 const run = promisify(execFile);
-const exe = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
+const exe = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/AstraOrba");
 const root = mkdtempSync(resolve("target/first trip "));
-const extract = cwd => execFileSync("python3", ["-m","zipfile","-e",root+"/offworld-sdk.zip","."], {cwd});
+const extract = cwd => execFileSync("python3", ["-m","zipfile","-e",root+"/astraorba-sdk.zip","."], {cwd});
 
 async function viewer(cwd, test) {
   const child = spawn(exe,["--headless"],{cwd,env:{XDG_DATA_HOME:cwd,AGENTIC_PORT:"0"}});
@@ -20,7 +20,7 @@ async function viewer(cwd, test) {
   try {
     const lines = createInterface({input:child.stderr});
     const [line] = await Promise.race([once(lines,"line"),done]);
-    assert.match(line,/^Offworld ws:/);
+    assert.match(line,/^AstraOrba ws:/);
     await test(line.split(" ")[1]);
   } finally {
     child.kill();

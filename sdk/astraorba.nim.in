@@ -13,8 +13,8 @@ proc openClient*(target: string): Client =
     var root = getEnv("XDG_DATA_HOME")
     if not root.isAbsolute:
       root = getEnv("HOME") / ".local" / "share"
-    let link = root / "offworld" / "sdk-v1"
-    exe = if link.isAbsolute and symlinkExists(link) and fileExists(link): link else: "Offworld"
+    let link = root / "astraorba" / "sdk-v1"
+    exe = if link.isAbsolute and symlinkExists(link) and fileExists(link): link else: "AstraOrba"
   let child = startProcess(exe, args = ["--sdk", target], options = {poUsePath})
   when defined(posix):
     # Later launches must not keep this session's stdin open after close().

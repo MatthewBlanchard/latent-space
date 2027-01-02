@@ -1,5 +1,5 @@
-use offworld::store::{Batch, COMMIT_LIMIT, EncodedSubmission, Store, Submission};
-use offworld::wire;
+use astraorba::store::{Batch, COMMIT_LIMIT, EncodedSubmission, Store, Submission};
+use astraorba::wire;
 use anyhow::{Result, ensure};
 use axum::{
     Router,
@@ -30,7 +30,7 @@ mod fleet;
 mod steam;
 pub(crate) mod viewer;
 
-type PendingEdit = (offworld::store::Edit, oneshot::Sender<Value>);
+type PendingEdit = (astraorba::store::Edit, oneshot::Sender<Value>);
 type Pending = (
     Vec<Batch>,
     oneshot::Sender<Vec<EncodedSubmission>>,
@@ -142,7 +142,7 @@ impl Server {
         }
         Ok(())
     }
-    async fn edit(&self, edit: offworld::store::Edit) -> Result<Value> {
+    async fn edit(&self, edit: astraorba::store::Edit) -> Result<Value> {
         let (tx, rx) = oneshot::channel();
         self.edits
             .send((edit, tx))
@@ -218,7 +218,7 @@ impl Server {
 enum Command {
     State {},
     InspectQueue { pilot: usize },
-    EditQueue { edit: offworld::store::Edit },
+    EditQueue { edit: astraorba::store::Edit },
     Catalog {},
     Star { system: u32 },
     Queue { batch: Batch },
@@ -497,7 +497,7 @@ pub fn run(
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 pub fn practice() -> Result<()> {
     let dir = tempfile::Builder::new()
-        .prefix("offworld-practice-")
+        .prefix("astraorba-practice-")
         .tempdir()?;
     let path = dir
         .path()
@@ -714,7 +714,7 @@ async fn serve_world(
         writeln!(output, "ws://{}/ws", listener.local_addr()?)?;
         output.flush()?;
     } else {
-        eprintln!("Offworld ws://{}/ws ({path})", listener.local_addr()?);
+        eprintln!("AstraOrba ws://{}/ws ({path})", listener.local_addr()?);
     }
     tokio::select! {
     _=async {
@@ -771,7 +771,7 @@ mod tests {
                 Batch {
                     pilot: 0,
                     request_id: "wake".into(),
-                    actions: vec![offworld::Action::Undock, offworld::Action::Dock],
+                    actions: vec![astraorba::Action::Undock, astraorba::Action::Dock],
                 },
             )
         })?;
@@ -879,7 +879,7 @@ mod tests {
                 .map(|n| Batch {
                     pilot: n % 2,
                     request_id: n.to_string(),
-                    actions: vec![offworld::Action::Undock],
+                    actions: vec![astraorba::Action::Undock],
                 })
                 .collect();
             let (tx, rx) = oneshot::channel();

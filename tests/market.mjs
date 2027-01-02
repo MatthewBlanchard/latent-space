@@ -20,7 +20,7 @@ tune("ships", (ships) => {
 tune("stations", ({ facilities }) => {
   for (const f of facilities) f.cycle_ms = f.id === "station_maintenance" ? 3000 : 200;
 });
-const env = { AGENTIC_BIN: "target/debug/offworld", AGENTIC_DATA: dir };
+const env = { AGENTIC_BIN: "target/debug/astraorba", AGENTIC_DATA: dir };
 const kit = "maintenance_kit";
 const purchase = { pilot: 0, request_id: "purchase", actions: [{ Buy: { item: kit, max_lot_credits: 1600 } }] };
 const results = new Map();

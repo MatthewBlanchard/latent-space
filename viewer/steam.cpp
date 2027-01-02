@@ -24,7 +24,7 @@ static HSteamPipe pipe_id;
 static uint64 account;
 static HAuthTicket handle;
 
-extern "C" void offworld_cancel() {
+extern "C" void astraorba_cancel() {
     std::lock_guard<std::recursive_mutex> lock(guard);
     if (handle) ISteamUser_CancelAuthTicket(user, handle);
     handle = 0;
@@ -32,14 +32,14 @@ extern "C" void offworld_cancel() {
 
 static void shutdown_client() {
     std::lock_guard<std::recursive_mutex> lock(guard);
-    offworld_cancel();
+    astraorba_cancel();
     Shutdown();
     user = nullptr;
 }
 
-extern "C" bool offworld_init(const unsigned char *image, size_t size, uint32 app) {
+extern "C" bool astraorba_init(const unsigned char *image, size_t size, uint32 app) {
     std::lock_guard<std::recursive_mutex> lock(guard);
-    const int fd = memfd_create("offworld-steam", MFD_CLOEXEC);
+    const int fd = memfd_create("astraorba-steam", MFD_CLOEXEC);
     if (fd < 0) return false;
     char path[64];
     snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
@@ -59,16 +59,16 @@ extern "C" bool offworld_init(const unsigned char *image, size_t size, uint32 ap
     return account && pipe_id;
 }
 
-extern "C" bool offworld_request() {
+extern "C" bool astraorba_request() {
     std::lock_guard<std::recursive_mutex> lock(guard);
-    offworld_cancel();
+    astraorba_cancel();
     if (!user) return false;
-    handle = ISteamUser_GetAuthTicketForWebApi(user, "offworld");
+    handle = ISteamUser_GetAuthTicketForWebApi(user, "astraorba");
     return handle != k_HAuthTicketInvalid;
 }
 
 // Zero means waiting. Negative means the original user or ticket is invalid.
-extern "C" int offworld_poll(unsigned char *out, size_t capacity) {
+extern "C" int astraorba_poll(unsigned char *out, size_t capacity) {
     std::lock_guard<std::recursive_mutex> lock(guard);
     if (!user) return -1;
     int result = 0;

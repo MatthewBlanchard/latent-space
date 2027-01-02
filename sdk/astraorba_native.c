@@ -1,12 +1,12 @@
 // Lua 5.4+, GNU C11. Use the same persistent child and launcher as C/C++.
-#include "offworld.h"
+#include "astraorba.h"
 #include <lua.h>
 #include <lauxlib.h>
 #include <math.h>
 
-#define CLIENT "offworld.client"
-#define OWNER "offworld.json"
-#define ARRAY "offworld.array"
+#define CLIENT "astraorba.client"
+#define OWNER "astraorba.json"
+#define ARRAY "astraorba.array"
 static char null_tag;
 
 static int close_client(lua_State *L) {
@@ -155,7 +155,7 @@ static int empty_array(lua_State *L) {
     return 1;
 }
 
-int luaopen_offworld_native(lua_State *L) {
+int luaopen_astraorba_native(lua_State *L) {
     luaL_checkversion(L);
     luaL_newmetatable(L, OWNER);
     lua_pushcfunction(L, release);

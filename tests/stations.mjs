@@ -19,7 +19,7 @@ writeFileSync(dir + "/stations.json", JSON.stringify({
   depot_repair_yard: { ore_per_repair: 10, cycle_ms: 150, funded_repairs: 2 },
 }));
 const running = server(dir + "/world.sqlite", {
-  AGENTIC_BIN: "target/debug/offworld",
+  AGENTIC_BIN: "target/debug/astraorba",
   AGENTIC_DATA: dir,
 });
 let client;

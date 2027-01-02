@@ -1,14 +1,14 @@
 <?php
-final class Offworld {
+final class AstraOrba {
     private $process;
     private array $pipes;
 
     public function __construct(string $target) {
         $dir = getenv('XDG_DATA_HOME') ?: '';
         if (!str_starts_with($dir, '/') && getenv('HOME')) $dir = getenv('HOME') . '/.local/share';
-        $link = $dir . '/offworld/sdk-v1';
+        $link = $dir . '/astraorba/sdk-v1';
         $found = str_starts_with($dir, '/') && is_link($link) && is_executable($link);
-        $exe = getenv('LATENT_CLIENT') ?: ($found ? $link : 'Offworld');
+        $exe = getenv('LATENT_CLIENT') ?: ($found ? $link : 'AstraOrba');
         $this->process = proc_open([$exe, '--sdk', $target],
             [['pipe', 'r'], ['pipe', 'w'], STDERR], $pipes);
         if (!is_resource($this->process)) throw new RuntimeException('SDK startup failed');

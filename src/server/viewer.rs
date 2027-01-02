@@ -16,14 +16,14 @@ pub(super) fn assets<S: Clone + Send + Sync + 'static>(entry: &str) -> Router<S>
             get(|| async { Html(include_str!("../../viewer/index.html")) }),
         )
         .route(
-            "/offworld-sdk.zip",
+            "/astraorba-sdk.zip",
             get(|| async {
                 (
                     [
                         (axum::http::header::CONTENT_TYPE, "application/zip"),
                         (
                             axum::http::header::CONTENT_DISPOSITION,
-                            "attachment; filename=offworld-sdk.zip",
+                            "attachment; filename=astraorba-sdk.zip",
                         ),
                     ],
                     SDK.as_slice(),

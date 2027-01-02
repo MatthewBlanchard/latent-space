@@ -1,6 +1,6 @@
 //! Compare the same ore traffic with and without ice and a profitable export route.
 mod fixture;
-use offworld::{
+use astraorba::{
     Action, Place, STARTER_TRIP, SingleCycle,
     store::{Batch, Store, Submission},
 };
@@ -63,7 +63,7 @@ fn main() -> anyhow::Result<()> {
                                     max_lot_credits: 1600,
                                 },
                                 Action::Undock,
-                                Action::Frontier(Box::new(offworld::frontier::Command::Jump(
+                                Action::Frontier(Box::new(astraorba::frontier::Command::Jump(
                                     1,
                                 ))),
                                 Action::Dock,
@@ -98,7 +98,7 @@ fn main() -> anyhow::Result<()> {
             depot["produced"]["maintenance_kit"],
             depot["used"]["maintenance_kit"],
             port["used"]["maintenance_kit"],
-            offworld::catalog::format_credits(sum("credits"))
+            astraorba::catalog::format_credits(sum("credits"))
         );
         drop(s);
         assert_eq!(Store::open(&path)?.state(), state);

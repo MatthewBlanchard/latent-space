@@ -23,8 +23,8 @@ else
     if [[ -z $client ]]; then
         root=${XDG_DATA_HOME:-}
         if [[ $root != /* && ${HOME:-} == /* ]]; then root=$HOME/.local/share; fi
-        link=$root/offworld/sdk-v1
-        client=Offworld
+        link=$root/astraorba/sdk-v1
+        client=AstraOrba
         if [[ $root == /* && -L $link && -x $link ]]; then client=$link; fi
     fi
     if [[ ${2:-} == --practice ]]; then

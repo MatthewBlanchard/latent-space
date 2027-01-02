@@ -1,6 +1,6 @@
 //! Linux benchmark only. Run via tests/systems.py. Each system has its own
 //! clock, scheduler, local pilot IDs, inventory, treasury, event log and WAL.
-use offworld::{
+use astraorba::{
     STARTER_TRIP,
     store::{Batch, Store, Submission},
 };
@@ -149,7 +149,7 @@ fn run(shards: &mut [System], spacing: u64, live: bool, start: Instant) -> Resul
     }
     #[cfg(feature = "scheduler-bench")]
     if std::env::var_os("WORKER_TREE").is_some() {
-        let mut tree = offworld::scheduler::WorkerTree::default();
+        let mut tree = astraorba::scheduler::WorkerTree::default();
         // All admissions precede the first undock. Facility work starts
         // after the trip horizon. Only pilot timers fire in this trace.
         while let Some(Reverse((at, org, i, local))) = jobs.pop() {

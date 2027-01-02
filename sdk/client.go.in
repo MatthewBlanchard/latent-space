@@ -1,5 +1,5 @@
-// Package offworld provides one synchronous SDK session per Client.
-package offworld
+// Package astraorba provides one synchronous SDK session per Client.
+package astraorba
 
 import (
     "encoding/json"
@@ -30,8 +30,8 @@ func open(target, token string) (*Client, error) {
     if exe == "" {
         dir := os.Getenv("XDG_DATA_HOME")
         if !filepath.IsAbs(dir) { dir = filepath.Join(os.Getenv("HOME"), ".local/share") }
-        link := filepath.Join(dir, "offworld/sdk-v1")
-        exe = "Offworld"
+        link := filepath.Join(dir, "astraorba/sdk-v1")
+        exe = "AstraOrba"
         if filepath.IsAbs(link) {
             if _, err := os.Readlink(link); err == nil {
                 if _, err := exec.LookPath(link); err == nil { exe = link }

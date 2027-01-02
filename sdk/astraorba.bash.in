@@ -1,28 +1,28 @@
 # Bash 5 and jq. One persistent session per shell.
-offworld_open() {
-    if [[ -n ${offworld_pid:-} || $# != 1 ]]; then return 2; fi
+astraorba_open() {
+    if [[ -n ${astraorba_pid:-} || $# != 1 ]]; then return 2; fi
     local dir=${XDG_DATA_HOME:-} exe=${LATENT_CLIENT:-}
     if [[ $dir != /* && ${HOME:-} == /* ]]; then dir=$HOME/.local/share; fi
-    local link=$dir/offworld/sdk-v1
+    local link=$dir/astraorba/sdk-v1
     if [[ -z $exe && $dir == /* && -L $link && -x $link ]]; then exe=$link; fi
-    coproc LATENT_PIPE { exec "${exe:-Offworld}" --sdk "$1"; }
-    offworld_pid=$LATENT_PIPE_PID
+    coproc LATENT_PIPE { exec "${exe:-AstraOrba}" --sdk "$1"; }
+    astraorba_pid=$LATENT_PIPE_PID
     local source=${LATENT_PIPE[0]} sink=${LATENT_PIPE[1]}
     # Duplicate the coprocess descriptors so command substitutions work.
-    exec {offworld_in}>&"$sink" {offworld_out}<&"$source"
+    exec {astraorba_in}>&"$sink" {astraorba_out}<&"$source"
     exec {sink}>&- {source}<&-
 }
 
-offworld_close() {
-    [[ -n ${offworld_pid:-} ]] || return 0
-    local pid=$offworld_pid
-    exec {offworld_in}>&- {offworld_out}<&-
-    unset offworld_in offworld_out offworld_pid
+astraorba_close() {
+    [[ -n ${astraorba_pid:-} ]] || return 0
+    local pid=$astraorba_pid
+    exec {astraorba_in}>&- {astraorba_out}<&-
+    unset astraorba_in astraorba_out astraorba_pid
     wait "$pid"
 }
 
-offworld_call() {
-    [[ -n ${offworld_pid:-} ]] || return 2
+astraorba_call() {
+    [[ -n ${astraorba_pid:-} ]] || return 2
     local method=$1 types=$2 request reply
     shift 2
     [[ ${#types} == "$#" ]] || return 2
@@ -30,7 +30,7 @@ offworld_call() {
         {method:$method, args:[$ARGS.positional | to_entries[] |
             .key as $i | if $types[$i:$i+1] == "s" then .value else .value|fromjson end]}
     ' -- "$@") || return 2
-    printf '%s\n' "$request" >&"$offworld_in" || return 1
-    IFS= read -r reply <&"$offworld_out" || return 1
+    printf '%s\n' "$request" >&"$astraorba_in" || return 1
+    IFS= read -r reply <&"$astraorba_out" || return 1
     jq -c 'if has("error") then error(.error) else .result end' <<<"$reply"
 }

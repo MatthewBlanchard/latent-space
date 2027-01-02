@@ -5,6 +5,6 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Offworld.cs" />
+    <Compile Include="../AstraOrba.cs" />
   </ItemGroup>
 </Project>

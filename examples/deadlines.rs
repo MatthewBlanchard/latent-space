@@ -1,5 +1,5 @@
 //! Isolate the pilot deadline index from the rest of the simulation.
-use offworld::scheduler::{Deadlines, Key};
+use astraorba::scheduler::{Deadlines, Key};
 use std::{
     cmp::Reverse,
     hint::black_box,
