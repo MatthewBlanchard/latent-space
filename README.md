@@ -1,6 +1,6 @@
 # Offworld
 
-Offworld is a multiplayer space game where you program your fleet. Write a script or ask an AI agent to fly your ships. The viewer shows what they’re doing, and the server keeps running their orders while you’re away.
+Offworld is an EVE-like multiplayer space game where you automate your pilots with scripts or AI agents. Watch your fleet in the viewer or let your pilots carry out their orders while you’re away.
 
 ![The galaxy map showing a 32-jump route from New Sol and a Kestrel’s mining queue](assets/galaxy.jpg)
 
