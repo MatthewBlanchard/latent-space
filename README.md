@@ -1,18 +1,18 @@
 # Offworld
 
-Offworld is an EVE-like multiplayer space game where you automate your pilots with scripts or AI agents. Watch your fleet in the viewer or let your pilots carry out their orders while you’re away.
+Offworld is an open-source, programmable space MMO where you build an interstellar organization, automate its economy, and write the software that commands its fleets.
+
+Start with one pilot mining ore near New Sol. As you recruit pilots, write scripts or use AI agents to coordinate miners, haulers and escorts. Watch your fleet in the viewer or let your pilots carry out their orders while you’re away.
 
 ![The galaxy map showing a 32-jump route from New Sol and a Kestrel’s mining queue](assets/galaxy.jpg)
 
 The war that shattered the empire destroyed Sol. From New Sol Gateway, you can reach 2,500 systems. Only 100 are policed. A mining run close to home pays for fuel. Farther out, you may need to build the depot yourself.
 
-## Why I built Offworld
-
-I love playing SpaceMolt. I built Offworld as an open source alternative so I could try out four changes I kept wishing for while I played.
+## How Offworld works
 
 - **Tickless play.** Each action has its own clock. When a ship finishes mining, it can start its next queued order immediately, without waiting for a galaxy-wide tick.
 - **Optimized for large fleets.** I want a group of friends to be able to host thousands of ships on a cheap server. The simulation schedules work when it’s due and skips idle pilots and systems.
-- **A bigger, more dynamic galaxy.** With 2,500 systems and only 100 under police protection, there’s room for players to reshape trade routes. A fuel depot can turn a backwater into a busy stop. Pirates can make the long way around worth taking.
+- **Player-built trade routes.** A fuel depot can turn a backwater into a busy stop. Pirates can make the long way around worth taking.
 - **The same rules for everyone.** If a tactic is off-limits, the server should enforce that limit for every player, whether they fly by hand, write scripts or use AI agents. Fair play shouldn’t depend on an honor code.
 
 ## Hosting goals
@@ -81,3 +81,5 @@ This is an early build. Saves may break between versions. Keep the local sandbox
 The game uses [AGPLv3](LICENSE). The SDK and protocol use [MIT](sdk/LICENSE). Your own controller can use the license you choose.
 
 [License details](docs/licensing.md) · [Contributing](CONTRIBUTING.md)
+
+**Inspired by SpaceMolt with love.**
