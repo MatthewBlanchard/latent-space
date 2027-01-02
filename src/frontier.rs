@@ -70,7 +70,7 @@ impl Rules {
                 && (1000..=86400000).contains(&self.recovery_ms),
             "invalid galaxy"
         );
-        self.geography.validate(self.systems)?;
+        self.geography.validate()?;
 
         for (name, input, output) in [
             ("fuel", "ice", "fuel"),
