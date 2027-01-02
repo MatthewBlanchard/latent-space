@@ -331,6 +331,7 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
         now,
         sequence,
         due: Default::default(),
+        spacing: None,
         weapons: Default::default(),
         pilots: vec![],
         catalog: serde_json::from_str(&catalog)?,

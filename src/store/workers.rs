@@ -193,6 +193,11 @@ pub(super) fn run(
         jobs.into_iter().map(simulate).collect::<Result<Vec<_>>>()?
     };
     results.sort_unstable_by_key(|v| v.0);
+    for (_, result) in &results {
+        if result.moved {
+            w.refresh_spacing(result.id);
+        }
+    }
     Ok(results.into_iter().map(|v| v.1).collect())
 }
 

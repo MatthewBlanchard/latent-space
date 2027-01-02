@@ -274,6 +274,9 @@ fn run_convoy(mut w: World, per: usize, orders: Orders, mode: Scan, save: bool) 
         }
         while w.next_due_ms() == Some(at) {
             let r = w.step().unwrap();
+            if r.motion {
+                continue;
+            }
             let shot = r.weapon.unwrap();
             let Aim::Pilot(j) = shot.target else {
                 unreachable!()

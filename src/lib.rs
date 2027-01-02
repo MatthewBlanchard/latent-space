@@ -393,6 +393,8 @@ pub struct World {
     sequence: u64,
     // The sequence breaks equal-deadline ties by scheduling order.
     due: Deadlines,
+    #[serde(skip)]
+    spacing: Option<frontier::combat::flight::Grid>,
     #[serde(default)]
     weapons: std::collections::BTreeSet<(u64, u64, usize)>,
     pilots: Vec<Pilot>,
@@ -473,6 +475,7 @@ impl World {
             now: 0,
             sequence: 0,
             due: Deadlines::default(),
+            spacing: None,
             weapons: Default::default(),
             pilots,
             field: catalog
@@ -693,6 +696,12 @@ impl World {
         } else {
             None
         };
+        if matches!(
+            action,
+            Action::Undock | Action::Fly(_) | Action::Dock | Action::Frontier(_)
+        ) {
+            self.refresh_spacing(id);
+        }
         let destroyed = encounter.is_some() && self.pilots[id].record.docked;
         self.pilots[id].record.pause_after |= destroyed;
         self.pilots[id].finish_action(&outcome, continuing);

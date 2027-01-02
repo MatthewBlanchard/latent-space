@@ -25,7 +25,7 @@ export function tactical() {
     <div class="t-body">
       <div class="t-space"><canvas id="combat-canvas" aria-label="Overhead combat radar"></canvas>
         <div class="t-label" id="range"></div>
-        <div class="t-key">Shaded sector · firing arc &nbsp; / &nbsp; Dotted line · velocity</div>
+        <div class="t-key">Sector · firing arc &nbsp; / &nbsp; Dots · velocity &nbsp; / &nbsp; Dashed ring · avoidance</div>
       </div>
       <div class="t-rail">
         <div class="t-heading">${training ? "Combat practice" : "Tactical view"}</div>
@@ -35,8 +35,9 @@ export function tactical() {
           <h3>Helm</h3>
           <div class="t-grid">${modes.map((m) => '<button data-mode="' + m + '">' + m + "</button>").join("")}</div>
           <label for="distance">Preferred distance <output id="meters">4,800 m</output></label>
-          <input id="distance" type="range" min="500" max="15000" step="100" value="4800">
-          <button id="coast">Cut thrust</button>
+          <input id="distance" type="range" min="200" max="15000" step="100" value="4800">
+          <div class="t-grid"><button id="coast">Cut thrust</button>
+          <button id="converge" title="Both ships approach to 200 m">Converge</button></div>
           <h3>Weapons</h3>
           <button id="engage">Engage</button>
           <small>Both pilots fire when in range and on bearing. You fly the Kestrel.</small>
@@ -49,7 +50,8 @@ export function tactical() {
   document.body.append(ui);
   const canvas = el("combat-canvas"),
     c = canvas.getContext("2d");
-  let game,
+  let hulls,
+    game,
     ships,
     pilot,
     opponent,
@@ -118,7 +120,7 @@ export function tactical() {
       <span>${hp} / ${max}</span><i><em style="width:${(100 * hp) / max}%"></em></i>
       <small>${p.docked ? "Destroyed" : (p.profile?.flight?.course?.mode ?? "Coasting") + " · " + Math.round(Math.hypot(b.vx, b.vy)) + " m/s · " + Math.round(b.heading / 1000) + "°"}</small></div>`;
   }
-  function position(id, b, now) {
+  function position(id, b, now, ship = ships.get(id)?.ship) {
     const dt = Math.max(0, now - b.at_ms) / 1000;
     let h = history.get(id);
     if (!h) {
@@ -127,7 +129,7 @@ export function tactical() {
     }
     const turn = radians(b.heading) - h.angle;
     h.angle += Math.atan2(Math.sin(turn), Math.cos(turn)) * 0.22;
-    return { x: b.x + b.vx * dt, y: b.y + b.vy * dt, b, h, id };
+    return { x: b.x + b.vx * dt, y: b.y + b.vy * dt, b, h, id, ship, hull: hulls?.[ship] };
   }
   function line(x, y, u, v, color, dash = []) {
     c.beginPath();
@@ -172,13 +174,13 @@ export function tactical() {
     if (!training)
       opponent = p.profile?.target ?? p.profile?.flight?.course?.target;
     const bodies = new Map();
-    for (const [id, loc] of live ? (intel.contacts ?? []) : []) {
+    for (const [id, loc, ship] of live ? (intel.contacts ?? []) : []) {
       if (place(loc) !== site) continue;
       const body =
         ships.get(id)?.profile?.flight?.body ??
         intel.tracks?.[id]?.[0] ??
         arrivalBody(id);
-      bodies.set(id, position(id, body, now));
+      bodies.set(id, position(id, body, now, ship));
     }
     for (const id of [pilot, opponent]) {
       const v = ships.get(id);
@@ -215,7 +217,15 @@ export function tactical() {
         : null);
     const ended = training && (!a || !b);
     const dist = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
-    const span = Math.max(13500, dist * 1.5),
+    // The largest local hull sets the symbol scale. World distances and
+    // avoidance rings still use meters, independent of symbol magnification.
+    let largest = 1;
+    for (const v of bodies.values())
+      largest = Math.max(largest, v.hull?.radius_m ?? 0);
+    const span =
+      a && b && bodies.size === 2
+        ? Math.max(1200, largest * 7, dist * 2.4)
+        : Math.max(13500, dist * 1.5),
       scale = Math.min(w, h) / span;
     const cx = a && b ? (a.x + b.x) / 2 : ((a ?? b)?.x ?? 0),
       cy = a && b ? (a.y + b.y) / 2 : ((a ?? b)?.y ?? 0);
@@ -342,7 +352,28 @@ export function tactical() {
       c.save();
       c.translate(x, y);
       c.rotate(v.h.angle);
-      const heavy = ships.get(v.id)?.ship === "atlas";
+      const heavy = v.ship === "atlas" || v.ship === "excavator";
+      const radius = (v.hull?.radius_m ?? 0) * scale;
+      const size = v.hull
+        ? Math.max(14, 26 * Math.sqrt(v.hull.radius_m / largest), radius)
+        : 17;
+      if (radius >= 14) {
+        c.beginPath();
+        c.arc(0, 0, radius, 0, tau);
+        c.strokeStyle = color + "66";
+        c.stroke();
+      }
+      const clearance = (v.hull?.avoidance_m ?? 0) * scale;
+      if (clearance > size + 2) {
+        c.beginPath();
+        c.arc(0, 0, clearance, 0, tau);
+        c.setLineDash([3, 5]);
+        c.strokeStyle = color + "88";
+        c.stroke();
+        c.setLineDash([]);
+      }
+      const factor = size / (typeof v.id === "string" ? 17 : heavy ? 22 : 19);
+      c.scale(factor, factor);
       c.shadowColor = color;
       c.shadowBlur = 10;
       c.fillStyle = color;
@@ -360,7 +391,7 @@ export function tactical() {
       c.fillStyle = color;
       c.font = "600 12px system-ui";
       c.textAlign = "center";
-      c.fillText(typeof v.id === "string" ? v.id : "Pilot " + v.id, x, y - 26);
+      c.fillText(typeof v.id === "string" ? v.id : "Pilot " + v.id, x, y - size - 7);
       c.textAlign = "start";
     }
     while (shots.length && time - shots[0].time > 550) shots.shift();
@@ -412,6 +443,13 @@ export function tactical() {
           send(pilot, [order("Orbit", opponent)]),
           send(opponent, [order("Orbit", pilot)]),
         ]);
+      } else if (e.target.id === "converge") {
+        el("distance").value = 200;
+        el("distance").oninput();
+        await Promise.all([
+          send(pilot, [order("Approach", opponent)]),
+          send(opponent, [order("Approach", pilot)]),
+        ]);
       } else if (e.target.id === "engage") {
         const firing = ships.get(pilot).profile.target != null;
         await Promise.all([
@@ -430,6 +468,7 @@ export function tactical() {
     event,
     clock,
     update(client, roster) {
+      if (game !== client || !hulls) hulls = client.galaxy.catalog()?.ships;
       game = client;
       ships = roster;
       if (system) system = game.galaxy.systems.get(system.id);

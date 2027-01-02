@@ -213,6 +213,14 @@ Distances are in meters, from 200 to 20,000 inclusive. Use any weapon target, in
 
 A movement-only receipt has `motion: true` and no action ID. Read `pilot.profile.flight` for the current course and body. Body coordinates are meters, velocities are m/s, and heading is clockwise in thousandths of a degree from positive x. Between updates project the last body at constant velocity from `at_ms`. A ship without a flight record starts at `arrivalBody(pilotId)` from the JavaScript galaxy module. Live intelligence includes `tracks[id]` as a body and damage pair for every moving or damaged contact. Orders and gun locks stay private.
 
+### Hull spacing
+
+Use **Converge** in combat practice to order both pilots to approach to 200 m. The Kestrel has an 80 m hull radius and the Atlas has a 196 m radius. Their combined hulls need 276 m. As they close, watch for dashed rings showing the avoidance zones. The viewer sizes symbols relative to the largest local hull and keeps small ships legible. Use the range readout for actual distance.
+
+Read `game.galaxy.catalog().ships[shipId].radius_m` and `avoidance_m` in the JavaScript client. Radius grows with the square root of hull mass up to 240 m. Avoidance extends to twice each hull radius. These apply equally to allies and enemies at the same place. Docked ships and fixed NPC objectives do not participate.
+
+Each active pilot checks the next second of travel, brakes inward motion and keeps lateral drift. If hulls overlap, lighter ships yield more. Contact causes no damage. This is soft spacing, so dense formations can temporarily overlap. Coasting pilots continue to check for contact while moving. Stationary pilots without orders stay asleep and act as obstacles until they move or fire.
+
 ### Wild hives
 
 Each wild belt can host one hive. Clearing it permanently secures that site against recolonization. A neighboring pirate scout can still visit its Port. The core is safe from all three factions.
