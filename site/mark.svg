@@ -1,21 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
   <title>Astra Orba</title>
   <defs>
-    <linearGradient id="rim" x2="0" y2="1">
-      <stop stop-color="#ffb459"/>
-      <stop offset=".47" stop-color="#fff0bd"/>
-      <stop offset="1" stop-color="#f08332"/>
-    </linearGradient>
+    <radialGradient id="halo">
+      <stop offset=".46" stop-color="#020306"/>
+      <stop offset=".51" stop-color="#441d0a"/>
+      <stop offset=".54" stop-color="#fff5ca"/>
+      <stop offset=".565" stop-color="#ffbe6b"/>
+      <stop offset=".625" stop-color="#ed782c" stop-opacity=".65"/>
+      <stop offset=".76" stop-color="#d75814" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#b23e07" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="light">
+      <stop stop-color="#fff7d4"/>
+      <stop offset=".4" stop-color="#ffb95a" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#ff6919" stop-opacity="0"/>
+    </radialGradient>
     <linearGradient id="disk">
-      <stop stop-color="#f99139"/>
-      <stop offset=".42" stop-color="#fff4c7"/>
-      <stop offset="1" stop-color="#ffab44"/>
+      <stop stop-color="#fa771b" stop-opacity="0"/>
+      <stop offset=".17" stop-color="#ffb757"/>
+      <stop offset=".38" stop-color="#fffadd"/>
+      <stop offset=".7" stop-color="#ffce84"/>
+      <stop offset="1" stop-color="#eb681a" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <g transform="rotate(-18 32 32)">
-    <circle cx="32" cy="32" r="19" fill="#070a0d" stroke="url(#rim)" stroke-width="3"/>
-    <path fill="url(#rim)" d="M6 32C12 30 9 7 32 7S52 30 58 32L51 32A19 19 0 0 0 13 32Z"/>
-    <path fill="url(#disk)" d="M0 34Q20 28 64 32Q44 39 0 34Z"/>
-    <path fill="#ff943e" d="M5 38Q14 38 22 43Q13 40 5 38M59 28Q50 28 42 23Q51 26 59 28"/>
+  <g transform="rotate(-15 50 50)">
+    <circle cx="50" cy="50" r="48" fill="url(#halo)"/>
+    <circle cx="50" cy="50" r="26" fill="none" stroke="#ffda91" stroke-width="1.7"/>
+    <ellipse cx="50" cy="52" rx="51" ry="8" fill="url(#light)" opacity=".42"/>
+    <ellipse cx="50" cy="52" rx="51" ry="1.65" fill="url(#disk)"/>
+    <g fill="none" stroke="url(#disk)">
+      <path d="M0 52Q50 52.1 100 52" stroke-width="1.4"/>
+      <path d="M0 52Q26 62 100 52" stroke-width=".9" opacity=".75"/>
+      <path d="M0 52Q22 67 100 52" stroke-width=".6" opacity=".46"/>
+      <path d="M0 52C26 49 15 20 50 20S75 49 100 52" stroke-width="1" opacity=".55"/>
+      <path d="M0 52C23 48 13 16 50 16S76 48 100 52" stroke-width=".6" opacity=".36"/>
+    </g>
   </g>
 </svg>
