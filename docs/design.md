@@ -236,7 +236,7 @@ These are proposed engineering targets. Measure server overhead separately from 
 
 The [mixed fleet benchmark](benchmarks.md#mixed-fleet-benchmark) runs mining, travel, trading, manufacturing and pirate combat together. Local 500- and 10,000-pilot waves passed the settlement and restart checks. The [live 100 versus 100 battle](benchmarks.md#live-fleet-battle-and-reconnect-surge) also ran with delayed observers and 100 reconnecting controllers. The [durable burst benchmark](benchmarks.md#durable-fleet-bursts-and-transport-overhead) measures synchronized admissions separately from action delivery and paced TLS traffic.
 
-The [repeated mixed fleet benchmark](benchmarks.md#repeated-mixed-fleet-benchmark) keeps one world and all subscriptions open across waves, audits settlement after restart and reports retained SQLite pages. Two local 10,000-pilot waves passed the settlement audit under both submission schedules.
+The [repeated mixed fleet benchmark](benchmarks.md#repeated-mixed-fleet-benchmark) keeps one world and all subscriptions open across waves, audits settlement after restart and reports retained SQLite pages. The [compact replay storage comparison](benchmarks.md#compact-replay-storage-and-paced-admission) covers write volume, checkpointing and receipt latency on populated queues.
 
 The hosting target remains unverified. For local estimates, start with 2 vCPUs and 4 GiB of RAM. Verify on a VPS and record the plan, region, disk capacity and included transfer. Project 30 days of outbound traffic and retained storage from the soak test, accounting for checkpoints and retention. Include required storage and transfer overages in the monthly cost. Report the cost alongside these release tests.
 

@@ -1,6 +1,6 @@
 // Linux and Node 24, with a release fleet-bench server. Emit one JSON line per wave.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { hash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, readFileSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,6 +10,8 @@ import { routes, prepare, verify } from "./soak-plans.mjs";
 import { bandwidth } from "./bandwidth.mjs";
 import { tlsMeter } from "./tls-meter.mjs";
 const meter = bandwidth();
+const requestIds = process.env.REQUEST_IDS ?? "shared";
+assert.ok(["shared", "unique"].includes(requestIds));
 const crash = process.argv.includes("--crash");
 let relay;
 let accounted = 0;
@@ -48,6 +50,7 @@ const peak = { pilots: 0, actions: 0 };
 const clock = () => performance.now();
 function measure() {
   const stat = sample(host);
+  const io = readFileSync("/proc/" + host.pid + "/io", "utf8");
   return {
     ...stat,
     inbound,
@@ -58,11 +61,10 @@ function measure() {
           /VmRSS:\s+(\d+)/,
         )[1],
       ) / 1024,
-    writes: Number(
-      readFileSync("/proc/" + host.pid + "/io", "utf8").match(
-        /^write_bytes: (\d+)/m,
-      )[1],
-    ),
+    writes: Number(io.match(/^write_bytes: (\d+)/m)[1]),
+    // Includes non-file writes. Useful for comparing write calls on tmpfs
+    // where Linux reports no physical writes. Never substitute for write_bytes.
+    writeChars: Number(io.match(/^wchar: (\d+)/m)[1]),
     size: ["", "-wal"].reduce(
       (s, x) => s + (statSync(path + x, { throwIfNoEntry: false })?.size ?? 0),
       0,
@@ -173,8 +175,13 @@ async function runWave(wave) {
     finished: 0,
     done: Promise.withResolvers(),
   });
+  // Generate reproducible SDK-shaped IDs outside the admission timer.
+  const ids = requestIds === "unique"
+    ? Array.from({ length: pilots }, (_, i) => hash("sha256", wave + "/" + i).slice(0, 32))
+    : null;
   const before = measure(),
-    receipt = [];
+    receipt = [],
+    stages = [];
   const between = meter.take(before.outbound - accounted);
   let lower = -Infinity,
     upper = Infinity;
@@ -189,13 +196,15 @@ async function runWave(wave) {
       return {
         pilot,
         actions: plans[pilot].actions,
-        request_id: "wave-" + wave,
+        request_id: ids?.[pilot] ?? "wave-" + wave,
       };
     });
     const t = clock();
     const replies = await c.queueMany(batches);
     const end = clock();
     receipt.push(end - t);
+    const at = replies[0].accepted.at_ms / rate;
+    stages.push({ before: at - t, after: end - at });
     if (crash) retry[org] = { batches, replies };
     assert.equal(replies.length, 100);
     for (const [j, { accepted: r }] of replies.entries()) {
@@ -273,6 +282,7 @@ async function runWave(wave) {
       rssMiB: end.rssMiB,
       peak,
       written: end.writes - before.writes,
+      writeChars: end.writeChars - before.writeChars,
       growth: end.size - before.size,
       size: end.size,
       inbound: end.inbound - before.inbound,
@@ -281,6 +291,11 @@ async function runWave(wave) {
       between,
       backlog,
       receiptMs: percentiles(receipt),
+      // Bound each leg with the same inter-clock interval as action delivery.
+      // Before includes transport and batching. After includes catch-up, the
+      // durable write and the SDK return path. These percentiles do not add.
+      toWriterUpperMs: percentiles(stages.map(s => s.before + upper + 1 / rate)),
+      fromWriterUpperMs: percentiles(stages.map(s => s.after - lower + 1 / rate)),
       clockUncertaintyMs: upper - lower + 1 / rate,
       activity,
     }),
@@ -308,6 +323,7 @@ benchmark: try {
       spread,
       rate,
       reserve,
+      requestIds,
       hours,
       syncBytes: start.outbound,
       traffic: meter.take(start.outbound),
@@ -350,8 +366,13 @@ benchmark: try {
       .all()
       .map(({ name, bytes }) => [name, bytes]),
   );
-  const history = db.prepare("SELECT count(*) n FROM events").get().n;
-  assert.ok(history > 0 && history <= 100000);
+  const { cursor } = db.prepare("SELECT cursor FROM clock").get();
+  const history = Math.min(100000, cursor);
+  const { stored, firstSpan } = db.prepare(
+    "SELECT sum(span) stored, (SELECT span FROM events ORDER BY id LIMIT 1) firstSpan FROM events",
+  ).get();
+  // Only the oldest block can straddle the exact visible cutoff.
+  assert.ok(history > 0 && stored >= history && stored - history < firstSpan);
   assert.ok(pages.receipts > 0 && pages.events > 0);
   db.close();
   assert.equal(receipts, pilots * wave);
@@ -376,6 +397,7 @@ benchmark: try {
       rssMiB: end.rssMiB,
       peak,
       written: end.writes - start.writes,
+      writeChars: end.writeChars - start.writeChars,
       growth: end.size - start.size,
       inbound: end.inbound - start.inbound,
       outbound: end.outbound - start.outbound,

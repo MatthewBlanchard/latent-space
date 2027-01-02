@@ -1,8 +1,11 @@
 //! Single writer. Readers only observe committed state through the server lock.
 use crate::wire;
 mod burst;
+mod checkpoint;
 mod controls;
 mod extraction;
+mod history;
+mod pilot_blocks;
 mod schema;
 mod workers;
 pub use controls::{Change, Edit};
@@ -40,13 +43,60 @@ pub enum Submission<T = Value> {
 
 pub type EncodedSubmission = Submission<Vec<u8>>;
 
+// Cluster shared fleet keys together. SDK-generated keys are random, so
+// keep those local to a pilot instead. SQLite compares BLOBs separately
+// from TEXT, including text with embedded NULs. The full pilot column is
+// always part of the primary key. The prefix only affects locality.
+enum ReceiptKey<'a> {
+    Text(&'a str),
+    Packed([u8; 20]),
+}
+
+fn receipt_key(pilot: usize, id: &str) -> ReceiptKey<'_> {
+    if id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        let mut key = [0; 20];
+        key[..4].copy_from_slice(&(pilot as u32).to_be_bytes());
+        key[4..].copy_from_slice(&u128::from_str_radix(id, 16).unwrap().to_be_bytes());
+        ReceiptKey::Packed(key)
+    } else {
+        ReceiptKey::Text(id)
+    }
+}
+
+impl rusqlite::ToSql for ReceiptKey<'_> {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        match self {
+            Self::Text(text) => text.to_sql(),
+            Self::Packed(bytes) => bytes.as_slice().to_sql(),
+        }
+    }
+}
+
+// Receipt plans are immutable and outlive queue and event pruning.
+// Use exact action equality, including any spelling preserved on replay.
+#[derive(Default)]
+struct RecentPlans(std::collections::VecDeque<(Vec<Action>, i64, Vec<u8>)>);
+
+impl RecentPlans {
+    // Only keep large plans for adjacent submissions in the same group.
+    fn drop_large_front(&mut self) {
+        if self
+            .0
+            .front()
+            .is_some_and(|(_, _, bytes)| bytes.len() > 4096)
+        {
+            self.0.pop_front();
+        }
+    }
+}
+
 struct Admission<'a, 'b> {
-    last_actions: Option<(&'b [Action], i64, Vec<u8>)>,
+    plans: &'b mut RecentPlans,
     plan: rusqlite::CachedStatement<'a>,
     prior: rusqlite::CachedStatement<'a>,
-    pilot: rusqlite::CachedStatement<'a>,
     append: rusqlite::CachedStatement<'a>,
-    event: rusqlite::CachedStatement<'a>,
+    db: &'a Connection,
+    history: history::History,
     receipt: rusqlite::CachedStatement<'a>,
 }
 
@@ -121,6 +171,8 @@ type ExchangeListener = Box<dyn FnMut(Vec<ExchangeUpdate>, Vec<SensorUpdate>) + 
 type Listener = Box<dyn FnMut(&mut Vec<CommittedResult>) + Send>;
 
 pub struct Store {
+    plans: RecentPlans,
+    checkpoints: Option<checkpoint::Checkpoints>,
     chart: std::sync::OnceLock<(String, axum::body::Bytes)>,
     sensors: crate::frontier::geography::Sensors,
     listener: Option<Listener>,
@@ -141,12 +193,20 @@ impl Store {
     }
     pub fn open_world(path: impl AsRef<Path>, bundled: bool) -> Result<Self> {
         let mut db = Connection::open(path)?;
+        db.pragma_update(None, "page_size", schema::PAGE_SIZE)?;
         db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=4096;",
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-16384;",
+        )?;
+        db.pragma_update(
+            None,
+            "wal_autocheckpoint",
+            16 * 1024 * 1024 / schema::PAGE_SIZE,
         )?;
         schema::initialize(&mut db, &[], bundled, None)?;
         let (world, cursor) = schema::load(&db)?;
         let mut store = Self {
+            plans: RecentPlans::default(),
+            checkpoints: None,
             chart: Default::default(),
             sensors: Default::default(),
             db,
@@ -446,29 +506,6 @@ impl Store {
             .collect::<Vec<_>>();
         json!({"discoveries":self.world.discoveries(),"observations":observed,"frontier":self.world.frontier_state(),"rules":self.world.catalog.frontier,"facility_definitions":self.facility_definitions(),"stations":self.stations(),"refueling":self.refueling(),"travel":self.travel(),"storage":self.world.storage,"cursor":self.cursor,"at_ms":self.now(),"next_due_ms":self.due(),"pilots":pilots,"delivered":self.world.delivered(),"ore_balance":self.world.ore_balance(),"field_ore":self.world.field["ore"],"field":self.world.field,"depot":self.world.depot})
     }
-    pub fn event(&self, id: i64) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .db
-            .query_row("SELECT data FROM events WHERE id=?", [id], |r| r.get(0))
-            .optional()?)
-    }
-    pub fn replay_page(&self, first: i64) -> Result<std::collections::VecDeque<Vec<u8>>> {
-        ensure!(self.can_resume(first - 1), "expired replay cursor");
-        let mut query = self
-            .db
-            .prepare_cached("SELECT data FROM events WHERE id>=? ORDER BY id LIMIT 32")?;
-        let mut page = std::collections::VecDeque::new();
-        let mut bytes = 0;
-        for row in query.query_map([first], |r| r.get::<_, Vec<u8>>(0))? {
-            let packet = row?;
-            bytes += packet.len();
-            page.push_back(packet);
-            if bytes >= 65536 {
-                break;
-            }
-        }
-        Ok(page)
-    }
     pub fn can_resume(&self, after: i64) -> bool {
         (0.max(self.cursor - schema::HISTORY)..=self.cursor).contains(&after)
     }
@@ -507,6 +544,9 @@ impl Store {
                 schema::load(&self.db).expect("cannot restore committed state after write failure");
         } else {
             self.cursor = cursor;
+            if let Some(checkpoints) = &mut self.checkpoints {
+                checkpoints.committed(cursor);
+            }
         }
         result
     }
@@ -538,7 +578,7 @@ impl Store {
                 let mut pilots = std::collections::BTreeSet::new();
                 let mut items = std::collections::BTreeSet::new();
                 let mut bins = std::collections::BTreeSet::new();
-                let mut insert = db.prepare_cached("INSERT INTO events VALUES(?,?)")?;
+                let mut history = history::History::default();
                 let mut field = extraction::Cycle::default();
                 let mut remaining = 512;
                 while remaining > 0 {
@@ -579,7 +619,7 @@ impl Store {
                             event["observations"]=json!(sites.iter().map(|&s|w.observation(s,0)).collect::<Vec<_>>());
                             changed_sites.extend(sites);
                         }
-                        insert.execute(params![*cursor, wire::encode(&event)])?;
+                        history.push(db, *cursor, &wire::encode(&event))?;
                         continue;
                     }
                     // A completed job opens space before any sales at the same deadline.
@@ -602,7 +642,7 @@ impl Store {
                             "stations": w.stations(), "ore_balance": w.ore_balance(),
                             "delivered": w.delivered(), "depot": w.depot
                         });
-                        insert.execute(params![*cursor, wire::encode(&event)])?;
+                        history.push(db, *cursor, &wire::encode(&event))?;
                         continue;
                     }
                     if w.next_due_ms().is_none_or(|at| at > now) {
@@ -617,7 +657,7 @@ impl Store {
                             if feed_changes.is_some() && result.moved {
                                 moved.insert(result.id);
                             }
-                            insert.execute(params![*cursor, result.event])?;
+                            history.push(db, *cursor, &result.event)?;
                             if let Some(private) = result.private {
                                 committed.push((result.id, private, None, w.pilots[result.id].record.org));
                             }
@@ -807,7 +847,7 @@ impl Store {
                             shared("inventory", bytes);
                         }
                     }
-                    insert.execute(params![*cursor, event.finish()])?;
+                    history.push(db, *cursor, &event.finish())?;
                     if let Some(private)=projection {
                         // A hit must not expose another Org's pilot view to the attacker.
                         let org = w.pilots[receipt.pilot].record.org;
@@ -822,18 +862,13 @@ impl Store {
                         ));
                     }
                 }
-                let mut write = db.prepare_cached(schema::UPDATE_PILOT)?;
+                history.flush(db, *cursor)?;
+                let pilots: Vec<_> = pilots.into_iter().collect();
+                pilot_blocks::save(db, w, &pilots)?;
                 let mut prune =
                     db.prepare_cached("DELETE FROM queue_batches WHERE pilot=? AND end_pos<=?")?;
-                let mut records: [(Option<&crate::PilotRecord>, String); RECORD_SLOTS] = Default::default();
                 for id in pilots {
                     let p = &w.pilots[id];
-                    let (previous, data) = &mut records[record_slot(p)];
-                    if *previous != Some(&p.record) {
-                        *data = serde_json::to_string(&p.record)?;
-                        *previous = Some(&p.record);
-                    }
-                    schema::write_record(&mut write, id, p, data)?;
                     prune.execute(params![id as i64, i64::try_from(p.record.queue_cursor)?])?;
                 }
                 for key in bins {
@@ -846,7 +881,7 @@ impl Store {
                     schema::checkpoint_containers(db, g)?;
                 }
                 if station_dirty || frontier_dirty {
-                    schema::checkpoint_industry(db, &mut w.industry)?;
+                    schema::checkpoint_industry(db, &mut w.industry, false)?;
                 }
                 for id in items {
                     let changed = db.execute(
@@ -930,24 +965,28 @@ impl Store {
         let streaming = self.listener.is_some();
         let mut updates: Vec<CommittedResult> =
             Vec::with_capacity(if streaming { batches.len() } else { 0 });
+        // Restore the cache only after commit. A failed write can roll
+        // back new IDs and allow a different plan to take the same cursor.
+        let mut plans = std::mem::take(&mut self.plans);
         self.persist(|db, w, cursor| {
             let mut statements = Admission {
-                last_actions: None,
+                plans: &mut plans,
                 plan: db.prepare_cached("INSERT INTO receipt_plans(id,actions) VALUES(?,?)")?,
                 prior: db.prepare_cached(
                     "SELECT r.plan_id,p.actions,r.revision,r.first_id,r.cursor,r.at_ms
                      FROM receipts r LEFT JOIN receipt_plans p ON p.id=r.plan_id
                      WHERE pilot=? AND request_id=?",
                 )?,
-                pilot: db.prepare_cached(schema::UPDATE_PILOT)?,
                 append: db.prepare_cached(schema::APPEND_SQL)?,
-                event: db.prepare_cached("INSERT INTO events VALUES(?,?)")?,
+                db,
+                history: history::History::default(),
                 receipt: db.prepare_cached("INSERT INTO receipts(pilot,request_id,plan_id,revision,first_id,cursor,at_ms) VALUES(?,?,?,?,?,?,?)")?,
             };
             // Admission changes only the addressed pilot's queue. A cached
             // pilot stays valid until another submission for that pilot, which
             // always selects the same slot and explicitly bypasses reuse.
-            let mut records: [(Option<usize>, String, usize); RECORD_SLOTS] = Default::default();
+            let mut records: [(Option<usize>, usize); RECORD_SLOTS] = Default::default();
+            let mut dirty = Vec::with_capacity(batches.len());
             for b in batches {
                 let before = *cursor;
                 replies.push(Self::accept(&mut statements, w, cursor, now, b)?);
@@ -955,34 +994,35 @@ impl Store {
                     continue; // Retry or rejection. No new state to persist or publish.
                 }
                 let pilot = &w.pilots[b.pilot];
-                let (previous, data, packet_index) = &mut records[record_slot(pilot)];
+                dirty.push(b.pilot);
+                if !streaming {
+                    continue;
+                }
+                let (previous, packet_index) = &mut records[record_slot(pilot)];
                 let same = previous
                     .filter(|&id| id != b.pilot)
                     .map(|id| &w.pilots[id])
                     .filter(|prior| prior.record == pilot.record);
-                if same.is_none() {
-                    *data = serde_json::to_string(&pilot.record)?;
-                }
-                // Deadlines and tie-break ordinals are always pilot-specific.
-                schema::write_record(&mut statements.pilot, b.pilot, pilot, data)?;
-                if streaming {
-                    // The view also includes the queue head and pending count.
-                    // Catalog and simulation time are fixed for the group.
-                    let packet = if same.is_some_and(|p| {
-                        p.pending() == pilot.pending() && p.queue.front() == pilot.queue.front()
-                    }) {
-                        updates[*packet_index].1.clone()
-                    } else {
-                        let mut packet = wire::Record::new();
-                        packet.typed("state", &Self::pilot_state(w, b.pilot))?;
-                        packet.typed("at_ms", &now)?;
-                        packet.finish()
-                    };
-                    *packet_index = updates.len();
-                    updates.push((b.pilot, packet, None, pilot.record.org));
-                }
+                // The view also includes the queue head and pending count.
+                // Catalog and simulation time are fixed for the group.
+                let packet = if same.is_some_and(|p| {
+                    p.pending() == pilot.pending() && p.queue.front() == pilot.queue.front()
+                }) {
+                    updates[*packet_index].1.clone()
+                } else {
+                    let mut packet = wire::Record::new();
+                    packet.typed("state", &Self::pilot_state(w, b.pilot))?;
+                    packet.typed("at_ms", &now)?;
+                    packet.finish()
+                };
+                *packet_index = updates.len();
+                updates.push((b.pilot, packet, None, pilot.record.org));
                 *previous = Some(b.pilot);
             }
+            statements.history.flush(db, *cursor)?;
+            dirty.sort_unstable();
+            dirty.dedup();
+            pilot_blocks::save(db, w, &dirty)?;
             if let Some(expected) = expected {
                 ensure!(burst::matches(expected, &replies), "admission replay mismatch");
                 let base = *cursor - batches.len() as i64;
@@ -991,6 +1031,8 @@ impl Store {
             }
             Ok(())
         })?;
+        plans.drop_large_front();
+        self.plans = plans;
         if !updates.is_empty()
             && let Some(publish) = &mut self.listener
         {
@@ -999,12 +1041,12 @@ impl Store {
         Ok(replies)
     }
 
-    fn accept<'b>(
-        sql: &mut Admission<'_, 'b>,
+    fn accept(
+        sql: &mut Admission<'_, '_>,
         w: &mut World,
         cursor: &mut i64,
         now: u64,
-        b: &'b Batch,
+        b: &Batch,
     ) -> Result<EncodedSubmission> {
         if b.pilot >= w.pilots.len() {
             return Ok(Submission::Invalid("unknown pilot"));
@@ -1014,8 +1056,9 @@ impl Store {
         }
         // Every durable request advances queue_end or edits an existing
         // queue. This high-water mark never drops, even after clearing.
+        let key = receipt_key(b.pilot, &b.request_id);
         if w.pilots[b.pilot].record.queue_end != 0 {
-            let mut rows = sql.prior.query(params![b.pilot as i64, b.request_id])?;
+            let mut rows = sql.prior.query(params![b.pilot as i64, key])?;
             if let Some(row) = rows.next()? {
                 if row.get::<_, Option<i64>>(0)?.is_none() {
                     return Ok(Submission::Conflict); // An edit owns this key.
@@ -1052,12 +1095,25 @@ impl Store {
         *cursor += 1;
         // Use the first acceptance cursor as the stable plan key. The plan lives
         // as long as its receipts, independently of event and queue pruning.
-        if !matches!(&sql.last_actions,Some((plan,_,_)) if *plan==b.actions.as_slice()) {
-            let actions = wire::encode(&json!(b.actions));
-            sql.plan.execute(params![*cursor, actions])?;
-            sql.last_actions = Some((&b.actions, *cursor, actions));
+        if !sql
+            .plans
+            .0
+            .front()
+            .is_some_and(|(plan, _, _)| *plan == b.actions)
+        {
+            sql.plans.drop_large_front();
+            let recent = &mut sql.plans.0;
+            if let Some(i) = recent.iter().position(|(plan, _, _)| *plan == b.actions) {
+                let hit = recent.remove(i).unwrap();
+                recent.push_front(hit);
+            } else {
+                let actions = wire::encode(&json!(b.actions));
+                sql.plan.execute(params![*cursor, actions])?;
+                recent.truncate(15);
+                recent.push_front((b.actions.clone(), *cursor, actions));
+            }
         }
-        let (_, plan_id, actions) = sql.last_actions.as_ref().unwrap();
+        let (_, plan_id, actions) = sql.plans.0.front().unwrap();
         schema::append(
             &mut sql.append,
             b.pilot,
@@ -1068,10 +1124,12 @@ impl Store {
         )?;
         let first_id = p.record.queue_end - b.actions.len() as u64;
         let event = b.acceptance(actions, p.record.revision, first_id, *cursor, now)?;
-        sql.event.execute(params![*cursor, event])?;
+        // Only fresh orders consume a cursor. Reuse the exact receipt bytes
+        // for replay, including when recovering a staged burst.
+        sql.history.push(sql.db, *cursor, &event)?;
         sql.receipt.execute(params![
             b.pilot as i64,
-            b.request_id,
+            key,
             plan_id,
             i64::try_from(p.record.revision)?,
             i64::try_from(first_id)?,
@@ -1493,10 +1551,8 @@ mod tests {
         assert_eq!(s.submit(start + 10000, hire(0, "first", 4))?, accepted);
         assert_eq!(s.world.pilots.len(), 5);
         let next = start + 86_400_000;
-        s.db.execute(
-            "UPDATE pilots SET data=json_set(data,'$.credits',2000) WHERE id=1",
-            [],
-        )?;
+        s.world.pilots[1].record.credits = 2000;
+        pilot_blocks::save(&s.db, &s.world, &[1])?;
         drop(s);
         let mut s = Store::open(&path)?;
         s.submit_group(next, &[hire(0, "a", 1), hire(1, "b", 1)])?;
@@ -1589,8 +1645,11 @@ mod tests {
             s.stations()["NewSol"]["market"]["maintenance_kit"]["supply"],
             0
         );
-        s.db.execute_batch(
-            "UPDATE pilots SET data=json_remove(data,'$.cargo.maintenance_kit') WHERE id=0",
+        let mut corrupt = s.world.pilots[0].record.clone();
+        corrupt.cargo.remove("maintenance_kit");
+        s.db.execute(
+            "UPDATE pilots SET data=? WHERE id=0",
+            [wire::encode_typed(&corrupt)?],
         )?;
         drop(s);
         assert!(Store::open(&path).is_err());
@@ -1999,7 +2058,7 @@ mod tests {
         // Fill the replay window without simulating hours of gameplay.
         s.db.execute_batch(
             "WITH RECURSIVE ids(n) AS (VALUES (2) UNION ALL SELECT n+1 FROM ids WHERE n<100000)
-            INSERT INTO events SELECT n,json_object('cursor',n) FROM ids;
+            INSERT INTO events(id,data) SELECT n,json_object('cursor',n) FROM ids;
             UPDATE clock SET cursor=100000;",
         )?;
         drop(s);
@@ -2250,7 +2309,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_plan_encoding_does_not_cross_plan_changes() -> Result<()> {
+    fn shared_plan_encoding_reuses_exact_matches_across_commits() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("plans.sqlite");
         let mut store = Store::open(&path)?;
@@ -2267,13 +2326,14 @@ mod tests {
                 ..trip()
             },
         ];
-        let receipts = store.submit_encoded(0, &batches)?;
+        let mut receipts = store.submit_encoded(0, &batches[..3])?;
+        receipts.extend(store.submit_encoded(0, &batches[3..])?);
         assert_eq!(
             store
                 .db
                 .query_row("SELECT COUNT(*) FROM receipt_plans", [], |row| row
                     .get::<_, i64>(0))?,
-            3
+            2
         );
         for table in ["receipts", "queue_batches"] {
             assert_eq!(
@@ -2282,7 +2342,7 @@ mod tests {
                     [],
                     |row| row.get::<_, i64>(0)
                 )?,
-                2
+                3
             );
         }
         drop(store);

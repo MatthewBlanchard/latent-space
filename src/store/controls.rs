@@ -83,10 +83,11 @@ impl Store {
         if edit.request_id.trim().is_empty() || edit.request_id.len() > 128 {
             return Ok(json!({"error":"invalid_request_id"}));
         }
+        let key = receipt_key(id, &edit.request_id);
         let prior: Option<Option<Vec<u8>>> = db
             .query_row(
                 "SELECT edit FROM receipts WHERE pilot=? AND request_id=?",
-                params![id as i64, edit.request_id],
+                params![id as i64, key],
                 |r| r.get(0),
             )
             .optional()?;
@@ -216,14 +217,17 @@ impl Store {
             "DELETE FROM queue_batches WHERE pilot=? AND end_pos<=?",
             params![id as i64, p.record.queue_cursor as i64],
         )?;
-        schema::write_pilot(&mut db.prepare_cached(schema::UPDATE_PILOT)?, id, p)?;
+        super::pilot_blocks::save(db, w, &[id])?;
         *cursor += 1;
         let event = json!({"type":"queue_edited","cursor":*cursor,"at_ms":now,"pilot":id,"edit":edit,"revision":p.record.revision,"pilot_state":Self::pilot_state(w,id)});
         let data = wire::encode(&event);
-        db.execute("INSERT INTO events VALUES(?,?)", params![*cursor, data])?;
+        db.execute(
+            "INSERT INTO events(id,data) VALUES(?,?)",
+            params![*cursor, data],
+        )?;
         db.execute(
             "INSERT INTO receipts(pilot,request_id,edit) VALUES(?,?,?)",
-            params![id as i64, edit.request_id, data],
+            params![id as i64, key, data],
         )?;
         Ok(event)
     }
@@ -250,6 +254,40 @@ mod tests {
                 actions: vec![Action::Undock, Action::Dock, Action::Sell, Action::Undock],
             },
         )?;
+        Ok(())
+    }
+    #[test]
+    fn packed_edit_keys_conflict_with_orders_after_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("edit.sqlite");
+        let mut store = Store::open(&path)?;
+        setup(&mut store)?;
+        let key = "000000000000000000000000000000aa";
+        let pause = || Edit {
+            request_id: key.into(),
+            ..edit(1, Pause)
+        };
+        let first = store.edit_queue(1, pause())?;
+        assert!(first.get("error").is_none());
+        drop(store);
+        let mut store = Store::open(path)?;
+        assert_eq!(store.edit_queue(2, pause())?, first);
+        let batch = |id: String| Batch {
+            pilot: 0,
+            request_id: id,
+            actions: vec![Action::Dock],
+        };
+        assert_eq!(store.submit(2, batch(key.into()))?, Submission::Conflict);
+        for id in [
+            key.to_uppercase(),
+            "+00000000000000000000000000000aa".into(),
+            "000000000000000000000000000000ab".into(),
+            "x\0y".into(),
+        ] {
+            let reply = store.submit(2, batch(id.clone()))?;
+            assert!(matches!(reply, Submission::Accepted(_)));
+            assert_eq!(store.submit(2, batch(id))?, reply);
+        }
         Ok(())
     }
     #[test]

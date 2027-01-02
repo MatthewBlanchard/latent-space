@@ -71,6 +71,13 @@ pub fn write(out: &mut Vec<u8>, v: &Value) {
         }
     }
 }
+pub(crate) fn encode_typed(value: &impl serde::Serialize) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(160);
+    out.push(PACKET);
+    value.serialize(typed::Writer(&mut out))?;
+    Ok(out)
+}
+
 pub fn encode(v: &Value) -> Vec<u8> {
     let mut out = vec![PACKET];
     write(&mut out, v);

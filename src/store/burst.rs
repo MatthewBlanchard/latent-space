@@ -79,9 +79,11 @@ impl Store {
         batches: &[Batch],
     ) -> Result<Option<(Vec<EncodedSubmission>, Vec<u8>)>> {
         let mut ids = std::collections::HashSet::with_capacity(batches.len());
-        let mut prior = self
-            .db
-            .prepare_cached("SELECT 1 FROM receipts WHERE pilot=? AND request_id=?")?;
+        // Probe every idempotency key in the same snapshot as the append.
+        // Otherwise each lookup opens and closes its own read transaction.
+        let tx = self.db.transaction()?;
+        let mut prior =
+            tx.prepare_cached("SELECT 1 FROM receipts WHERE pilot=? AND request_id=?")?;
         let mut plan: Option<&[Action]> = None;
         let mut actions = Vec::new();
         let mut results = Vec::with_capacity(batches.len());
@@ -95,7 +97,9 @@ impl Store {
                 || b.invalid_request().is_some()
                 || r.revision >= i64::MAX as u64
                 || r.queue_end > i64::MAX as u64 - b.actions.len() as u64
-                || (r.queue_end != 0 && prior.exists(params![b.pilot as i64, b.request_id])?)
+                || (r.queue_end != 0
+                    && prior
+                        .exists(params![b.pilot as i64, receipt_key(b.pilot, &b.request_id)])?)
             {
                 return Ok(None);
             }
@@ -122,14 +126,16 @@ impl Store {
             log.extend_from_slice(&event);
             results.push(Submission::Accepted(event));
         }
+        drop(prior);
         let packed = lz4_flex::compress_prepend_size(&log);
         ensure!(
-            self.db.execute(
+            tx.execute(
                 "INSERT INTO admission_log SELECT 1,cursor,?,? FROM clock WHERE id=1 AND cursor=?",
                 params![i64::try_from(now)?, packed, self.cursor]
             )? == 1,
             "stale admission"
         );
+        tx.commit()?;
         Ok(Some((results, log)))
     }
 
@@ -174,7 +180,8 @@ mod tests {
         let path = dir.path().join("burst.db");
         let copy = dir.path().join("copy.db");
         let mut store = Store::open(&path)?;
-        let batches = orders(2);
+        let mut batches = orders(2);
+        batches[1].request_id = "000000000000000000000000000000ab".into();
         let (accepted, _) = store.stage_burst(10, &batches)?.unwrap();
         // A backup can begin immediately after a durable acknowledgment.
         assert_eq!(backup(&path, &copy)?, 2);
@@ -183,7 +190,7 @@ mod tests {
             let mut s = Store::open(file)?;
             assert_eq!(s.cursor(), 2);
             assert_eq!(s.submit_encoded(10, &batches)?, accepted);
-            assert!(s.stage_burst(10, &batches)?.is_none());
+            assert!(s.stage_burst(10, &batches[1..])?.is_none());
             for (i, r) in accepted.iter().enumerate() {
                 assert_eq!(r, &Submission::Accepted(s.event(i as i64 + 1)?.unwrap()));
                 assert_eq!(s.inspect_queue(i)["entries"].as_array().unwrap().len(), 2);

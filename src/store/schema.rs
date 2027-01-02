@@ -3,11 +3,15 @@ use super::*;
 use anyhow::Context;
 use std::cmp::Reverse;
 
+// Small writes to scattered pilot rows should not dirty a full 4 KiB page.
+pub(super) const PAGE_SIZE: i64 = 2048;
+// Larger books remain plain JSON. Bound allocation before decompressing a save.
+const MAX_BOOK: usize = 16 * 1024 * 1024;
 pub(super) const HISTORY: i64 = 100_000;
 
 pub(super) const UPDATE_PILOT: &str = "UPDATE pilots SET data=?2,due_ms=?3,ordinal=?4 WHERE id=?1";
 pub(super) const PILOT_SQL: &str = "INSERT INTO pilots(id,data,due_ms,ordinal) VALUES(?,?,?,?)
- ON CONFLICT(id) DO UPDATE SET data=excluded.data,due_ms=excluded.due_ms,ordinal=excluded.ordinal";
+ ON CONFLICT(id) DO UPDATE SET data=excluded.data,due_ms=excluded.due_ms,ordinal=excluded.ordinal,span=1";
 pub(super) const APPEND_SQL: &str =
     "INSERT INTO queue_batches(pilot,start_pos,end_pos,plan_id,replacement) VALUES(?,?,?,?,?)";
 
@@ -16,14 +20,14 @@ pub(super) fn write_pilot(
     id: usize,
     p: &Pilot,
 ) -> Result<()> {
-    write_record(stmt, id, p, &serde_json::to_string(&p.record)?)
+    write_record(stmt, id, p, &wire::encode_typed(&p.record)?)
 }
 
 pub(super) fn write_record(
     stmt: &mut rusqlite::CachedStatement<'_>,
     id: usize,
     p: &Pilot,
-    data: &str,
+    data: &impl rusqlite::ToSql,
 ) -> Result<()> {
     let (at, seq) = p.deadline.unzip();
     let changed = stmt.execute(params![
@@ -40,6 +44,7 @@ pub(super) fn write_record(
 pub(super) fn checkpoint_industry(
     db: &Connection,
     state: &mut crate::station::Industry,
+    seed: bool,
 ) -> Result<()> {
     let Some(g) = state.frontier.as_mut() else {
         return write_industry(db, state);
@@ -54,9 +59,21 @@ pub(super) fn checkpoint_industry(
     for s in std::mem::take(&mut g.dirty_depots) {
         depots.execute(params![s, serde_json::to_string(&g.depots[&s])?])?;
     }
-    let mut books = db.prepare_cached("INSERT OR REPLACE INTO exchanges VALUES(?,?)")?;
+    // A rowid table holds a typical compressed book in a single leaf page.
+    // Update in place so the station name index stays untouched.
+    let mut books = db.prepare_cached(
+        "INSERT INTO exchanges VALUES(?,?) ON CONFLICT(station) DO UPDATE SET data=excluded.data",
+    )?;
     for key in std::mem::take(&mut g.dirty_books) {
-        books.execute(params![key, serde_json::to_string(&g.exchanges[&key])?])?;
+        let json = serde_json::to_string(&g.exchanges[&key])?;
+        if !seed && (1024..=MAX_BOOK).contains(&json.len()) {
+            let compressed = lz4_flex::compress_prepend_size(json.as_bytes());
+            if compressed.len() < json.len() {
+                books.execute(params![key, compressed])?;
+                continue;
+            }
+        }
+        books.execute(params![key, json])?;
     }
     let mut jobs = db.prepare_cached("INSERT OR REPLACE INTO production_jobs VALUES(?,?)")?;
     let mut done = db.prepare_cached("DELETE FROM production_jobs WHERE at_ms=?")?;
@@ -158,11 +175,11 @@ pub(super) fn append(
     Ok(())
 }
 
-const VERSION: i64 = 40;
+const VERSION: i64 = 49;
 
 // Older sandbox binaries must reject account-protected saves.
-pub(super) const SHARED: i64 = 41;
-pub(super) const STEAM: i64 = 42;
+pub(super) const SHARED: i64 = 50;
+pub(super) const STEAM: i64 = 51;
 
 pub(super) fn initialize(
     db: &mut Connection,
@@ -170,6 +187,7 @@ pub(super) fn initialize(
     bundled: bool,
     steam: Option<(u32, usize)>,
 ) -> Result<()> {
+    db.pragma_update(None, "page_size", PAGE_SIZE)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if accounts.is_empty() && steam.is_none() && matches!(version, VERSION | SHARED | STEAM) {
@@ -224,14 +242,14 @@ pub(super) fn initialize(
     tx.execute_batch("
         CREATE TABLE clock(id INTEGER PRIMARY KEY CHECK(id=1), now_ms INTEGER NOT NULL, sequence INTEGER NOT NULL,cursor INTEGER NOT NULL);
         CREATE TABLE definitions(id INTEGER PRIMARY KEY CHECK(id=1),catalog TEXT NOT NULL);
-        CREATE TABLE pilots(id INTEGER PRIMARY KEY,data TEXT NOT NULL,due_ms INTEGER,ordinal INTEGER, CHECK((due_ms IS NULL)=(ordinal IS NULL)));
+        CREATE TABLE pilots(id INTEGER PRIMARY KEY,data TEXT NOT NULL,due_ms INTEGER,ordinal INTEGER,span INTEGER NOT NULL DEFAULT 1 CHECK(span>=1), CHECK((due_ms IS NULL)=(ordinal IS NULL)));
         CREATE TABLE materials(item TEXT PRIMARY KEY,field INTEGER NOT NULL,depot INTEGER NOT NULL);
         CREATE TABLE admission_log(id INTEGER PRIMARY KEY CHECK(id=1),base INTEGER NOT NULL,at_ms INTEGER NOT NULL,orders BLOB NOT NULL);
-        CREATE TABLE events(id INTEGER PRIMARY KEY,data BLOB NOT NULL);
+        CREATE TABLE events(id INTEGER PRIMARY KEY,data BLOB NOT NULL,span INTEGER NOT NULL DEFAULT 1 CHECK(span BETWEEN 1 AND 64));
         CREATE TABLE receipt_plans(id INTEGER PRIMARY KEY,actions BLOB NOT NULL);
         CREATE TABLE receipts(pilot INTEGER NOT NULL,request_id TEXT NOT NULL,
             plan_id INTEGER REFERENCES receipt_plans(id),revision INTEGER,first_id INTEGER,cursor INTEGER,at_ms INTEGER,edit BLOB,
-            PRIMARY KEY(pilot,request_id),
+            PRIMARY KEY(request_id,pilot),
             CHECK((plan_id IS NULL AND edit IS NOT NULL) OR
                   (plan_id IS NOT NULL AND edit IS NULL AND revision IS NOT NULL AND
                    first_id IS NOT NULL AND cursor IS NOT NULL AND at_ms IS NOT NULL))) WITHOUT ROWID;
@@ -247,7 +265,7 @@ pub(super) fn initialize(
         CREATE TABLE space_cargo(location TEXT PRIMARY KEY, items TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE reserves(site INTEGER PRIMARY KEY, iron INTEGER NOT NULL, specialty INTEGER NOT NULL);
         CREATE TABLE fuel_depots(system INTEGER PRIMARY KEY,data TEXT NOT NULL);
-        CREATE TABLE exchanges(station TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE exchanges(station TEXT NOT NULL PRIMARY KEY, data BLOB NOT NULL);
         CREATE TABLE production_jobs(at_ms INTEGER PRIMARY KEY, data TEXT NOT NULL);
         INSERT INTO clock VALUES(1,0,0,0);
     ")?;
@@ -259,9 +277,16 @@ pub(super) fn initialize(
     if let Some(g) = &mut w.industry.frontier {
         g.dirty_books.extend(g.exchanges.keys().cloned());
     }
-    checkpoint_industry(&tx, &mut w.industry)?;
+    checkpoint_industry(&tx, &mut w.industry, true)?;
     for (id, pilot) in w.pilots.iter().enumerate() {
-        write_pilot(&mut tx.prepare_cached(PILOT_SQL)?, id, pilot)?;
+        // Seed records are editable by the SQL world builder. Once active,
+        // pilot state uses compact typed packets, independent of the FIFO.
+        write_record(
+            &mut tx.prepare_cached(PILOT_SQL)?,
+            id,
+            pilot,
+            &serde_json::to_string(&pilot.record)?,
+        )?;
     }
     for (item, stock) in &w.field {
         tx.execute(
@@ -292,14 +317,7 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let (now, sequence) = (u64::try_from(now)?, u64::try_from(sequence)?);
-    let (head, count): (i64, i64) =
-        db.query_row("SELECT coalesce(max(id),0),count(*) FROM events", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
-    ensure!(
-        head == cursor && count == cursor.min(HISTORY),
-        "event history does not match saved cursor"
-    );
+    history::validate(db, cursor)?;
     let catalog: String = db.query_row("SELECT catalog FROM definitions WHERE id=1", [], |r| {
         r.get(0)
     })?;
@@ -350,12 +368,16 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
     )?;
     let mut pending = batches.query([])?;
     let mut batch = pending.next()?;
-    let mut stmt = db.prepare("SELECT id,data,due_ms,ordinal FROM pilots ORDER BY id")?;
+    let mut stmt = db.prepare("SELECT id,data,due_ms,ordinal,span FROM pilots ORDER BY id")?;
     let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
+    let mut block = std::collections::VecDeque::new();
+    loop {
         let id = w.pilots.len();
-        ensure!(id as i64 == row.get::<_, i64>(0)?, "missing pilot {id}");
-        let mut p: Pilot = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        if block.is_empty() {
+            let Some(row) = rows.next()? else { break };
+            block = super::pilot_blocks::read(row, id)?;
+        }
+        let mut p = block.pop_front().context("empty pilot block")?;
         ensure!(
             p.record
                 .cancelled
@@ -421,15 +443,6 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
                     .all(|k| w.catalog.items.contains_key(k)),
             "unknown ship or cargo for pilot {id}"
         );
-        p.deadline = row
-            .get::<_, Option<i64>>(2)?
-            .map(u64::try_from)
-            .transpose()?
-            .zip(
-                row.get::<_, Option<i64>>(3)?
-                    .map(u64::try_from)
-                    .transpose()?,
-            );
         ensure!(
             p.deadline.is_some() == (!p.record.paused && !p.queue.is_empty()),
             "inconsistent queue for pilot {id}"
@@ -498,10 +511,18 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
         let mut books = db.prepare("SELECT station,data FROM exchanges")?;
         let mut rows = books.query([])?;
         while let Some(row) = rows.next()? {
-            g.exchanges.insert(
-                row.get(0)?,
-                serde_json::from_str(&row.get::<_, String>(1)?)?,
-            );
+            let book = match row.get_ref(1)? {
+                rusqlite::types::ValueRef::Blob(bytes) => {
+                    let header = bytes.get(..4).context("truncated exchange header")?;
+                    let len = u32::from_le_bytes(header.try_into()?) as usize;
+                    ensure!((1024..=MAX_BOOK).contains(&len), "invalid exchange size");
+                    let json = lz4_flex::decompress_size_prepended(bytes)?;
+                    ensure!(json.len() == len, "incomplete exchange");
+                    serde_json::from_slice(&json)?
+                }
+                value => serde_json::from_str(value.as_str()?)?,
+            };
+            g.exchanges.insert(row.get(0)?, book);
         }
         let mut jobs = db.prepare("SELECT at_ms,data FROM production_jobs")?;
         let mut rows = jobs.query([])?;
@@ -546,4 +567,37 @@ pub(super) fn load(db: &Connection) -> Result<(World, i64)> {
     }
     w.audit_goods()?;
     Ok((w, cursor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compressed_station_books_reopen_and_reject_invalid_lengths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("books.db");
+        let s = Store::open(&path)?;
+        let expected = s.state();
+        let mut book: String = s.db.query_row(
+            "SELECT data FROM exchanges WHERE station='0/Port'",
+            [],
+            |row| row.get(0),
+        )?;
+        book.push_str(&" ".repeat(1024));
+        s.db.execute(
+            "UPDATE exchanges SET data=? WHERE station='0/Port'",
+            [lz4_flex::compress_prepend_size(book.as_bytes())],
+        )?;
+        drop(s);
+        let s = Store::open(&path)?;
+        assert_eq!(s.state(), expected);
+        s.db.execute(
+            "UPDATE exchanges SET data=x'ffffffff' WHERE station='0/Port'",
+            [],
+        )?;
+        drop(s);
+        assert!(Store::open(&path).is_err());
+        Ok(())
+    }
 }

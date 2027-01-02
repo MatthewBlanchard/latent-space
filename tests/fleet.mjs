@@ -1,3 +1,4 @@
+import { packets } from "./history.mjs";
 import { encode, decode } from "../examples/wire.mjs";
 // Linux, Node 24. cargo build --release --features fleet-bench
 import { server, seed, sample } from "./world.mjs";
@@ -380,7 +381,7 @@ benchmark: try {
   assert.equal(db.prepare("SELECT count(*) n FROM queue_batches").get().n, 0);
   assert.equal(
     decode(
-      db.prepare("SELECT data FROM events ORDER BY id DESC LIMIT 1").get().data,
+      [...packets(db.prepare("SELECT span,data FROM events ORDER BY id DESC LIMIT 1").get())].at(-1),
     ).delivered,
     100000,
   );
