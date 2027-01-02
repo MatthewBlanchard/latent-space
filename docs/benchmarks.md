@@ -1593,3 +1593,27 @@ Linux release tests on the same workstation and filesystem with the same seed an
 | Adaptive | Paced | 3.812 | 1.29 | 90.8 | 240.8 | 46.5 | 11.79 | 29.6 / 65.2 | 1312 / 1312 / 2623 |
 
 Adding numeric economy field IDs reduced the initial adaptive burst payload from 15.21 MB to about 11.89 MB across all clients. Paced CPU, writes and tail latency remain higher. The 50 ms p95 goal held for these medians, with p99 above 50 ms in paced traffic. Process writes are cumulative I/O. These runs do not establish the 24-hour VPS target, economy-wide inflation, real player strategy frequencies or monthly storage costs.
+
+### Daily recruitment
+
+Build with `cargo build --release --locked --features fleet-bench --bin offworld`. Run `node tests/recruitment.mjs` for the first day and add `--mature` for day 96. Repeat both with `SPREAD_MS=500`. Each of 100 Orgs has one subscribed SDK connection and one pilot placing orders. The fresh fixture grows from 100 to 500 pilots. The mature fixture starts with 9,900 pilots and grows to 10,000. The rest are idle. Every queue deliberately attempts one extra hire. All 100 pause on that order with no extra charge and no other orders left. Each client checks ownership and fleet size.
+
+One local release run per pattern with full durability, measured after subscription through the last rejection. Latency measures admission. Payload is inbound SDK data excluding transport overhead. Growth counts SQLite and WAL bytes, including reusable space. Writes use Linux process counters. The base revision used habitat expansion and cannot run this progression scenario.
+
+| Start | Spread ms | Hires/s | Elapsed s | Server CPU s | Peak MiB | Writes MB | Growth MB | Payload KB | Admission p50/p95/p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| Day 1 | 0 | 304 | 1.314 | 0.04 | 25.1 | 1.40 | 0.78 | 145 | 5.9/6.8/7.3 |
+| Day 1 | 500 | 226 | 1.772 | 0.19 | 24.8 | 24.45 | 5.74 | 148 | 3.1/9.1/12.3 |
+| Day 96 | 0 | 173 | 0.579 | 0.03 | 32.6 | 1.90 | 1.47 | 69 | 5.6/6.1/6.4 |
+| Day 96 | 500 | 99 | 1.014 | 0.16 | 34.0 | 17.66 | 4.38 | 69 | 3.8/11.4/12.8 |
+
+For ordinary orders, compare `6c05e1e` and this branch with `node tests/fleet.mjs --admission-only` and repeat with `SPREAD_MS=500`. Five alternating local trials per build and pattern, median per metric. Each trial verifies 10,000 accepted trip queues across 100 Orgs and 100 subscribed SDK sessions. All 10,000 trips remain pending by design. The test stops before settlement.
+
+| Build | Spread ms | Elapsed s | Server CPU s | Peak MiB | Writes MB | Growth MB | Payload KB | Admission p50/p95/p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Base | 0 | 0.065 | 0.08 | 42.1 | 5.14 | 4.19 | 192 | 27.5/41.0/41.8 |
+| Daily | 0 | 0.063 | 0.08 | 42.9 | 5.66 | 4.81 | 195 | 29.7/43.6/45.4 |
+| Base | 500 | 0.502 | 0.25 | 38.2 | 16.32 | 9.03 | 192 | 5.1/11.8/13.7 |
+| Daily | 500 | 0.503 | 0.20 | 38.7 | 16.67 | 10.17 | 194 | 4.6/8.5/9.9 |
+
+One daily burst missed the 50 ms p95 target at 56 ms. Admission writes rose about 10% in bursts and 2% paced. The fixture starts every pilot without an order history, so all 10,000 records gain a timestamp at once. The timestamp travels with the existing pilot row to keep the hire, debit and daily allowance atomic without extra transactions. Recruitment checks the roster only at settlement. No idle wakeups are needed. These short runs exclude delayed checkpoints, sustained activity, hosting costs and real network latency.

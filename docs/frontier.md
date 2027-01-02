@@ -39,7 +39,8 @@ Each station has one exchange. Outposts only offer storage and local handoffs. A
 - `"WaitForIndustry"` schedules one wake at the last outstanding completion for this pilot at the current station. Follow with a load, fit or further build in the same queue.
 - `{"Fit":"laser"}` or `{"Fit":"scanner"}` consumes an account item and returns the old fitting. A scanner enables targeted extraction. A laser raises combat damage.
 - `"Commission"` consumes an atlas_hull and replaces the starter with a 60-volume freighter. The Atlas cannot be obtained through free starter swaps. `"Insure"` costs five credits. It recovers the Atlas once after a fatal hit in wild space, keeping its wear and damage from immediately before that hit. The policy pays no cash and does not cover police action.
-- `{"Recruit":"longhaul"}` costs 20 credits and adds a pilot at the same dock. Each Org starts with ten slots. `"Expand"` installs a habitat for ten more, capped at 100. Successful navigation, production, trading and combat train skills to 99. Navigation and industry shorten timers and combat increases damage. Trade skill is recorded for future balancing.
+- `{"Recruit":"longhaul"}` costs 20 credits and adds a pilot at the same dock. Each player starts with one pilot and can reach **five pilots total** in the first 24 hours after their first accepted order. The local sandbox starts with two, so it has room for three more on day one. After that, hire one pilot per 24-hour period until you reach **100 pilots**. Unused hires expire. The game clock runs while you are offline and pauses when the server stops. The server checks the limit when the action finishes. A rejected hire costs nothing and pauses the queue.
+- Successful navigation, production, trading and combat train skills to 99. Navigation and industry shorten timers and combat increases damage. Trade skill is recorded for future balancing.
 
 ## Exploration and danger
 

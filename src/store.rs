@@ -1426,6 +1426,59 @@ mod tests {
     }
 
     #[test]
+    fn recruitment_survives_rollback_retry_and_competing_orders() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("recruit");
+        Store::create_shared(&path, &[("one".into(), [1; 32])])?;
+        Connection::open(&path)?.execute(
+            "UPDATE pilots SET data=json_set(data,'$.credits',20000)",
+            [],
+        )?;
+        let hire = |pilot, key: &str, n| Batch {
+            pilot,
+            request_id: key.into(),
+            actions: vec![
+                Action::Frontier(Box::new(crate::frontier::Command::Recruit(
+                    "kestrel".into(),
+                )));
+                n
+            ],
+        };
+        let start = 12345;
+        let mut s = Store::open(&path)?;
+        let accepted = s.submit(start, hire(0, "first", 4))?;
+        s.db.execute_batch("CREATE TEMP TRIGGER fail BEFORE INSERT ON pilots WHEN new.id=1 BEGIN SELECT RAISE(ABORT,'disk'); END;")?;
+        assert!(s.advance(start + 10000).is_err());
+        assert_eq!(s.world.pilots.len(), 1);
+        assert_eq!(s.world.pilots[0].credits(), 20000);
+        drop(s);
+        let mut s = Store::open(&path)?;
+        s.advance(start + 10000)?;
+        assert_eq!(s.submit(start + 10000, hire(0, "first", 4))?, accepted);
+        assert_eq!(s.world.pilots.len(), 5);
+        let next = start + 86_400_000;
+        s.db.execute(
+            "UPDATE pilots SET data=json_set(data,'$.credits',2000) WHERE id=1",
+            [],
+        )?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        s.submit_group(next, &[hire(0, "a", 1), hire(1, "b", 1)])?;
+        s.advance(next + 10000)?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.world.pilots.len(), 6);
+        assert_eq!(s.world.pilots[0].credits(), 10000);
+        assert_eq!(s.world.pilots[1].credits(), 2000);
+        s.submit(next + 10000, hire(0, "again", 1))?;
+        s.advance(next + 20000)?;
+        assert_eq!(s.world.pilots.len(), 6);
+        assert_eq!(s.world.pilots[0].credits(), 10000);
+        assert!(s.world.pilots[0].record.paused);
+        Ok(())
+    }
+
+    #[test]
     fn exchange_commit_failure_restores_escrow_and_order_ids() -> Result<()> {
         use crate::frontier::Command;
         let dir = tempfile::tempdir()?;

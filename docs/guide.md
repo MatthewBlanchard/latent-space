@@ -36,7 +36,7 @@ The viewer uses the local read-only `/watch` stream. The separate `/ws` endpoint
 
 ## Play with separate Orgs
 
-Use a new save for a private game. Choose 1–100 unique account names at creation. Each starts with one pilot in its own Org. The first account owns pilot 0, the second owns pilot 1, and so on. The roster is fixed for this build.
+Use a new save for a private game. Choose 1–100 unique account names at creation. Each starts with one pilot in its own Org. The first account owns pilot 0, the second owns pilot 1, and so on. The account list is fixed. [Recruit pilots](frontier.md#production-and-progression) up to five total on day one, then one per day up to 100.
 
 ```sh
 cargo build --release --locked --bin offworld
