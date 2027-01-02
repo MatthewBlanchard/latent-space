@@ -40,7 +40,7 @@ export function fleet(
 ) {
   const cache = { public: new Map(), org: new Map() };
   const positions = {};
-  let connections = 0;
+  let connections = 0, compact = false;
   let orgId,
     socket,
     pending,
@@ -93,7 +93,7 @@ export function fleet(
     socket = open(url);
     socket.binaryType = "arraybuffer";
     socket.onopen = () =>
-      socket.send(encode({ token, relative_v2: true, chart_v1:map.galaxy.version??"", ...positions }));
+      socket.send(encode({ token, relative_v2: true, plans_v1: true, chart_v1:map.galaxy.version??"", ...positions }));
     socket.onmessage = ({ data }) => {
       onWire(data);
       const bytes = new Uint8Array(data);
@@ -162,6 +162,7 @@ export function fleet(
         if (changes && feed === "org" && key?.startsWith("pilot/"))
           changes.push({ pilot: Number(key.slice(6)), value });
       } else if (frame.ready) {
+        compact = frame.plans_v1 === true;
         orgId = frame.orgId;
         positions.generation = frame.generation;
         connections++;
@@ -200,7 +201,7 @@ export function fleet(
   }
   async function queueMany(batches, { retryDisconnect = false } = {}) {
     // Capture the exact request once. A caller may mutate its plan while offline.
-    const bytes = encode({ batches });
+    const bytes = compact ? encodeOrders(batches) : encode({ batches });
     try {
       return await sendBytes(bytes);
     } catch (error) {
@@ -311,6 +312,7 @@ export function inspectPacket(input, history) {
     } else b = unpack(raw);
     if (b[0] === 5) {
       const frame = decode(b);
+      if (Array.isArray(frame.results)) expandReceipts(frame.results);
       if (source && frame.feed !== source) throw Error("Wrong fleet basis");
       if (history && (frame.feed === "public" || frame.feed === "org")) {
         const slots = history[frame.feed];
@@ -333,4 +335,72 @@ export function inspectPacket(input, history) {
   } else record(bytes);
   if (!records.length) throw Error("Empty delivery");
   return records;
+}
+
+// Share adjacent action arrays only within one captured submission. Preserve
+// order, per-pilot request IDs, and normal validation of nonstandard input.
+function encodeOrders(batches) {
+  if (Array.isArray(batches) && batches.length > 1 && batches.length <= 100) {
+    const runs = [];
+    let last;
+    for (const batch of batches) {
+      const { actions, pilot, request_id } = batch;
+      if (!Number.isSafeInteger(pilot) || pilot < 0 || typeof request_id !== "string" ||
+          !Array.isArray(actions) || actions.length > 256 ||
+          !Object.hasOwn(batch, "pilot") || !Object.hasOwn(batch, "actions") ||
+          !Object.hasOwn(batch, "request_id") || Object.keys(batch).length !== 3)
+        return encode({ batches });
+      if (last && last[0] === actions && last[1] + last[2] === pilot && last[3] === request_id)
+        last[2]++;
+      else {
+        last = [actions, pilot, 1, request_id];
+        runs.push(last);
+      }
+    }
+    if (runs.length < batches.length) {
+      const bytes = encode({ runs });
+      if (bytes.length <= 65536) return bytes;
+    }
+  }
+  return encode({ batches });
+}
+
+// An omitted plan refers only to the last full acceptance in this reply.
+// Capture it before exposing any result, so mutating one pilot's actions
+// cannot change another's. Accessing actions never needs a network request.
+function expandReceipts(results) {
+  let plan, descriptor, previous;
+  for (let i = 0; i < results.length; i++) {
+    if (results[i] === null) {
+      if (!previous || !Number.isSafeInteger(previous.cursor + 1) ||
+          !Number.isSafeInteger(previous.pilot + 1)) throw Error("Missing prior acceptance");
+      const { revision, first_id, type, cursor, at_ms, request_id, pilot } = previous;
+      results[i] = { accepted: {
+        revision, first_id, type, cursor: cursor + 1, at_ms, request_id, pilot: pilot + 1, actions: null,
+      } };
+    }
+    const receipt = results[i]?.accepted;
+    if (!receipt) continue;
+    previous = receipt;
+    if (receipt.actions !== null) {
+      plan = receipt.actions;
+      descriptor = undefined;
+    } else {
+      if (!Array.isArray(plan)) throw Error("Missing accepted plan");
+      descriptor ??= lazyActions(encode(plan));
+      Object.defineProperty(receipt, "actions", descriptor);
+    }
+  }
+}
+
+function lazyActions(bytes) {
+  function assign(value) {
+    Object.defineProperty(this, "actions", { value, enumerable: true, configurable: true, writable: true });
+    return value;
+  }
+  return {
+    enumerable: true, configurable: true,
+    get() { return assign.call(this, decode(bytes)); },
+    set: assign,
+  };
 }

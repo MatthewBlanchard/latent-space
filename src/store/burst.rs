@@ -1,0 +1,263 @@
+//! A synchronized wave gets one durable record before building its SQL indexes.
+//! No second writer or background queue: the store lock covers both transactions.
+use super::*;
+use anyhow::Context;
+
+const MAX_LOG: usize = 16 * 1024 * 1024;
+
+// Reuse the uncompressed journal instead of cloning each outgoing receipt.
+pub(super) fn matches(mut log: &[u8], receipts: &[EncodedSubmission]) -> bool {
+    for receipt in receipts {
+        let Submission::Accepted(packet) = receipt else {
+            return false;
+        };
+        let Some(tail) = log.strip_prefix(&(packet.len() as u32).to_le_bytes()) else {
+            return false;
+        };
+        let Some(tail) = tail.strip_prefix(packet.as_slice()) else {
+            return false;
+        };
+        log = tail;
+    }
+    log.is_empty()
+}
+
+impl Store {
+    pub(super) fn recover_burst(&mut self) -> Result<()> {
+        let pending = self
+            .db
+            .query_row("SELECT base,at_ms,orders FROM admission_log", [], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .optional()?;
+        let Some((base, at, data)) = pending else {
+            return Ok(());
+        };
+        let at = u64::try_from(at)?;
+        ensure!(
+            base == self.cursor && at >= self.now() && self.due().is_none_or(|t| t > at),
+            "invalid admission base"
+        );
+        let size =
+            u32::from_le_bytes(data.get(..4).context("truncated burst")?.try_into()?) as usize;
+        ensure!((1..=MAX_LOG).contains(&size), "invalid burst length");
+        let bytes = lz4_flex::decompress_size_prepended(&data)?;
+        let mut pending = bytes.as_slice();
+        let mut batches = Vec::new();
+        while !pending.is_empty() {
+            ensure!(batches.len() < COMMIT_LIMIT, "too many burst records");
+            let (len, tail) = pending
+                .split_at_checked(4)
+                .context("truncated burst length")?;
+            let (packet, tail) = tail
+                .split_at_checked(u32::from_le_bytes(len.try_into()?) as usize)
+                .context("truncated acceptance")?;
+            let mut value = wire::decode(packet)?;
+            ensure!(value.is_object(), "invalid acceptance");
+            batches.push(Batch {
+                pilot: serde_json::from_value(value["pilot"].take())?,
+                request_id: serde_json::from_value(value["request_id"].take())?,
+                actions: serde_json::from_value(value["actions"].take())?,
+            });
+            pending = tail;
+        }
+        // Check every byte, including timestamps, request identity and cursor,
+        // before deleting the recovery record in the same transaction.
+        self.apply_orders(at, &batches, Some(&bytes))?;
+        Ok(())
+    }
+
+    // Every pilot must be independent and every request new. Rejections, retries,
+    // edits and repeated pilots go through the general admission transaction.
+    fn stage_burst(
+        &mut self,
+        now: u64,
+        batches: &[Batch],
+    ) -> Result<Option<(Vec<EncodedSubmission>, Vec<u8>)>> {
+        let mut ids = std::collections::HashSet::with_capacity(batches.len());
+        let mut prior = self
+            .db
+            .prepare_cached("SELECT 1 FROM receipts WHERE pilot=? AND request_id=?")?;
+        let mut plan: Option<&[Action]> = None;
+        let mut actions = Vec::new();
+        let mut results = Vec::with_capacity(batches.len());
+        let mut log = Vec::with_capacity((batches.len() * 256).min(MAX_LOG));
+        for (i, b) in batches.iter().enumerate() {
+            let Some(p) = self.world.pilots.get(b.pilot) else {
+                return Ok(None);
+            };
+            let r = &p.record;
+            if !ids.insert(b.pilot)
+                || b.invalid_request().is_some()
+                || r.revision >= i64::MAX as u64
+                || r.queue_end > i64::MAX as u64 - b.actions.len() as u64
+                || (r.queue_end != 0 && prior.exists(params![b.pilot as i64, b.request_id])?)
+            {
+                return Ok(None);
+            }
+            if plan != Some(b.actions.as_slice()) {
+                if self.world.validate(&b.actions).is_err() {
+                    return Ok(None);
+                }
+                actions = wire::encode(&json!(b.actions));
+                plan = Some(&b.actions);
+            }
+            let event = b.acceptance(
+                &actions,
+                r.revision + 1,
+                r.queue_end,
+                self.cursor
+                    .checked_add(i as i64 + 1)
+                    .context("cursor overflow")?,
+                now,
+            )?;
+            if log.len() + 4 + event.len() > MAX_LOG {
+                return Ok(None);
+            }
+            log.extend_from_slice(&(event.len() as u32).to_le_bytes());
+            log.extend_from_slice(&event);
+            results.push(Submission::Accepted(event));
+        }
+        let packed = lz4_flex::compress_prepend_size(&log);
+        ensure!(
+            self.db.execute(
+                "INSERT INTO admission_log SELECT 1,cursor,?,? FROM clock WHERE id=1 AND cursor=?",
+                params![i64::try_from(now)?, packed, self.cursor]
+            )? == 1,
+            "stale admission"
+        );
+        Ok(Some((results, log)))
+    }
+
+    /// The callback may run after the log commits but before indexing completes.
+    /// A later failure must stop this writer. Reopening finishes the durable work.
+    pub fn submit_with_receipts(
+        &mut self,
+        now: u64,
+        batches: &[Batch],
+        send: impl FnOnce(Vec<EncodedSubmission>),
+    ) -> Result<()> {
+        if (500..=COMMIT_LIMIT).contains(&batches.len()) {
+            ensure!(now >= self.now(), "clock moved backwards");
+            self.advance(now)?;
+            if let Some((results, log)) = self.stage_burst(now, batches)? {
+                send(results);
+                self.apply_orders(now, batches, Some(&log))?;
+                return Ok(());
+            }
+        }
+        send(self.submit_encoded(now, batches)?);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn orders(n: usize) -> Vec<Batch> {
+        (0..n)
+            .map(|pilot| Batch {
+                pilot,
+                request_id: format!("wave-{pilot}"),
+                actions: vec![Action::Undock, Action::Dock],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn backup_and_restart_replay_the_committed_burst_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("burst.db");
+        let copy = dir.path().join("copy.db");
+        let mut store = Store::open(&path)?;
+        let batches = orders(2);
+        let (accepted, _) = store.stage_burst(10, &batches)?.unwrap();
+        // A backup can begin immediately after a durable acknowledgment.
+        assert_eq!(backup(&path, &copy)?, 2);
+        drop(store);
+        for file in [&path, &copy] {
+            let mut s = Store::open(file)?;
+            assert_eq!(s.cursor(), 2);
+            assert_eq!(s.submit_encoded(10, &batches)?, accepted);
+            assert!(s.stage_burst(10, &batches)?.is_none());
+            for (i, r) in accepted.iter().enumerate() {
+                assert_eq!(r, &Submission::Accepted(s.event(i as i64 + 1)?.unwrap()));
+                assert_eq!(s.inspect_queue(i)["entries"].as_array().unwrap().len(), 2);
+            }
+            drop(s);
+            assert_eq!(Store::open(file)?.cursor(), 2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_or_dependent_orders_never_stage_partial_work() -> Result<()> {
+        let mut s = Store::open(":memory:")?;
+        let mut batch = orders(2);
+        batch[1].pilot = 0;
+        assert!(s.stage_burst(1, &batch)?.is_none());
+        batch[1].pilot = 1;
+        batch[1].actions.clear();
+        assert!(s.stage_burst(1, &batch)?.is_none());
+        assert_eq!(s.cursor(), 0);
+        assert!(!s.db.prepare("SELECT 1 FROM admission_log")?.exists([])?);
+        let replies = s.submit_encoded(1, &batch)?;
+        assert!(matches!(replies[0], Submission::Accepted(_)));
+        assert!(matches!(replies[1], Submission::Invalid(_)));
+        assert_eq!(s.cursor(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_burst_does_not_publish_or_clear() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("burst.db");
+        let mut s = Store::open(&path)?;
+        s.stage_burst(1, &orders(2))?.unwrap();
+        // The log timestamp must match the exact receipt bytes.
+        s.db.execute("UPDATE admission_log SET at_ms=2", [])?;
+        drop(s);
+        assert!(Store::open(&path).is_err());
+        let db = Connection::open(path)?;
+        assert!(db.prepare("SELECT 1 FROM admission_log")?.exists([])?);
+        assert!(!db.prepare("SELECT 1 FROM receipts")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn failure_before_or_after_durable_append() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("burst.db");
+        let s = Store::open(&path)?;
+        s.db.execute_batch(
+            "WITH RECURSIVE ids(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM ids WHERE i<499)
+          INSERT INTO pilots(id,data) SELECT i,data FROM ids,pilots WHERE id=0;",
+        )?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        let batches = orders(500);
+        s.db.execute_batch("CREATE TEMP TRIGGER reject BEFORE INSERT ON admission_log BEGIN SELECT RAISE(ABORT,'full'); END;")?;
+        assert!(
+            s.submit_with_receipts(1, &batches, |_| panic!("uncommitted acknowledgment"))
+                .is_err()
+        );
+        assert_eq!(s.cursor(), 0);
+        s.db.execute_batch("DROP TRIGGER reject; CREATE TEMP TRIGGER reject BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT,'full'); END;")?;
+        let mut sent = None;
+        assert!(
+            s.submit_with_receipts(1, &batches, |r| sent = Some(r))
+                .is_err()
+        );
+        let accepted = sent.unwrap();
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.cursor(), 500);
+        assert_eq!(s.submit_encoded(1, &batches)?, accepted);
+        assert_eq!(s.cursor(), 500);
+        Ok(())
+    }
+}

@@ -98,3 +98,28 @@ try {
   rmSync(root,{recursive:true,force:true});
 }
 console.log("PASS binary vectors, Python interoperability, malformed packets and JSON rejection");
+
+// Plan references are local to one reply, even across a rejected order.
+{
+  const accepted = actions => ({ accepted: { actions } });
+  const [[{ results }]] = inspectPacket(encode({ results: [
+    accepted([{ Fly: 7 }]), "conflict", accepted(null), accepted(null),
+    accepted(["Dock"]), accepted(null),
+  ] }));
+  results[0].accepted.actions[0].Fly = 2;
+  results[2].accepted.actions[0].Fly = 3;
+  assert.deepEqual(results[3].accepted.actions, [{ Fly: 7 }]);
+  assert.deepEqual(results[5].accepted.actions, ["Dock"]);
+  results[5].accepted.actions = [];
+  assert.deepEqual(results[5].accepted.actions, []);
+  assert.throws(() => inspectPacket(encode({ results: [accepted(null)] })), /Missing accepted plan/);
+}
+{
+  const first = { pilot: 98, cursor: 250, request_id: "run", at_ms: 10, first_id: 8,
+    revision: 4, type: "accepted", actions: [{ Fly: 1 }] };
+  const [[{ results }]] = inspectPacket(encode({ results: [{ accepted: first }, null, null] }));
+  assert.deepEqual(results[2].accepted, { ...first, pilot: 100, cursor: 252 });
+  results[2].accepted.actions[0].Fly = 2;
+  assert.deepEqual(results[1].accepted.actions, first.actions);
+  assert.throws(() => inspectPacket(encode({ results: [null] })), /Missing prior acceptance/);
+}

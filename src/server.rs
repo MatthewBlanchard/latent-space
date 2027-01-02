@@ -31,7 +31,11 @@ mod steam;
 pub(crate) mod viewer;
 
 type PendingEdit = (offworld::store::Edit, oneshot::Sender<Value>);
-type Pending = (Vec<Batch>, oneshot::Sender<Vec<EncodedSubmission>>);
+type Pending = (
+    Vec<Batch>,
+    oneshot::Sender<Vec<EncodedSubmission>>,
+    tokio::time::Instant,
+);
 
 struct Server {
     store: Mutex<Store>,
@@ -60,37 +64,59 @@ impl Server {
             result
         })
     }
-    // Drain ready work from different sessions without delaying a lone submission.
+    // Small submissions drain immediately. Full fleet requests get a short
+    // window to share a durable commit. Stop immediately when the group fills.
     async fn admissions(&self, mut rx: mpsc::Receiver<Pending>) -> Result<()> {
         let mut batches = Vec::with_capacity(COMMIT_LIMIT);
         let mut replies = Vec::new();
         let mut carry = None;
-        while let Some((first, reply)) = match carry.take() {
+        while let Some((first, reply, arrived)) = match carry.take() {
             Some(p) => Some(p),
             None => rx.recv().await,
         } {
             replies.push((first.len(), reply));
             batches.extend(first);
-            while let Ok((more, reply)) = rx.try_recv() {
+            // Time spent behind an earlier commit counts toward the batching window.
+            loop {
+                // A sparse stream should not pay the full burst window.
+                let deadline =
+                    arrived + Duration::from_millis(if batches.len() < 500 { 11 } else { 21 });
+                let (more, reply, received) = match rx.try_recv() {
+                    Ok(pair) => pair,
+                    Err(_)
+                        if batches.len() >= 100
+                            && batches.len() < COMMIT_LIMIT
+                            && tokio::time::Instant::now() < deadline =>
+                    {
+                        match tokio::time::timeout_at(deadline, rx.recv()).await {
+                            Ok(Some(pair)) => pair,
+                            _ => break,
+                        }
+                    }
+                    _ => break,
+                };
                 // Keep a single queue_many request atomic even at the group boundary.
                 if batches.len() + more.len() > COMMIT_LIMIT {
-                    carry = Some((more, reply));
+                    carry = Some((more, reply, received));
                     break;
                 }
                 replies.push((more.len(), reply));
                 batches.extend(more);
             }
-            match self.access(|s| s.submit_encoded(self.now(), &batches)) {
-                Ok(results) => {
+            let result = self.access(|s| {
+                s.submit_with_receipts(self.now(), &batches, |results| {
                     let mut results = results.into_iter();
                     for (count, reply) in replies.drain(..) {
                         let _ = reply.send(results.by_ref().take(count).collect());
                     }
+                })
+            });
+            if let Err(e) = result {
+                if replies.is_empty() {
+                    return Err(e);
                 }
-                Err(e) => {
-                    replies.clear();
-                    eprintln!("queue transaction failed: {e:#}");
-                }
+                replies.clear();
+                eprintln!("queue transaction failed: {e:#}");
             }
             batches.clear();
         }
@@ -122,7 +148,7 @@ impl Server {
     async fn admit(&self, b: Vec<Batch>) -> Result<Vec<EncodedSubmission>> {
         let (tx, rx) = oneshot::channel();
         self.incoming
-            .send((b, tx))
+            .send((b, tx, tokio::time::Instant::now()))
             .await
             .map_err(|_| anyhow::anyhow!("admissions stopped"))?;
         Ok(rx.await?)
@@ -190,14 +216,38 @@ fn envelope(kind: &str, id: Option<&Value>) -> Vec<u8> {
     wire::key(&mut out, "data");
     out
 }
-fn submissions(mut out: Vec<u8>, results: Vec<EncodedSubmission>) -> Vec<u8> {
+fn submissions(out: Vec<u8>, results: Vec<EncodedSubmission>) -> Vec<u8> {
+    encode_submissions(out, results, false)
+}
+fn encode_submissions(mut out: Vec<u8>, results: Vec<EncodedSubmission>, compact: bool) -> Vec<u8> {
+    let mut previous = None;
     out.push(8);
     wire::number(&mut out, results.len() as u64);
-    for result in results {
+    for result in &results {
         match result {
             Submission::Accepted(packet) => {
+                let next = if compact {
+                    wire::acceptance(packet)
+                } else {
+                    None
+                };
+                let prior = previous.take();
+                previous = next;
+                if let (Some(current), Some(last)) = (&previous, &prior)
+                    && current.follows(last)
+                {
+                    out.push(0);
+                    continue;
+                }
                 wire::object(&mut out, 1);
                 wire::key(&mut out, "accepted");
+                if let (Some(current), Some(last)) = (&previous, &prior)
+                    && current.actions == last.actions
+                {
+                    out.extend_from_slice(&packet[1..packet.len() - current.actions.len()]);
+                    out.push(0);
+                    continue;
+                }
                 out.extend_from_slice(&packet[1..]);
             }
             Submission::Conflict => wire::write(&mut out, &json!("conflict")),
@@ -709,7 +759,9 @@ mod tests {
                 })
                 .collect();
             let (tx, rx) = oneshot::channel();
-            app.incoming.try_send((batches, tx)).unwrap();
+            app.incoming
+                .try_send((batches, tx, tokio::time::Instant::now()))
+                .unwrap();
             waiters.push((index, size, rx));
             index += size;
         }

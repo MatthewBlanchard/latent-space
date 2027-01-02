@@ -8,7 +8,10 @@ import { fleet } from "../examples/fleet.mjs";
 import { server, sample } from "./world.mjs";
 import { routes, prepare, verify } from "./soak-plans.mjs";
 import { bandwidth } from "./bandwidth.mjs";
+import { tlsMeter } from "./tls-meter.mjs";
 const meter = bandwidth();
+const crash = process.argv.includes("--crash");
+let relay;
 let accounted = 0;
 
 const pilots = Number(process.argv[2] ?? 500),
@@ -23,6 +26,7 @@ assert.ok(Number.isInteger(rate) && rate >= 1 && rate <= 100);
 assert.ok(Number.isInteger(waves) && waves >= 1 && waves <= 1500);
 assert.ok(hours >= 0 && hours <= 24);
 if (hours) assert.ok(rate === 1 && process.env.WAVES === undefined);
+if (crash) assert.ok(waves === 1 && !hours && !spread && rate === 1);
 const reserve = hours ? Math.ceil(hours * 60) + 1 : waves;
 const keys = Array.from({ length: 101 }, () => randomBytes(24).toString("hex"));
 const env = {
@@ -84,7 +88,7 @@ function connect(url, i) {
       meter.frame(frame);
       // Report callback failures through the wave so finally can stop its server.
       try {
-        observe(i, frame);
+        if (!crash) observe(i, frame);
       } catch (error) {
         current.done.reject(error);
       }
@@ -137,14 +141,20 @@ function observe(i, frame) {
   (w.activity[name] ??= []).push(clock() - r.at_ms / rate);
 }
 async function open() {
-  const url = await host.ready;
+  let url = await host.ready;
+  if (process.env.SOAK_TLS_KEY) {
+    relay = await tlsMeter(url, orgs);
+    url = relay.url;
+  }
   clients = keys.slice(0, orgs).map((_, i) => connect(url, i));
   await Promise.all(clients.map((c) => c.ready));
 }
-async function close() {
+async function close(signal) {
   for (const c of clients) c.close();
   clients = [];
-  await host.stop();
+  relay?.close();
+  relay = undefined;
+  await host.stop(signal);
 }
 function percentiles(values) {
   values.sort((a, b) => a - b);
@@ -168,6 +178,7 @@ async function runWave(wave) {
   const between = meter.take(before.outbound - accounted);
   let lower = -Infinity,
     upper = Infinity;
+  const retry = [];
   const sent = clients.map(async (c, org) => {
     if (spread)
       await sleep(
@@ -185,6 +196,7 @@ async function runWave(wave) {
     const replies = await c.queueMany(batches);
     const end = clock();
     receipt.push(end - t);
+    if (crash) retry[org] = { batches, replies };
     assert.equal(replies.length, 100);
     for (const [j, { accepted: r }] of replies.entries()) {
       assert.equal(r.pilot, batches[j].pilot);
@@ -196,7 +208,7 @@ async function runWave(wave) {
   let timer;
   try {
     await Promise.race([
-      Promise.all([...sent, w.done.promise]),
+      Promise.all(crash ? sent : [...sent, w.done.promise]),
       new Promise((_, reject) => {
         timer = setTimeout(
           () => reject(Error("incomplete wave " + wave + " at " + w.finished)),
@@ -209,6 +221,29 @@ async function runWave(wave) {
   }
   const end = measure(),
     wall = end.t - before.t;
+  if (crash) {
+    // Kill immediately after all receipts. Indexing may still be in progress.
+    await close("SIGKILL");
+    const db = new DatabaseSync(path, { readOnly: true });
+    const pending = db.prepare("SELECT count(*) n FROM admission_log").get().n;
+    db.close();
+    host = server(path, env);
+    await open();
+    await Promise.all(clients.map(async (client, org) => {
+      const { batches, replies } = retry[org];
+      assert.deepEqual(await client.queueMany(batches), replies);
+      for (const [i, { accepted }] of replies.entries()) {
+        assert.deepEqual(accepted.actions, batches[i].actions);
+        assert.equal(client.pilot(batches[i].pilot).queue_end, batches[i].actions.length);
+      }
+    }));
+    const audit = new DatabaseSync(path, { readOnly: true });
+    assert.equal(audit.prepare("SELECT count(*) n FROM receipts").get().n, pilots);
+    assert.equal(audit.prepare("SELECT count(*) n FROM admission_log").get().n, 0);
+    audit.close();
+    console.log(JSON.stringify({ receiptMs: percentiles(receipt), pending, retried:pilots }));
+    return;
+  }
   const traffic = meter.take(end.outbound - before.outbound);
   accounted = end.outbound;
   assert.ok(lower <= upper + 1 / rate);
@@ -251,7 +286,7 @@ async function runWave(wave) {
     }),
   );
 }
-try {
+benchmark: try {
   const scout = fleet(await host.ready, keys[0]);
   try {
     await scout.ready;
@@ -263,6 +298,7 @@ try {
   prepare(path, plans, reserve);
   host = server(path, env);
   await open();
+  const connected = relay?.sample();
   const start = measure();
   console.log(
     JSON.stringify({
@@ -283,6 +319,7 @@ try {
     }),
   );
   accounted = start.outbound;
+  if (crash) { await runWave(1); break benchmark; }
   let wave = 0;
   do {
     assert.ok(wave < reserve, "opening reserve exhausted");
@@ -290,6 +327,15 @@ try {
   } while (hours ? clock() / 1000 - start.t < hours * 3600 : wave < waves);
   const end = measure();
   const tail = meter.take(end.outbound - accounted);
+  const network = relay?.sample();
+  if (network) {
+    network.initialBytes = connected.bytes;
+    network.bytes -= connected.bytes;
+    network.segments -= connected.segments;
+    network.payload = end.outbound - start.outbound;
+    network.tlsAndFraming = network.bytes - network.payload;
+    network.projectedTcpPayloadGB = network.bytes * 2592000 / (end.t - start.t) / 1e9;
+  }
   await close();
   host = server(path, env);
   await open();
@@ -316,6 +362,7 @@ try {
   console.log(
     JSON.stringify({
       verifiedAfterRestart: true,
+      network,
       tail,
       history,
       pages,
