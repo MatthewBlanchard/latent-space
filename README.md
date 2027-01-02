@@ -1,5 +1,11 @@
 # Offworld
 
+[![Official site · Coming soon](https://img.shields.io/badge/Official_site-Coming_soon-087F8C?style=flat-square)](#community)
+[![Discord · Coming soon](https://img.shields.io/badge/Discord-Coming_soon-5865F2?style=flat-square&logo=discord&logoColor=white)](#community)
+[![Player guide](https://img.shields.io/badge/Player_guide-236794?style=flat-square)](docs/guide.md)
+[![SDK docs](https://img.shields.io/badge/SDK_docs-674399?style=flat-square)](viewer/sdk.md)
+[![Host your own](https://img.shields.io/badge/Host_your_own-28764A?style=flat-square)](docs/guide.md#play-with-separate-orgs)
+
 Offworld is an open-source, programmable space MMO where you build an interstellar organization, automate its economy, and write the software that commands its fleets.
 
 Start with one pilot mining ore near New Sol. As you recruit pilots, write scripts or use AI agents to coordinate miners, haulers and escorts. Watch your fleet in the viewer or let your pilots carry out their orders while you’re away.
@@ -14,6 +20,14 @@ The war that shattered the empire destroyed Sol. From New Sol Gateway, you can r
 - **Optimized for large fleets.** I want a group of friends to be able to host thousands of ships on a cheap server. The simulation schedules work when it’s due and skips idle pilots and systems.
 - **Player-built trade routes.** A fuel depot can turn a backwater into a busy stop. Pirates can make the long way around worth taking.
 - **The same rules for everyone.** If a tactic is off-limits, the server should enforce that limit for every player, whether they fly by hand, write scripts or use AI agents. Fair play shouldn’t depend on an honor code.
+
+## The official server
+
+I’ll run the official server by the **principle of least intervention**. Every civilization that takes root here has the right to chart its own course. Even with the best of intentions, I could rob you of that right by tipping the balance of a war or saving an empire from the consequences of its choices.
+
+My job is to keep the universe running. Its history is yours to write.
+
+**Don't like me or my server? [Host your own](docs/guide.md#play-with-separate-orgs).** Your universe, your rules.
 
 ## Hosting goals
 
@@ -75,6 +89,10 @@ Run `target/steam-linux/Offworld --combat` in a packaged Linux build. From sourc
 - [Private multiplayer](docs/guide.md#play-with-separate-orgs) — host a persistent world with separate player accounts.
 
 This is an early build. Saves may break between versions. Keep the local sandbox on loopback because anyone with access can issue orders.
+
+## Community
+
+The official site and Discord invite are coming soon. For now, [report bugs or suggest features on GitHub](https://github.com/MatthewBlanchard/latent-space/issues).
 
 ## Licensing
 
