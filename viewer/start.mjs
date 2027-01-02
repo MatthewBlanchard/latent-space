@@ -13,7 +13,7 @@ function show() {
 byId("setup").onclick = show;
 dialog.onclose = () => {
   document.body.classList.remove("starting");
-  try { localStorage.setItem("offworld.viewer.started", "1"); } catch {}
+  try { localStorage.setItem("astraorba.viewer.started", "1"); } catch {}
 };
 byId("ask").onclick = () => {
   const help = byId("agent-help");
@@ -45,5 +45,5 @@ byId("sdk-download").onclick = () => {
 };
 if (location.pathname === "/fleet") toolAccess(dialog);
 let started = false;
-try { started = localStorage.getItem("offworld.viewer.started") === "1"; } catch {}
+try { started = localStorage.getItem("astraorba.viewer.started") === "1"; } catch {}
 if (!started && location.pathname !== "/drill") show();

@@ -8,7 +8,7 @@ import { server, sample } from "./world.mjs";
 
 const root = mkdtempSync("target/shared-");
 const path = root + "/world.sqlite";
-const bin = process.env.AGENTIC_BIN ?? "target/release/offworld";
+const bin = process.env.AGENTIC_BIN ?? "target/release/astraorba";
 function run(...args) {
   return spawnSync(bin, args, { encoding:"utf8", env:{...process.env, AGENTIC_DB:path} });
 }

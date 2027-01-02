@@ -1,6 +1,6 @@
 //! Ten waves of independent starter trips, using real queue admission and SQLite.
 mod fixture;
-use offworld::{
+use astraorba::{
     STARTER_TRIP,
     store::{Batch, Change, Edit, Store, Submission},
 };
@@ -9,7 +9,7 @@ fn main() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("economy.sqlite");
         let db = fixture::pilots(&path, rate * 10)?;
-        let mut catalog = offworld::catalog::Catalog::bundled();
+        let mut catalog = astraorba::catalog::Catalog::bundled();
         catalog.stations = serde_json::from_str(include_str!("../tests/fixtures/pre-market.json"))?;
         db.execute(
             "UPDATE definitions SET catalog=?",
@@ -45,7 +45,7 @@ fn main() -> anyhow::Result<()> {
         );
         println!(
             "Loads per 32.5s = {rate} over 325s: {balance}, {unsold} unsold, {paused} paused, {} credits left",
-            offworld::catalog::format_credits(
+            astraorba::catalog::format_credits(
                 state["stations"]["NewSol"]["repair_yard"]["credits_remaining"]
                     .as_u64()
                     .unwrap()

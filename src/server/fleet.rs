@@ -1,6 +1,6 @@
 //! Authenticated Org sessions. Only the benchmark fixture has a control key.
 use super::*;
-use offworld::store::CommittedResult;
+use astraorba::store::CommittedResult;
 use futures_util::SinkExt;
 use sha2::{Digest, Sha256};
 
@@ -288,7 +288,7 @@ impl Feed {
                 let changes = log
                     .stations
                     .as_ref()
-                    .map(|old| offworld::station::changes(old, &value));
+                    .map(|old| astraorba::station::changes(old, &value));
                 log.stations = Some(value.clone());
                 changes
             } else {
@@ -432,8 +432,8 @@ impl Hub {
     }
     pub(super) fn exchange(
         &self,
-        mut updates: Vec<offworld::store::ExchangeUpdate>,
-        mut intel: Vec<offworld::store::SensorUpdate>,
+        mut updates: Vec<astraorba::store::ExchangeUpdate>,
+        mut intel: Vec<astraorba::store::SensorUpdate>,
     ) {
         // An Org can observe many systems. Preserve every frame and its order
         // within the feed, but wake the socket only once per committed group.
@@ -624,13 +624,13 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
             batches: Vec<Batch>,
         },
         Runs {
-            runs: Vec<(Vec<offworld::Action>, usize, u8, RunIds)>,
+            runs: Vec<(Vec<astraorba::Action>, usize, u8, RunIds)>,
         },
         Inspect {
             inspect: usize,
         },
         Edit {
-            edit: offworld::store::Edit,
+            edit: astraorba::store::Edit,
         },
     }
     let mut flush = None;

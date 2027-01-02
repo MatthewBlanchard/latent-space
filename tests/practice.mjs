@@ -8,14 +8,14 @@ import {resolve} from "node:path";
 import {createInterface} from "node:readline";
 import {setTimeout as sleep} from "node:timers/promises";
 
-const exe = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
+const exe = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/AstraOrba");
 const root = mkdtempSync(resolve("target/practice tests "));
-const archive = root+"/offworld-sdk.zip";
+const archive = root+"/astraorba-sdk.zip";
 const extract = cwd => execFileSync("python3",["-m","zipfile","-e",archive,"."],{cwd});
 const home = root+"/user";
-const saved = home+"/offworld/world.sqlite";
-mkdirSync(home+"/offworld",{recursive:true});
-symlinkSync(exe,home+"/offworld/sdk-v1");
+const saved = home+"/astraorba/world.sqlite";
+mkdirSync(home+"/astraorba",{recursive:true});
+symlinkSync(exe,home+"/astraorba/sdk-v1");
 writeFileSync(saved,"untouched");
 const env = {
   ...process.env, XDG_DATA_HOME:home, LATENT_CLIENT:undefined, CARGO_TARGET_DIR:undefined,
@@ -64,7 +64,7 @@ for i in range(3000):
         assert.equal(await resource.text(),readFileSync(file,"utf8"));
       }
     }
-    assert.equal(readdirSync(tmp).filter(f=>f.startsWith("offworld-practice-")).length,1);
+    assert.equal(readdirSync(tmp).filter(f=>f.startsWith("astraorba-practice-")).length,1);
     absent();
     if (interrupt) {
       // Wait for the actual controller before killing its launcher. Starting
@@ -80,9 +80,9 @@ for i in range(3000):
       assert.match(stdout.trim(),/(?:^|\n)2000\s+0(?:\s+true)?$/);
       assert.doesNotMatch(stderr,/websocket:|session failed/i);
     }
-    for (let i=0; i<100 && readdirSync(tmp).some(f=>f.startsWith("offworld-practice-")); i++)
+    for (let i=0; i<100 && readdirSync(tmp).some(f=>f.startsWith("astraorba-practice-")); i++)
       await sleep(25);
-    assert.equal(readdirSync(tmp).filter(f=>f.startsWith("offworld-practice-")).length,0);
+    assert.equal(readdirSync(tmp).filter(f=>f.startsWith("astraorba-practice-")).length,0);
     await assert.rejects(fetch(match[1]+"health",{signal:AbortSignal.timeout(2000)}));
     console.log("PASS",language,interrupt?"launcher killed":"practice settlement","and cleanup");
   } finally {
@@ -104,5 +104,5 @@ try {
   }
   absent();
   assert.equal(readFileSync(saved,"utf8"),"untouched");
-  assert.deepEqual(readdirSync(home+"/offworld").sort(),["sdk-v1","viewers-v1","world.sqlite"]);
+  assert.deepEqual(readdirSync(home+"/astraorba").sort(),["sdk-v1","viewers-v1","world.sqlite"]);
 } finally { rmSync(root,{recursive:true,force:true}); }

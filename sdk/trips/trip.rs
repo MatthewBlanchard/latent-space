@@ -1,4 +1,4 @@
-use offworld_sdk::Client;
+use astraorba_sdk::Client;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut game = Client::new(&std::env::args().nth(1).ok_or("Missing target")?)?;

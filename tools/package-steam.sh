@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 export LATENT_STEAM_SDK="$(realpath "$LATENT_STEAM_SDK")"
 test -s "$LATENT_STEAM_SDK/redistributable_bin/linux64/libsteam_api.so"
 unset LATENT_STEAM_PUBLISHER_KEY
-cargo build --release --locked --features steam-client --bin offworld
+cargo build --release --locked --features steam-client --bin astraorba
 out="${CARGO_TARGET_DIR:-target}"
-install -Dm755 "$out/release/offworld" "$out/steam-depot/Offworld"
-echo "$out/steam-depot/Offworld"
+install -Dm755 "$out/release/astraorba" "$out/steam-depot/AstraOrba"
+echo "$out/steam-depot/AstraOrba"

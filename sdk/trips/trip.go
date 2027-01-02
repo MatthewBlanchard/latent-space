@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"offworld.local/sdk/offworld"
+	"astraorba.local/sdk/astraorba"
 	"os"
 )
 
@@ -15,7 +15,7 @@ func must(value any, err error) any {
 }
 
 func main() {
-	game, err := offworld.Open(os.Args[1])
+	game, err := astraorba.Open(os.Args[1])
 	if err != nil {
 		panic(err)
 	}

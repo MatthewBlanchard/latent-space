@@ -1,6 +1,6 @@
 using System;
 
-using var game = new Offworld(args[0]);
+using var game = new AstraOrba(args[0]);
 var p = game.Pilot(0);
 if (!game.CanControl(0).GetBoolean() || !p.GetProperty("docked").GetBoolean() ||
     p.GetProperty("pending").GetInt32() != 0 || p.GetProperty("paused").GetBoolean())

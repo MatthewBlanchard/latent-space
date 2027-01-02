@@ -16,7 +16,7 @@ S_API uint32 SteamAPI_ISteamUtils_GetAppID(ISteamUtils *) { return 123; }
 S_API bool SteamAPI_ISteamUser_BLoggedOn(ISteamUser *) { return true; }
 S_API uint64_steamid SteamAPI_ISteamUser_GetSteamID(ISteamUser *) { return freed<4 ? 1 : 2; }
 S_API HAuthTicket SteamAPI_ISteamUser_GetAuthTicketForWebApi(ISteamUser *,const char *identity) {
-    assert(!active && !strcmp(identity,"offworld"));
+    assert(!active && !strcmp(identity,"astraorba"));
     active=true;
     next=1;
     return 42;

@@ -1,14 +1,14 @@
-# Offworld SDK
+# Astra Orba SDK
 
-This SDK, its examples and the protocol are MIT licensed (see the LICENSE file in the exported SDK). You choose the license for your own controller. Keep the MIT notice when redistributing SDK code. The game, server and official viewer use AGPL-3.0-only. Run `Offworld --license` for the full terms.
+This SDK, its examples and the protocol are MIT licensed (see the LICENSE file in the exported SDK). You choose the license for your own controller. Keep the MIT notice when redistributing SDK code. The game, server and official viewer use AGPL-3.0-only. Run `AstraOrba --license` for the full terms.
 
 Build your own controller in a separate process. It can be a script, an agent tool, a command line or a custom dashboard. You decide what orders to send. The official client shows the results. No particular agent is required.
 
 Keep the viewer open while controlling its fleet. Only the JavaScript and TypeScript examples need Node.js 24 or later.
 
-Start the Linux client once under the same user as your controller. It registers a launcher at `$XDG_DATA_HOME/offworld/sdk-v1` (normally `~/.local/share/offworld/sdk-v1`). This link points to the most recently launched executable. It holds no permissions or session information. Open the client again after moving it.
+Start the Linux client once under the same user as your controller. It registers a launcher at `$XDG_DATA_HOME/astraorba/sdk-v1` (normally `~/.local/share/astraorba/sdk-v1`). This link points to the most recently launched executable. It holds no permissions or session information. Open the client again after moving it.
 
-The generated bindings use `LATENT_CLIENT` if set, then the registered launcher, then `Offworld` on PATH. If your controller runs with a separate home directory, set `LATENT_CLIENT` to the absolute executable path. In Steam, use **Manage → Browse local files** to find it.
+The generated bindings use `LATENT_CLIENT` if set, then the registered launcher, then `AstraOrba` on PATH. If your controller runs with a separate home directory, set `LATENT_CLIENT` to the absolute executable path. In Steam, use **Manage → Browse local files** to find it.
 
 ## Fly your first trip
 
@@ -30,7 +30,7 @@ Open just one local sandbox viewer. This command changes that sandbox and saves 
 bash trip.sh python
 ```
 
-The launcher asks the registered client for the live sandbox URL, even if the port changes after a restart. Run `Offworld --sandbox-url` to get that URL for a custom tool. With multiple viewers, pass the intended sandbox URL explicitly, for example `bash trip.sh python ws://127.0.0.1:4317/ws`. This also works for a standalone local server. Shared viewers require a private session from **Tool access**. Discovery never provides those sessions.
+The launcher asks the registered client for the live sandbox URL, even if the port changes after a restart. Run `AstraOrba --sandbox-url` to get that URL for a custom tool. With multiple viewers, pass the intended sandbox URL explicitly, for example `bash trip.sh python ws://127.0.0.1:4317/ws`. This also works for a standalone local server. Shared viewers require a private session from **Tool access**. Discovery never provides those sessions.
 
 The launcher accepts **python, javascript, typescript, rust, go and c#**. Run `bash trip.sh --help` to list them. Cargo and .NET may download dependencies on first use.
 
@@ -40,11 +40,11 @@ Agents can read `starters.json` to find each first-class language’s editable s
 
 Edit the controller under `trips/`, or open `go/cmd/trip/main.go` or `rust/examples/trip.rs`. The launcher accepts a local sandbox URL only. To control a shared pilot, adapt the example to your assigned pilot, location and permissions first. Use **Get started → Tool access** to create a private session and pass its path directly to the binding.
 
-For your own practice runner, start `Offworld --practice` with a pipe to its standard input. Read one line from standard output for the loopback WebSocket URL. Pass that URL explicitly to your controllers. Keep the input pipe open while they work and close it to stop the world. Each process has its own port and temporary save. Practice worlds stay outside sandbox discovery.
+For your own practice runner, start `AstraOrba --practice` with a pipe to its standard input. Read one line from standard output for the loopback WebSocket URL. Pass that URL explicitly to your controllers. Keep the input pipe open while they work and close it to stop the world. Each process has its own port and temporary save. Practice worlds stay outside sandbox discovery.
 
 ## Choose your language
 
-Pass the private tool session path from **Get started → Tool access** for multiplayer through the desktop viewer. For a headless shared world (with no desktop viewer), pass the server or tunnel's loopback WebSocket URL such as `ws://127.0.0.1:4317/ws` with `LATENT_TOKEN` set in the environment — this works in `Offworld --sdk`, `node stdio.mjs`, and every language binding. Python (`Client(url, token=...)`), JavaScript (`openSession(url, { token })`), TypeScript (`connect(url, { token })`), Rust (`Client::with_token(url, token)`), Go (`offworld.OpenWithToken(url, token)`), C# (`new Offworld(url, token)`) and Java (`new Offworld(url, token)`) also accept an explicit token argument and pass it via `LATENT_TOKEN` rather than command-line arguments. For a local sandbox pass its WebSocket URL with `LATENT_TOKEN` unset; use `/watch` for read-only sandbox access. Keep one client open for your whole fleet. Each client maintains a subscription and local cache. JavaScript and TypeScript run the SDK in process. The other bindings start the same executable in headless SDK mode.
+Pass the private tool session path from **Get started → Tool access** for multiplayer through the desktop viewer. For a headless shared world (with no desktop viewer), pass the server or tunnel's loopback WebSocket URL such as `ws://127.0.0.1:4317/ws` with `LATENT_TOKEN` set in the environment — this works in `AstraOrba --sdk`, `node stdio.mjs`, and every language binding. Python (`Client(url, token=...)`), JavaScript (`openSession(url, { token })`), TypeScript (`connect(url, { token })`), Rust (`Client::with_token(url, token)`), Go (`astraorba.OpenWithToken(url, token)`), C# (`new AstraOrba(url, token)`) and Java (`new AstraOrba(url, token)`) also accept an explicit token argument and pass it via `LATENT_TOKEN` rather than command-line arguments. For a local sandbox pass its WebSocket URL with `LATENT_TOKEN` unset; use `/watch` for read-only sandbox access. Keep one client open for your whole fleet. Each client maintains a subscription and local cache. JavaScript and TypeScript run the SDK in process. The other bindings start the same executable in headless SDK mode.
 
 Read `languages.json` for each binding’s file and support tier. Any other language can use [JSON Lines and the schemas](#other-languages-and-agents).
 
@@ -54,12 +54,12 @@ These include editable examples and integration tests for practice and saved wor
 
 | Language | Open a client from this directory | Finish |
 | --- | --- | --- |
-| Python 3 | `from offworld import Client` | Use the context manager below |
+| Python 3 | `from astraorba import Client` | Use the context manager below |
 | JavaScript | `import {openSession} from "./session.mjs"` then `const c = await openSession(target)` | `c.close()` |
 | TypeScript (Node 24+) | `import {connect} from "./client.mts"` then `const c = await connect(target)` | `c.close()` |
-| Rust | Add `offworld-sdk = { path = "path/to/sdk/rust" }` and call `offworld_sdk::Client::new(target)?` | Drop the client |
-| Go 1.19+ | In the `go` directory, import `"offworld.local/sdk/offworld"` and call `c, err := offworld.Open(target)` | Check `err` then `defer c.Close()` |
-| C# (.NET 8) | Include `Offworld.cs` in your project and write `using var c = new Offworld(target);` | Automatic with using |
+| Rust | Add `astraorba-sdk = { path = "path/to/sdk/rust" }` and call `astraorba_sdk::Client::new(target)?` | Drop the client |
+| Go 1.19+ | In the `go` directory, import `"astraorba.local/sdk/astraorba"` and call `c, err := astraorba.Open(target)` | Check `err` then `defer c.Close()` |
+| C# (.NET 8) | Include `AstraOrba.cs` in your project and write `using var c = new AstraOrba(target);` | Automatic with using |
 
 ### Generated bindings
 
@@ -67,36 +67,36 @@ These use the shared API and get export checks. Supply your own build and contro
 
 | Language | Open a client from this directory | Finish |
 | --- | --- | --- |
-| PowerShell 7.4+ | `Add-Type -Path ./Offworld.cs` then `$game = [Offworld]::new($target)` | `$game.Dispose()` in `finally` |
-| Nim 1.6+ | `import offworld` then `let game = openClient(target)` | `defer: game.close()` inside a proc |
-| Perl | `use lib "."; use Offworld; my $c = Offworld->new($target);` | Release the object |
-| Ruby | `require_relative "offworld"` then `Offworld.open(target) { \|c\| p c.pilot_ids }` | Automatic with the block |
-| PHP 8 CLI | `require 'Offworld.php';` then `$c = new Offworld($target);` | `$c->close();` |
-| Java 17+ | Compile `Offworld.java` with Gson 2.10+ and use `try (var c = new Offworld(target)) { ... }` | Automatic with try |
-| Kotlin | `Offworld(target).use { c -> println(c.inspectQueue(0L)) }` | Automatic with use |
-| Scala | `val c = new Offworld(target)` then `try println(c.inspectQueue(0L)) finally c.close()` | Explicit |
-| Groovy | `def c = new Offworld(target)` then `try { println c.inspectQueue(0L) } finally { c.close() }` | Explicit |
-| Clojure | `(with-open [c (Offworld. target)] (println (str (.inspectQueue c 0))))` | Automatic with with-open |
-| F# (.NET 8) | Reference the project below and write `use c = new Offworld(target)` inside a function | Automatic with use |
-| Visual Basic (.NET 8) | Reference the project below and write `Using c As New Offworld(target)` | `End Using` |
-| C (GNU C11) | Include `offworld.h`, link `-ljson-c` and check `ls_open(&c, target)` on an `ls_client c` for zero | `ls_close(&c);` |
-| C++17 | Include `offworld.hpp` alongside `offworld.h`, link `-ljson-c` and construct `offworld::Client c(target);` | Automatic on destruction |
-| Lua 5.4+ | Build the module below and use `local c <close> = require("offworld").open(target)` | Automatic with `<close>` |
-| Bash 5 + jq | `source ./offworld.bash` then `offworld_open "$target"` | `offworld_close` |
+| PowerShell 7.4+ | `Add-Type -Path ./AstraOrba.cs` then `$game = [AstraOrba]::new($target)` | `$game.Dispose()` in `finally` |
+| Nim 1.6+ | `import astraorba` then `let game = openClient(target)` | `defer: game.close()` inside a proc |
+| Perl | `use lib "."; use AstraOrba; my $c = AstraOrba->new($target);` | Release the object |
+| Ruby | `require_relative "astraorba"` then `AstraOrba.open(target) { \|c\| p c.pilot_ids }` | Automatic with the block |
+| PHP 8 CLI | `require 'AstraOrba.php';` then `$c = new AstraOrba($target);` | `$c->close();` |
+| Java 17+ | Compile `AstraOrba.java` with Gson 2.10+ and use `try (var c = new AstraOrba(target)) { ... }` | Automatic with try |
+| Kotlin | `AstraOrba(target).use { c -> println(c.inspectQueue(0L)) }` | Automatic with use |
+| Scala | `val c = new AstraOrba(target)` then `try println(c.inspectQueue(0L)) finally c.close()` | Explicit |
+| Groovy | `def c = new AstraOrba(target)` then `try { println c.inspectQueue(0L) } finally { c.close() }` | Explicit |
+| Clojure | `(with-open [c (AstraOrba. target)] (println (str (.inspectQueue c 0))))` | Automatic with with-open |
+| F# (.NET 8) | Reference the project below and write `use c = new AstraOrba(target)` inside a function | Automatic with use |
+| Visual Basic (.NET 8) | Reference the project below and write `Using c As New AstraOrba(target)` | `End Using` |
+| C (GNU C11) | Include `astraorba.h`, link `-ljson-c` and check `ls_open(&c, target)` on an `ls_client c` for zero | `ls_close(&c);` |
+| C++17 | Include `astraorba.hpp` alongside `astraorba.h`, link `-ljson-c` and construct `astraorba::Client c(target);` | Automatic on destruction |
+| Lua 5.4+ | Build the module below and use `local c <close> = require("astraorba").open(target)` | Automatic with `<close>` |
+| Bash 5 + jq | `source ./astraorba.bash` then `astraorba_open "$target"` | `astraorba_close` |
 
-For all five JVM languages compile the shared client once with JDK 17+ and Gson 2.10+. From the extracted SDK directory run `javac -cp "$GSON_JAR" Offworld.java`, where `GSON_JAR` is the path to your Gson JAR. Include `.:$GSON_JAR` on your compiler and runtime classpaths. The class is in the default package. Use `import Offworld` in a named Kotlin package. Pass a Gson JSON array as a single argument to `queueMany`. All five languages use the same generated methods and return Gson values.
+For all five JVM languages compile the shared client once with JDK 17+ and Gson 2.10+. From the extracted SDK directory run `javac -cp "$GSON_JAR" AstraOrba.java`, where `GSON_JAR` is the path to your Gson JAR. Include `.:$GSON_JAR` on your compiler and runtime classpaths. The class is in the default package. Use `import AstraOrba` in a named Kotlin package. Pass a Gson JSON array as a single argument to `queueMany`. All five languages use the same generated methods and return Gson values.
 
 PowerShell compiles the shared C# source in memory. No separate .NET SDK is required. Pass a typed array to `$game.QueueMany([System.Text.Json.JsonElement[]]@($batch))`. Nim uses `std/json` values for complex arguments and replies. For example, `game.prepareEdit(0, revision, %"Pause")` prepares a pause. Compile with `--path:.` from the SDK root if your controller lives in another directory.
 
-From your F#, Visual Basic or C# project, run `dotnet add reference /path/to/sdk/dotnet/Offworld.csproj`. Keep the extracted SDK together. All three languages use the same generated methods. For example, read the first pilot’s queue with `c.InspectQueue(0L).GetRawText()`. Pass a JSON array as a single `JsonElement` to `QueueMany`.
+From your F#, Visual Basic or C# project, run `dotnet add reference /path/to/sdk/dotnet/AstraOrba.csproj`. Keep the extracted SDK together. All three languages use the same generated methods. For example, read the first pilot’s queue with `c.InspectQueue(0L).GetRawText()`. Pass a JSON array as a single `JsonElement` to `QueueMany`.
 
-Use `methods.json` to look up a method in your language. Each entry corresponds to the positional arguments in `api.json`. For example, queue inspection is `inspect_queue` in Python, `inspectQueue` in Java, `InspectQueue` in Go, `ls_inspect_queue` in C and `offworld_inspect_queue` in Bash.
+Use `methods.json` to look up a method in your language. Each entry corresponds to the positional arguments in `api.json`. For example, queue inspection is `inspect_queue` in Python, `inspectQueue` in Java, `InspectQueue` in Go, `ls_inspect_queue` in C and `astraorba_inspect_queue` in Bash.
 
 Save as `inspect.py` and run `python3 inspect.py TARGET` from the extracted directory.
 
 ```python
 import sys
-from offworld import Client
+from astraorba import Client
 
 with Client(sys.argv[1]) as game:
     for pilot in game.pilot_ids():
@@ -110,8 +110,8 @@ TypeScript methods return promises. For JavaScript use `await c.pilot(0)` (or `a
 Install a C compiler, pkg-config, json-c and the development headers matching your Lua interpreter. Run these commands from the extracted SDK directory. If your distribution uses a versioned pkg-config name, replace `lua` in the build command with e.g. `lua5.4`.
 
 ```sh
-cc -std=gnu11 -shared -fPIC offworld_native.c $(pkg-config --cflags --libs lua json-c) -o offworld_native.so
-lua -e 'local c <close> = require("offworld").open("ws://127.0.0.1:4317/ws"); print(#c:pilot_ids())'
+cc -std=gnu11 -shared -fPIC astraorba_native.c $(pkg-config --cflags --libs lua json-c) -o astraorba_native.so
+lua -e 'local c <close> = require("astraorba").open("ws://127.0.0.1:4317/ws"); print(#c:pilot_ids())'
 ```
 
 Use the URL shown by your viewer. The second command prints the number of pilots.
@@ -123,7 +123,7 @@ Use colon calls such as `game:inspect_queue(0)`. Pilot IDs start at zero, Lua ar
 For single-pilot scripts, `run(pilot, actions, timeout_ms)` submits a batch and waits until the pilot is idle or paused, `submit(pilot, actions)` submits one batch and returns its `Acceptance` (raising an error if rejected), and `change_queue(pilot, change)` applies a queue edit using the pilot's current revision:
 
 ```python
-from offworld import Actions, Changes, Frontier, Places
+from astraorba import Actions, Changes, Frontier, Places
 
     plan = [
         Actions.undock,
@@ -139,7 +139,7 @@ from offworld import Actions, Changes, Frontier, Places
         game.change_queue(0, Changes.clear)
 ```
 
-In Python (`offworld.py`), TypeScript (`client.mts`) and JavaScript (`actions.mjs`), use the generated `Actions`, `Frontier`, `Places` and `Changes` builders instead of hand-writing tagged JSON.
+In Python (`astraorba.py`), TypeScript (`client.mts`) and JavaScript (`actions.mjs`), use the generated `Actions`, `Frontier`, `Places` and `Changes` builders instead of hand-writing tagged JSON.
 
 ### Durable retries, bulk fleets and explicit revision checks
 
@@ -158,7 +158,7 @@ When your controller needs to survive crashes, submit up to 128 pilots in one ro
 
 After a lost reply or a restart, reconnect to the same world and Org and pass the saved batch to `queue_many` again. The server returns the original acceptance even after the pilot finishes. Preparing again creates a new order. Existing controllers can still supply their own stable request IDs.
 
-Use `prepare_edit(pilot, revision, change)` with `edit_queue(edit)` when you want to persist an edit intent or fail on `stale_revision` if the pilot advanced since `inspect_queue`. Pass a change such as `"Pause"` or `{"Cancel": 7}` (or `Changes.pause`, `Changes.cancel(7)`, `Changes.replace([Actions.dock])` in Python, JavaScript and TypeScript). In Bash pass the change as JSON, for example `offworld_prepare_edit 0 1 '"Pause"'`. The server checks permissions, action validity and the expected revision on submission.
+Use `prepare_edit(pilot, revision, change)` with `edit_queue(edit)` when you want to persist an edit intent or fail on `stale_revision` if the pilot advanced since `inspect_queue`. Pass a change such as `"Pause"` or `{"Cancel": 7}` (or `Changes.pause`, `Changes.cancel(7)`, `Changes.replace([Actions.dock])` in Python, JavaScript and TypeScript). In Bash pass the change as JSON, for example `astraorba_prepare_edit 0 1 '"Pause"'`. The server checks permissions, action validity and the expected revision on submission.
 
 ## React to fleet changes
 
@@ -249,7 +249,7 @@ Shared sessions reject sandbox-only calls with `SANDBOX_ONLY`. Use `catalog().fr
 
 ## Other languages and agents
 
-Start `Offworld --sdk TARGET` as a subprocess. You can invoke the registered launcher directly with `"${XDG_DATA_HOME:-$HOME/.local/share}/offworld/sdk-v1" --sdk TARGET`. This uses the running client without opening a window or starting Steam again. You can also use `node stdio.mjs TARGET` with Node 24+. Write one UTF-8 JSON object per line to stdin. Flush and read one line from stdout for each request. Close stdin to exit. Startup failures go to stderr with a nonzero exit. Use a JSON parser that preserves unsigned 64-bit integers for credits and IDs.
+Start `AstraOrba --sdk TARGET` as a subprocess. You can invoke the registered launcher directly with `"${XDG_DATA_HOME:-$HOME/.local/share}/astraorba/sdk-v1" --sdk TARGET`. This uses the running client without opening a window or starting Steam again. You can also use `node stdio.mjs TARGET` with Node 24+. Write one UTF-8 JSON object per line to stdin. Flush and read one line from stdout for each request. Close stdin to exit. Startup failures go to stderr with a nonzero exit. Use a JSON parser that preserves unsigned 64-bit integers for credits and IDs.
 
 ```json
 {"method":"pilot_ids","args":[]}

@@ -11,11 +11,11 @@ import { encode } from "../examples/wire.mjs";
 import { manager } from "./grants.mjs";
 import { server } from "./world.mjs";
 
-const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
+const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/AstraOrba");
 const cwd = mkdtempSync(resolve("target/sdk-feed-"));
 const keys = Array.from({length:101}, () => randomBytes(32).toString("hex"));
 const host = server(cwd+"/db.sqlite", {
-  AGENTIC_BIN:process.env.FLEET_BIN ?? "target/debug/offworld",
+  AGENTIC_BIN:process.env.FLEET_BIN ?? "target/debug/astraorba",
   AGENTIC_FIXTURE:JSON.stringify(keys)
 });
 const children = [];

@@ -1,5 +1,5 @@
-use offworld::STARTER_TRIP;
-use offworld::wire;
+use astraorba::STARTER_TRIP;
+use astraorba::wire;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tungstenite::{Message, connect};
@@ -34,7 +34,7 @@ fn main() -> Result<()> {
         if pilot["pending"] == 0 {
             println!(
                 "{} credits, {} ore aboard",
-                offworld::catalog::format_credits(pilot["credits"].as_u64().unwrap()),
+                astraorba::catalog::format_credits(pilot["credits"].as_u64().unwrap()),
                 pilot["ore"]
             );
             break;

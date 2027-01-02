@@ -9,7 +9,7 @@ import { connect, trip } from "../examples/client.mjs";
 
 const dir = await mkdtemp(join(tmpdir(), "agentic-"));
 async function serve(test) {
-  const proc = spawn("target/debug/offworld", ["serve"], {
+  const proc = spawn("target/debug/astraorba", ["serve"], {
     env: { ...process.env, AGENTIC_PORT: "0", AGENTIC_DB: join(dir, "world.sqlite") },
   });
   const stopped = once(proc, "exit");
@@ -17,7 +17,7 @@ async function serve(test) {
   const timer = setTimeout(() => proc.kill("SIGKILL"), 30000);
   try {
     const [line] = await Promise.race([once(lines, "line"), stopped]);
-    assert.match(line, /^Offworld ws:/);
+    assert.match(line, /^AstraOrba ws:/);
     const url = line.split(" ")[1];
     await test(url);
   } finally {

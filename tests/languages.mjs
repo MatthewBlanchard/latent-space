@@ -10,12 +10,12 @@ import { contract } from "./contract.mjs";
 import { bindings } from "./bindings.mjs";
 import { server } from "./world.mjs";
 
-const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
+const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/AstraOrba");
 const cwd = mkdtempSync(resolve("target/languages-"));
 const run = (cmd,...args) => execFileSync(cmd,args,{cwd,timeout:60000,stdio:"pipe"}).toString();
 // No Node, shell utilities, project assets, Steam credentials or display.
 const clean = {PATH:cwd+"/empty",XDG_DATA_HOME:cwd+"/player data"};
-const link = clean.XDG_DATA_HOME+"/offworld/sdk-v1";
+const link = clean.XDG_DATA_HOME+"/astraorba/sdk-v1";
 const native = (cmd,...args) => execFileSync(cmd,args,{
   cwd,env:clean,timeout:75000,stdio:"pipe"
 }).toString();
@@ -37,7 +37,7 @@ async function launch(extra, exe=bin) {
 }
 try {
   run(bin,"--export-sdk");
-  run("python3","-m","zipfile","-e","offworld-sdk.zip",".");
+  run("python3","-m","zipfile","-e","astraorba-sdk.zip",".");
   const read = name => JSON.parse(readFileSync(cwd+"/"+name));
   const api = read("api.json");
   const methods = read("methods.json");
@@ -92,7 +92,7 @@ try {
   await contract(cwd,api,reader.path,false);
   await contract(cwd,api,sandbox,true);
   const inspect = (env, target=reader.path) => execFileSync("/usr/bin/python3",["-c",`
-from offworld import Client
+from astraorba import Client
 import sys
 with Client(sys.argv[1]) as c:
     print(c.pilot_ids())
@@ -101,13 +101,13 @@ with Client(sys.argv[1]) as c:
   const home = cwd+"/other home";
   mkdirSync(home+"/.local/share", {recursive:true});
   const homeTarget = await launch({XDG_DATA_HOME:undefined,HOME:home});
-  assert.equal(readlinkSync(home+"/.local/share/offworld/sdk-v1"),bin);
+  assert.equal(readlinkSync(home+"/.local/share/astraorba/sdk-v1"),bin);
   assert.match(inspect({HOME:home,PATH:""},homeTarget),/^\[0/);
   // The override wins even with a working registration and a fallback PATH.
   assert.throws(()=>inspect({...clean,LATENT_CLIENT:cwd+"/missing"}),/FileNotFoundError/);
   const fallback = cwd+"/fallback";
   mkdirSync(fallback);
-  symlinkSync(bin,fallback+"/Offworld");
+  symlinkSync(bin,fallback+"/AstraOrba");
   assert.equal(inspect({PATH:fallback}),"[0]");
   assert.equal(inspect({PATH:"",LATENT_CLIENT:moved}),"[0]");
   console.log("PASS automatic launcher, moved executable, separate worlds, explicit override and PATH fallback");
@@ -194,7 +194,7 @@ with Client(sys.argv[1]) as c:
     } finally { c.close(); }
   `);
   writeFileSync(cwd+"/rust/src/main.rs",`
-    use offworld_sdk::{Action, Change, Client, Command, Failure, Outcome, Place};
+    use astraorba_sdk::{Action, Change, Client, Command, Failure, Outcome, Place};
     fn main() -> std::io::Result<()> {
         let args: Vec<String> = std::env::args().collect();
         if args.get(1).map(|s| s.as_str()) == Some("--headless-shared") {
@@ -251,7 +251,7 @@ with Client(sys.argv[1]) as c:
   run("cargo","build","--offline","--quiet","--manifest-path","rust/Cargo.toml","--target-dir","compiled");
   for (const target of [reader.path,sandbox.replace(/ws$/,"watch")]) {
     assert.match(run("node","inspect.mts",target),/^false \[ 0/);
-    native(cwd+"/compiled/debug/offworld-sdk",target);
+    native(cwd+"/compiled/debug/astraorba-sdk",target);
   }
   // Headless shared-world authentication (no desktop client launched for account two).
   for (const [cmd,adapter] of [[bin,"--sdk"],[process.execPath,"stdio.mjs"]]) {
@@ -267,11 +267,11 @@ with Client(sys.argv[1]) as c:
   // TypeScript connect(url, { token }) + typed actions/builders/failures.
   run("node","typed.mts",sharedUrl,keys.two);
   // Rust Client::with_token + typed actions/edits/failures.
-  native(cwd+"/compiled/debug/offworld-sdk","--headless-shared",sharedUrl,keys.two);
+  native(cwd+"/compiled/debug/astraorba-sdk","--headless-shared",sharedUrl,keys.two);
   // Python Client(url) with LATENT_TOKEN and Client(url, token=...) + typed builders.
   execFileSync("/usr/bin/python3",["-c",`
 import sys, typing
-from offworld import Client, Actions, Frontier, Places, Changes, Pilot, Queue, Batch, Edit
+from astraorba import Client, Actions, Frontier, Places, Changes, Pilot, Queue, Batch, Edit
 for cls in (Pilot, Queue, Batch, Edit):
     assert typing.get_type_hints(cls)
 assert Actions.fly(Places.orbit(4)) == {"Fly": {"Orbit": 4}}
@@ -307,7 +307,7 @@ with Client(url, token=tok) as c:
   for (const target of [sandbox,writer.path]) {
     native("/usr/bin/python3","-c",`
 import sys
-from offworld import Client, Actions, Places, Changes
+from astraorba import Client, Actions, Places, Changes
 with Client(sys.argv[1]) as c:
     assert c.can_control(0)
     home = c.system(0)

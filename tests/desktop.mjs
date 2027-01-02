@@ -6,8 +6,8 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 
-const cwd = mkdtempSync(tmpdir() + "/offworld-");
-const exe = cwd + "/Offworld";
+const cwd = mkdtempSync(tmpdir() + "/astraorba-");
+const exe = cwd + "/AstraOrba";
 const env = { PATH: process.env.PATH, XDG_DATA_HOME: cwd, AGENTIC_PORT: "0" };
 const run = (cmd, ...args) => execFileSync(cmd, args, { cwd, env, timeout: 90000 });
 async function launch(test) {
@@ -16,7 +16,7 @@ async function launch(test) {
   try {
     const lines = createInterface({ input: child.stderr });
     const [line] = await Promise.race([once(lines, "line"), done]);
-    assert.match(line, /^Offworld ws:/);
+    assert.match(line, /^AstraOrba ws:/);
     await test(line.split(" ")[1]);
   } finally {
     child.kill();
@@ -24,7 +24,7 @@ async function launch(test) {
   }
 }
 try {
-  copyFileSync((process.env.CARGO_TARGET_DIR ?? "target") + "/steam-linux/Offworld", exe);
+  copyFileSync((process.env.CARGO_TARGET_DIR ?? "target") + "/steam-linux/AstraOrba", exe);
   const terms = run(exe, "--license").toString();
   assert.ok(terms.includes(readFileSync("LICENSE", "utf8")));
   assert.ok(terms.includes(readFileSync("sdk/LICENSE", "utf8")));
@@ -32,16 +32,16 @@ try {
   await launch(async url => {
     const root = new URL(url.replace(/^ws:/, "http:")).origin;
     const page = await (await fetch(root)).text();
-    assert.match(page, /<title>Offworld<\/title>/);
-    assert.match(page, /href="\/offworld-sdk\.zip"/);
+    assert.match(page, /<title>Astra Orba<\/title>/);
+    assert.match(page, /href="\/astraorba-sdk\.zip"/);
     assert.match(page, /Ask an agent/);
     assert.match(page, /Download SDK/);
-    const zip = await fetch(root + "/offworld-sdk.zip");
+    const zip = await fetch(root + "/astraorba-sdk.zip");
     assert.match(zip.headers.get("content-disposition"), /attachment/);
     run(exe, "--export-sdk");
     assert.throws(() => run(exe, "--export-sdk"), /Unable to export/);
     const bytes = Buffer.from(await zip.arrayBuffer());
-    assert.deepEqual(bytes, readFileSync(cwd + "/offworld-sdk.zip"));
+    assert.deepEqual(bytes, readFileSync(cwd + "/astraorba-sdk.zip"));
     writeFileSync(cwd + "/download.zip", bytes);
     run("python3", "-m", "zipfile", "-e", "download.zip", "sdk");
     for (const path of ["LICENSE", "rust/LICENSE"]) {
