@@ -93,7 +93,7 @@ export function fleet(
     socket = open(url);
     socket.binaryType = "arraybuffer";
     socket.onopen = () =>
-      socket.send(encode({ token, relative_v1: true, chart_v1:map.galaxy.version??"", ...positions }));
+      socket.send(encode({ token, relative_v2: true, chart_v1:map.galaxy.version??"", ...positions }));
     socket.onmessage = ({ data }) => {
       onWire(data);
       const bytes = new Uint8Array(data);
@@ -278,19 +278,35 @@ export function packetReader() {
   return input => inspectPacket(input, history);
 }
 
+function applyRuns(bytes, basis) {
+  const output = basis.slice();
+  let p = 1, end = 0;
+  while (p < bytes.length) {
+    const word = bytes[p] | (bytes[p + 1] << 8);
+    p += 2;
+    const start = word & 8191, count = (word >> 13) + 1;
+    if (start < end || start + count > output.length || p + count > bytes.length)
+      throw Error("Invalid fleet byte range");
+    end = start + count;
+    for (let i = start; i < end; i++) output[i] = bytes[p++];
+  }
+  return output;
+}
+
 export function inspectPacket(input, history) {
   const packet = input instanceof Uint8Array ? input : new Uint8Array(input);
   const bytes = packet[0] === 2 ? unpack(packet) : packet;
   const records = [];
   function record(raw) {
     let b, source;
-    if (raw[0] === 10 || raw[0] === 11) {
-      source = raw[0] === 10 ? "public" : "org";
+    if (raw[0] >= 10 && raw[0] <= 13) {
+      source = raw[0] & 1 ? "org" : "public";
       const end = raw.length - (source === "public" ? 2 : 1);
       const slot = raw[end] | ((raw[end + 1] ?? 0) << 8);
       const basis = history?.[source][slot];
       if (!basis) throw Error("Missing fleet basis");
-      b = unpack(raw.subarray(0, end), basis);
+      const payload = raw.subarray(0, end);
+      b = raw[0] >= 12 ? applyRuns(payload, basis) : unpack(payload, basis);
       if (b[0] !== 5) throw Error("Invalid relative record");
     } else b = unpack(raw);
     if (b[0] === 5) {
