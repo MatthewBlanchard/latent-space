@@ -1,6 +1,6 @@
 //! Authenticated Org sessions. Only the benchmark fixture has a control key.
 use super::*;
-use agentic_space::store::CommittedResult;
+use offworld::store::CommittedResult;
 use futures_util::SinkExt;
 use sha2::{Digest, Sha256};
 
@@ -288,7 +288,7 @@ impl Feed {
                 let changes = log
                     .stations
                     .as_ref()
-                    .map(|old| agentic_space::station::changes(old, &value));
+                    .map(|old| offworld::station::changes(old, &value));
                 log.stations = Some(value.clone());
                 changes
             } else {
@@ -432,8 +432,8 @@ impl Hub {
     }
     pub(super) fn exchange(
         &self,
-        mut updates: Vec<agentic_space::store::ExchangeUpdate>,
-        mut intel: Vec<agentic_space::store::SensorUpdate>,
+        mut updates: Vec<offworld::store::ExchangeUpdate>,
+        mut intel: Vec<offworld::store::SensorUpdate>,
     ) {
         // An Org can observe many systems. Preserve every frame and its order
         // within the feed, but wake the socket only once per committed group.
@@ -614,13 +614,13 @@ async fn session(mut socket: WebSocket, app: App, hub: Arc<Hub>) -> Result<()> {
             batches: Vec<Batch>,
         },
         Runs {
-            runs: Vec<(Vec<agentic_space::Action>, usize, u8, String)>,
+            runs: Vec<(Vec<offworld::Action>, usize, u8, String)>,
         },
         Inspect {
             inspect: usize,
         },
         Edit {
-            edit: agentic_space::store::Edit,
+            edit: offworld::store::Edit,
         },
     }
     let mut flush = None;

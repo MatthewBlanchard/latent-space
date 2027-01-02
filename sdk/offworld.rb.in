@@ -1,13 +1,13 @@
 require "json"
 
-class LatentSpace
+class Offworld
   def initialize(target)
     root = ENV["XDG_DATA_HOME"].to_s
     root = File.join(ENV["HOME"], ".local/share") if !root.start_with?("/") && ENV["HOME"]
-    link = File.join(root, "latent-space/sdk-v1")
+    link = File.join(root, "offworld/sdk-v1")
     exe = ENV["LATENT_CLIENT"].to_s
     exe = link if exe.empty? && root.start_with?("/") && File.symlink?(link) && File.executable?(link)
-    @io = IO.popen([exe.empty? ? "LatentSpace" : exe, "--sdk", target], "r+")
+    @io = IO.popen([exe.empty? ? "Offworld" : exe, "--sdk", target], "r+")
     @io.sync = true
   end
 

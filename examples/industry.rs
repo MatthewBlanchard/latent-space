@@ -1,7 +1,7 @@
 //! Exercise the production deadlines independently of pilot traffic and sockets.
 //! Seed one real delivery, then accelerate simulation time through a funded backlog.
 mod fixture;
-use agentic_space::{
+use offworld::{
     Action, Place,
     catalog::Catalog,
     store::{Batch, Store, Submission},

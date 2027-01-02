@@ -1,5 +1,5 @@
 //! Same 128 successful dock/undock completions, different amounts of queued work.
-use agentic_space::{
+use offworld::{
     Action,
     store::{Batch, Store},
 };

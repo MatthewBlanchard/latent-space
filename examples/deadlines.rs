@@ -1,5 +1,5 @@
 //! Isolate the pilot deadline index from the rest of the simulation.
-use agentic_space::scheduler::{Deadlines, Key};
+use offworld::scheduler::{Deadlines, Key};
 use std::{
     cmp::Reverse,
     hint::black_box,

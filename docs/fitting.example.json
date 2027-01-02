@@ -1,0 +1,172 @@
+{
+  "services": {
+    "dock": {"facility": "dock", "ms": 5000, "fee": 100, "inputs": {}},
+    "overhaul": {"facility": "shipyard", "ms": 120000, "fee": 2500, "inputs": {"parts": 2}}
+  },
+  "stacking_bps": {"bulk_yield": [10000, 5000]},
+  "defense": {
+    "order": ["shield", "armor", "hull"],
+    "shield_quiet_ms": 15000,
+    "shield_hp_per_second": 2,
+    "armor_repair": "dock"
+  },
+  "hulls": {
+    "kestrel": {
+      "role": "Survey courier",
+      "base": {"cpu": 6, "cooling": 4, "hull_hp": 55, "units_per_cycle": 1},
+      "builtins": ["basic_gun", "gather"],
+      "slots": {
+        "core": {"accept": ["reactor"], "size": 1, "service": "overhaul", "required": true},
+        "system": {"accept": ["sensor", "shield", "propulsion"], "size": 1, "service": "dock"},
+        "nose": {"accept": ["turret"], "size": 1, "service": "dock"}
+      },
+      "factory_fit": {"core": "compact_core", "system": "scanner"}
+    },
+    "burrower": {
+      "role": "Crystal prospector",
+      "base": {"cpu": 7, "cooling": 5, "hull_hp": 75, "units_per_cycle": 1},
+      "builtins": ["basic_gun", "gather"],
+      "slots": {
+        "core": {"accept": ["reactor"], "size": 1, "service": "overhaul", "required": true},
+        "head": {"accept": ["industrial"], "size": 1, "service": "dock"},
+        "system": {"accept": ["sensor", "shield"], "size": 1, "service": "dock"}
+      },
+      "factory_fit": {"core": "compact_core", "head": "precision", "system": "scanner"}
+    },
+    "longhaul": {
+      "role": "Fuel tender",
+      "base": {"cpu": 4, "cooling": 4, "hull_hp": 90, "units_per_cycle": 1},
+      "builtins": ["basic_gun", "gather"],
+      "slots": {
+        "core": {"accept": ["reactor"], "size": 1, "service": "overhaul", "required": true},
+        "bay": {"accept": ["storage", "tank", "plating"], "size": 2, "service": "overhaul"},
+        "system": {"accept": ["shield", "propulsion"], "size": 1, "service": "dock"}
+      },
+      "factory_fit": {"core": "compact_core"}
+    },
+    "excavator": {
+      "role": "Independent miner",
+      "base": {"cpu": 8, "cooling": 7, "hull_hp": 125, "units_per_cycle": 1},
+      "builtins": ["basic_gun", "gather"],
+      "slots": {
+        "core": {"accept": ["reactor"], "size": 2, "service": "overhaul", "required": true},
+        "head": {"accept": ["industrial"], "size": 1, "service": "dock"},
+        "system": {"accept": ["sensor", "shield"], "size": 1, "service": "dock"},
+        "bay": {"accept": ["plating"], "size": 2, "service": "overhaul"}
+      },
+      "factory_fit": {"core": "standard_core", "head": "precision", "system": "scanner", "bay": "plate_kit"},
+      "restricted_holds": [{"volume": 40, "items": ["ore", "ice", "prism", "copper", "titanium"]}]
+    },
+    "atlas": {
+      "role": "Bulk freighter",
+      "base": {"cpu": 5, "cooling": 6, "hull_hp": 140, "units_per_cycle": 1},
+      "builtins": ["basic_gun", "gather"],
+      "slots": {
+        "core": {"accept": ["reactor"], "size": 2, "service": "overhaul", "required": true},
+        "bay": {"accept": ["storage", "plating"], "size": 2, "service": "overhaul"},
+        "system": {"accept": ["shield", "propulsion"], "size": 1, "service": "dock"}
+      },
+      "factory_fit": {"core": "standard_core", "system": "shield"}
+    },
+    "foreman": {
+      "base": {"cpu": 8, "cargo_volume": 20, "units_per_cycle": 1, "cooling": 10, "hull_hp": 100},
+      "builtins": ["basic_gun", "gather"],
+      "slots": {
+        "core": {"accept": ["reactor"], "size": 2, "service": "overhaul", "required": true},
+        "port": {"accept": ["industrial"], "size": 2, "service": "dock"},
+        "starboard": {"accept": ["industrial"], "size": 2, "service": "dock"},
+        "system": {"accept": ["sensor", "shield"], "size": 1, "service": "dock"},
+        "bay": {"accept": ["plating", "storage", "tank"], "size": 2, "service": "overhaul"}
+      },
+      "factory_fit": {"core": "standard_core", "port": "bulk", "starboard": "bulk", "system": "scanner"},
+      "role": "Fleet cutter",
+      "name": "Foreman",
+      "mass_t": 320,
+      "speed": 72,
+      "fuel_efficiency": 160,
+      "fuel_capacity": 1600,
+      "gather_ms": 3000
+    },
+    "ward": {
+      "role": "Convoy escort",
+      "base": {"cpu": 6, "cooling": 9, "hull_hp": 115, "units_per_cycle": 1, "cargo_volume": 6},
+      "builtins": ["basic_gun", "gather"],
+      "slots": {
+        "core": {"accept": ["reactor"], "size": 2, "service": "overhaul", "required": true},
+        "port": {"accept": ["turret"], "size": 1, "service": "dock"},
+        "starboard": {"accept": ["turret"], "size": 1, "service": "dock"},
+        "system": {"accept": ["shield", "propulsion"], "size": 1, "service": "dock"},
+        "bay": {"accept": ["plating"], "size": 2, "service": "overhaul"}
+      },
+      "factory_fit": {"core": "standard_core", "port": "laser", "starboard": "laser", "system": "shield"},
+      "name": "Ward",
+      "mass_t": 180,
+      "speed": 100,
+      "fuel_efficiency": 120,
+      "fuel_capacity": 1800,
+      "gather_ms": 16000
+    }
+  },
+  "modules": {
+    "standard_core": {"type": "reactor", "size": 2, "supply": {"grid": 12}},
+    "hot_core": {
+      "type": "reactor",
+      "size": 2,
+      "supply": {"grid": 16},
+      "draw": {"cooling": 3},
+      "add": {"jump_fuel_bps": 2500}
+    },
+    "bulk": {
+      "type": "industrial",
+      "size": 2,
+      "draw": {"grid": 5, "cpu": 1, "cooling": 4},
+      "add": {"units_per_cycle": 2},
+      "stack": "bulk_yield"
+    },
+    "precision": {
+      "type": "industrial",
+      "size": 1,
+      "draw": {"grid": 2, "cpu": 3, "cooling": 1},
+      "add": {"units_per_cycle": 1},
+      "grants": ["finish_seam"]
+    },
+    "scanner": {
+      "type": "sensor",
+      "size": 1,
+      "draw": {"grid": 1, "cpu": 4},
+      "grants": ["survey", "target_extraction"]
+    },
+    "shield": {
+      "type": "shield",
+      "size": 1,
+      "draw": {"grid": 4, "cpu": 2, "cooling": 2},
+      "add": {"shield_hp": 20}
+    },
+    "plate_kit": {
+      "type": "plating",
+      "size": 2,
+      "draw": {"cpu": 1},
+      "add": {"armor_hp": 30, "mass_t": 10, "flight_time_bps": 2000}
+    },
+    "rack": {
+      "type": "storage",
+      "size": 2,
+      "draw": {"grid": 1, "cpu": 2},
+      "add": {"cargo_volume": 10, "hull_hp": -15}
+    },
+    "tanker": {
+      "type": "tank",
+      "size": 2,
+      "draw": {"grid": 2, "cpu": 1},
+      "reserve": {"from": "cargo_volume", "bps": 5000, "to": "fuel_capacity", "per_unit": 1200}
+    },
+    "compact_core": {"type": "reactor", "size": 1, "supply": {"grid": 6}},
+    "laser": {"type": "turret", "size": 1, "draw": {"grid": 4, "cpu": 2, "cooling": 3}, "add": {"damage": 4}},
+    "interceptor_drive": {
+      "type": "propulsion",
+      "size": 1,
+      "draw": {"grid": 3, "cpu": 2, "cooling": 2},
+      "add": {"speed": 24, "jump_fuel_bps": 2000}
+    }
+  }
+}

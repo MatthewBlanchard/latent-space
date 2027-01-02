@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import assert from "node:assert/strict";
 
+const liquidated = [0, 0];
 const cycles = Number(process.argv[2] ?? 2);
 // Each starter has fuel for 30 trips. The book retains 128 trades.
 assert.ok(Number.isSafeInteger(cycles) && cycles > 0 && cycles <= 30);
@@ -14,7 +15,7 @@ const root = mkdtempSync("target/partners-");
 const path = root + "/world.sqlite";
 const keys = JSON.parse(
   execFileSync(
-    process.env.AGENTIC_BIN ?? "target/release/agentic-space",
+    process.env.AGENTIC_BIN ?? "target/release/offworld",
     ["create-shared", "north", "south"],
     { env: { ...process.env, AGENTIC_DB: path } },
   ),
@@ -59,6 +60,7 @@ try {
         alwaysMine,
         report(event) {
           if (event.mine) trips++;
+          if (event.liquidated) liquidated[event.pilot] += event.liquidated;
           console.log(event);
         },
       }),
@@ -78,8 +80,11 @@ try {
   assert.equal(volume("ore") + stored + cycles * 10, trips * 10);
   if (cycles <= 3) assert.equal(stored, 0);
   assert.equal(volume("parts"), cycles * 3);
-  assert.ok(trades("parts").every((t) => t.price === 100));
-  const proceeds = trades("ore").reduce((sum, t) => sum + t.price * t.units, 0);
+  assert.ok(trades("parts").every((t) => t.price >= 100));
+  assert.equal(volume("plate"), liquidated[0] + liquidated[1]);
+  const proceeds = trades("ore")
+    .concat(trades("plate"))
+    .reduce((sum, t) => sum + t.price * t.units, 0);
   let wallets = 0;
   for (const [i, c] of clients.entries()) {
     const pilot = c.pilot(i);
@@ -93,7 +98,7 @@ try {
     assert.equal(pilot.ore, 0);
     assert.deepEqual(account.orders, []);
     assert.equal(account.credits, 0);
-    assert.equal(account.goods.plate, 2 * cycles - sold);
+    assert.equal(account.goods.plate, 2 * cycles - sold - liquidated[i]);
     assert.equal(account.goods.parts ?? 0, (cycles - sold) * 3);
     wallets += pilot.credits;
   }

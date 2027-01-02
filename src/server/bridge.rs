@@ -108,7 +108,7 @@ pub async fn run(session: Session, ready: Option<std::sync::mpsc::Sender<String>
     if let Some(tx) = ready {
         tx.send(url)?;
     }
-    eprintln!("Latent Space session {path}");
+    eprintln!("Offworld session {path}");
     axum::serve(
         listener.tap_io(|io| {
             let _ = io.set_nodelay(true);

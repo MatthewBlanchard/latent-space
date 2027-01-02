@@ -1,5 +1,9 @@
 import { openSession } from "./session.mjs";
-export async function connect(target: string) {
-  const session = await openSession(target);
+export { Places, Actions, Frontier, Changes } from "./actions.mjs";
+export interface ConnectOptions {
+  token?: string;
+}
+export async function connect(target: string, options?: ConnectOptions) {
+  const session = await openSession(target, options);
   return {
     close: session.close,

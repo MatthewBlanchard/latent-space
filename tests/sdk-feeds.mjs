@@ -11,11 +11,11 @@ import { encode } from "../examples/wire.mjs";
 import { manager } from "./grants.mjs";
 import { server } from "./world.mjs";
 
-const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/LatentSpace");
+const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
 const cwd = mkdtempSync(resolve("target/sdk-feed-"));
 const keys = Array.from({length:101}, () => randomBytes(32).toString("hex"));
 const host = server(cwd+"/db.sqlite", {
-  AGENTIC_BIN:process.env.FLEET_BIN ?? "target/debug/agentic-space",
+  AGENTIC_BIN:process.env.FLEET_BIN ?? "target/debug/offworld",
   AGENTIC_FIXTURE:JSON.stringify(keys)
 });
 const children = [];
@@ -29,7 +29,7 @@ function launch(args, env={}) {
 async function connect(org) {
   const app = launch(["--headless"],{LATENT_WS:await host.ready,LATENT_TOKEN:keys[org]});
   const [line] = await once(createInterface({input:app.stderr}),"line");
-  const {viewer} = JSON.parse(readFileSync(line.split(" ")[3]));
+  const {viewer} = JSON.parse(readFileSync(line.split(" ")[2]));
   const grant = await manager(viewer).create("Observer",{mode:"observe"});
   const tool = launch(["--sdk",grant.path]);
   const output = createInterface({input:tool.stdout})[Symbol.asyncIterator]();
@@ -69,6 +69,7 @@ try {
   publish("storage/Port/personal/0",{plate:2},0);
   publish("account/0/Port/0",{credits:450},0);
   publish("fuelOwner/0",{credits:900},0);
+  publish("discovery/100",{deposits:[],wormhole:2399},0);
   publish("contract/secret",{units:3},0);
   publish("book/test",{price:40});
   publish("contract/open",{units:7});
@@ -82,11 +83,25 @@ try {
     assert.deepEqual(await tool.call("book","test"),{price:40});
     assert.deepEqual(await tool.call("contract","open"),{units:7});
     assert.deepEqual(await tool.call("contract","secret"),tool===owner ? {units:3} : null);
+    const discovery = tool===owner ? {deposits:[],wormhole:2399} : null;
+    assert.deepEqual(await tool.call("discovery",100),discovery);
+    assert.deepEqual((await tool.call("systems",[100]))[0].discovery ?? null,discovery);
     assert.deepEqual(await tool.call("account",0,"Port",0),tool===owner ? {credits:450} : null);
     assert.deepEqual(await tool.call("depot_owner",0),tool===owner ? {credits:900} : null);
     assert.deepEqual(await tool.call("org_storage","Port"),tool===owner ? {ore:31} : {});
     assert.deepEqual(await tool.call("personal_storage","Port",0),tool===owner ? {plate:2} : {});
   }
+  let {cursor} = await owner.call("start_updates");
+  for (let revision=1;revision<=257;revision++)
+    publish("pilot/0",{state:{revision}},0);
+  publish("order/fence",{done:true},0);
+  while (!await owner.call("order","fence"))
+    ({cursor} = await owner.call("wait_change",cursor,5000));
+  const overflow = await owner.call("wait_updates",5000);
+  assert.ok(overflow.reset);
+  assert.ok(overflow.events.length <= 256);
+  assert.equal((await owner.call("pilot",0)).revision,257);
+  assert.equal(await other.call("pilot",0),null);
   console.log("PASS packaged SDK public updates, private cache isolation and scoped change notifications");
 } finally {
   clearTimeout(timeout);

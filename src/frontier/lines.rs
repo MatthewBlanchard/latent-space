@@ -425,6 +425,20 @@ mod tests {
         }
         assert_eq!(w.frontier_due(), None);
         let x = &w.galaxy().unwrap().exchanges["0/Port"];
+        // An overpriced workshop offer stays in escrow. A private buyer
+        // can still clear it without an artificial public price floor.
+        assert_eq!(x.accounts[&0].credits, 1800);
+        w.frontier_action(
+            1,
+            &Limit {
+                item: "plate".into(),
+                units: 3,
+                price: 1000,
+                buy: true,
+            },
+        )
+        .unwrap();
+        let x = &w.galaxy().unwrap().exchanges["0/Port"];
         assert_eq!(x.accounts[&0].credits, 4800);
         assert_eq!(x.accounts[&0].goods["plate"], 1);
         assert!(!x.orders.iter().any(|o| o.owner == Some(0)));
