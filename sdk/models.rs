@@ -28,15 +28,15 @@ pub fn wire_defs() -> BTreeMap<String, Value> {
         obj.remove("title");
         defs.insert(name.to_owned(), root);
     }
-    collect("Action", schemars::schema_for!(offworld::Action), &mut defs);
+    collect("Action", schemars::schema_for!(astraorba::Action), &mut defs);
     collect(
         "Change",
-        schemars::schema_for!(offworld::store::Change),
+        schemars::schema_for!(astraorba::store::Change),
         &mut defs,
     );
     collect(
         "Failure",
-        schemars::schema_for!(offworld::Failure),
+        schemars::schema_for!(astraorba::Failure),
         &mut defs,
     );
     defs
@@ -670,7 +670,7 @@ fn doc_schema(schema: &Value) -> String {
 
 pub fn wire_docs(wire: &BTreeMap<String, Value>) -> String {
     let mut out = String::from(
-        "## Wire types\n\nActions, queue edits, places and failures use these exact JSON shapes (also in `queue_many.schema.json`, `edit_queue.schema.json` and `failure.schema.json`). JavaScript (`actions.mjs`), TypeScript (`client.mts`) and Python (`offworld.py`) also export `Places`, `Actions`, `Frontier` and `Changes` builders.\n\n",
+        "## Wire types\n\nActions, queue edits, places and failures use these exact JSON shapes (also in `queue_many.schema.json`, `edit_queue.schema.json` and `failure.schema.json`). JavaScript (`actions.mjs`), TypeScript (`client.mts`) and Python (`astraorba.py`) also export `Places`, `Actions`, `Frontier` and `Changes` builders.\n\n",
     );
     let primary = ["Action", "Command", "Place", "Change", "Failure"];
     let order = primary

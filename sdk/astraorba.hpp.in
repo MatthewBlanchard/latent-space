@@ -1,10 +1,10 @@
 #pragma once
-#include "offworld.h"
+#include "astraorba.h"
 #include <memory>
 #include <stdexcept>
 #include <system_error>
 
-namespace offworld {
+namespace astraorba {
 using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
 
 class Client {

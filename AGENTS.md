@@ -1,4 +1,4 @@
-# Offworld
+# Astra Orba
 
 ## Pull requests
 
@@ -10,7 +10,7 @@
 
 ## Pre-release saves are disposable
 
-Offworld is unreleased. Keep one current set of gameplay rules. When a change breaks local development saves, delete the incompatible saves and their SQLite side files after stopping any writers. Skip save migrations, compatibility flags and old-save handoff notes. Preserve durability, retry safety and restart recovery within the current build.
+Astra Orba is unreleased. Keep one current set of gameplay rules. When a change breaks local development saves, delete the incompatible saves and their SQLite side files after stopping any writers. Skip save migrations, compatibility flags and old-save handoff notes. Preserve durability, retry safety and restart recovery within the current build.
 
 ## Performance is a core design constraint
 

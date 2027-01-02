@@ -172,5 +172,5 @@ export function calls(api,methods,language) {
       }
     }).join("\n");
   }
-  return block("g",sandbox)+"\n"+(language==="Bash"?'offworld_close\noffworld_open "$SHARED"\n':"")+block("s",shared);
+  return block("g",sandbox)+"\n"+(language==="Bash"?'astraorba_close\nastraorba_open "$SHARED"\n':"")+block("s",shared);
 }

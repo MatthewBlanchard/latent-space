@@ -4,9 +4,9 @@
 // The SDK is served from the same embedded archive as the browser viewer.
 static gboolean save_sdk(WebKitDownload *download, const gchar *name, gpointer window) {
     (void)name;
-    GtkWidget *picker = gtk_file_chooser_dialog_new("Save Offworld SDK", GTK_WINDOW(window),
+    GtkWidget *picker = gtk_file_chooser_dialog_new("Save Astra Orba SDK", GTK_WINDOW(window),
         GTK_FILE_CHOOSER_ACTION_SAVE, "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
-    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(picker), "offworld-sdk.zip");
+    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(picker), "astraorba-sdk.zip");
     gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(picker), TRUE);
     if (gtk_dialog_run(GTK_DIALOG(picker)) == GTK_RESPONSE_ACCEPT) {
         gchar *uri = gtk_file_chooser_get_uri(GTK_FILE_CHOOSER(picker));
@@ -37,10 +37,10 @@ static gboolean restrict_navigation(WebKitWebView *view, WebKitPolicyDecision *d
     return FALSE;
 }
 
-int offworld_window(const char *url) {
+int astraorba_window(const char *url) {
     if (!gtk_init_check(NULL, NULL)) return 1;
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(window), "Offworld");
+    gtk_window_set_title(GTK_WINDOW(window), "Astra Orba");
     gtk_window_set_default_size(GTK_WINDOW(window), 1280, 800);
     WebKitWebView *view = WEBKIT_WEB_VIEW(webkit_web_view_new());
     g_signal_connect(webkit_web_view_get_context(view), "download-started", G_CALLBACK(download_started), window);

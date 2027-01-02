@@ -20,17 +20,17 @@ exports = check_output(["nm","-D",sdk/"redistributable_bin/linux64/libsteam_api.
 names = re.findall(r"X\((\w+)\)", Path("viewer/steam.cpp").read_text())
 assert names and all(" SteamAPI_"+name+"\n" in exports for name in names)
 shim = CDLL(str(root/"shim.so"))
-shim.offworld_init.argtypes=[c_void_p,c_size_t,c_uint32]
-shim.offworld_init.restype=c_bool
-shim.offworld_request.restype=c_bool
-shim.offworld_poll.argtypes=[c_void_p,c_size_t]
+shim.astraorba_init.argtypes=[c_void_p,c_size_t,c_uint32]
+shim.astraorba_init.restype=c_bool
+shim.astraorba_request.restype=c_bool
+shim.astraorba_poll.argtypes=[c_void_p,c_size_t]
 image=(root/"fixture.so").read_bytes()
-assert shim.offworld_init(image,len(image),123)
+assert shim.astraorba_init(image,len(image),123)
 out=create_string_buffer(2560)
-assert shim.offworld_request() and shim.offworld_poll(out,len(out))==3
-assert out.raw[:3]==b"abc" and shim.offworld_poll(out,len(out))==0
-shim.offworld_cancel()
-assert shim.offworld_request() and shim.offworld_poll(out,len(out))<0
-shim.offworld_cancel()
+assert shim.astraorba_request() and shim.astraorba_poll(out,len(out))==3
+assert out.raw[:3]==b"abc" and shim.astraorba_poll(out,len(out))==0
+shim.astraorba_cancel()
+assert shim.astraorba_request() and shim.astraorba_poll(out,len(out))<0
+shim.astraorba_cancel()
 print("PASS SDK exports, embedded loader, callback ownership, cancellation and account change")
 PY

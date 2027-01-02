@@ -1,5 +1,5 @@
 import sys
-from offworld import Client
+from astraorba import Client
 
 with Client(sys.argv[1]) as game:
     pilot = game.pilot(0)

@@ -108,7 +108,7 @@ pub async fn run(session: Session, ready: Option<std::sync::mpsc::Sender<String>
     if let Some(tx) = ready {
         tx.send(url)?;
     }
-    eprintln!("Offworld session {path}");
+    eprintln!("AstraOrba session {path}");
     axum::serve(
         listener.tap_io(|io| {
             let _ = io.set_nodelay(true);

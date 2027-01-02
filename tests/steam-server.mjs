@@ -8,8 +8,8 @@ import { fleet } from "../examples/fleet.mjs";
 import { encode,decode } from "../examples/wire.mjs";
 import { once } from "node:events";
 
-const bin = process.env.AGENTIC_BIN ?? "target/steam-server/offworld-server";
-const local = "target/steam-linux/Offworld";
+const bin = process.env.AGENTIC_BIN ?? "target/steam-server/astraorba-server";
+const local = "target/steam-linux/AstraOrba";
 const dir = mkdtempSync("target/steam-login-");
 const db = dir + "/steam.sqlite";
 function run(exe, path, args, key) {

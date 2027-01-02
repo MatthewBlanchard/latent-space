@@ -1,6 +1,6 @@
 #[path = "models.rs"]
 mod models;
-use offworld::{
+use astraorba::{
     Failure,
     store::{Batch, Edit},
 };
@@ -39,7 +39,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
     files!(
         "",
         "api.json",
-        "offworld_native.c",
+        "astraorba_native.c",
         "stdio.mjs",
         "line.mjs",
         "session.mjs",
@@ -59,7 +59,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         (
             "Python",
             Snake,
-            "offworld.py",
+            "astraorba.py",
             Some(("trips/trip.py", include_str!("trips/trip.py"))),
         ),
         (
@@ -83,31 +83,31 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         (
             "Go",
             Pascal,
-            "go/offworld/client.go",
+            "go/astraorba/client.go",
             Some(("go/cmd/trip/main.go", include_str!("trips/trip.go"))),
         ),
         (
             "C#",
             Pascal,
-            "Offworld.cs",
+            "AstraOrba.cs",
             Some(("trips/cs/Program.cs", include_str!("trips/cs/Program.cs"))),
         ),
-        ("PowerShell", Pascal, "Offworld.cs", None),
-        ("Nim", Camel, "offworld.nim", None),
-        ("Ruby", Snake, "offworld.rb", None),
-        ("PHP", Camel, "Offworld.php", None),
-        ("Perl", Snake, "Offworld.pm", None),
-        ("Bash", Shell, "offworld.bash", None),
-        ("Lua", Snake, "offworld.lua", None),
-        ("C", C, "offworld.h", None),
-        ("C++", Snake, "offworld.hpp", None),
-        ("Java", Camel, "Offworld.java", None),
-        ("Kotlin", Camel, "Offworld.java", None),
-        ("Scala", Camel, "Offworld.java", None),
-        ("Groovy", Camel, "Offworld.java", None),
-        ("Clojure", Camel, "Offworld.java", None),
-        ("F#", Pascal, "Offworld.cs", None),
-        ("Visual Basic", Pascal, "Offworld.cs", None),
+        ("PowerShell", Pascal, "AstraOrba.cs", None),
+        ("Nim", Camel, "astraorba.nim", None),
+        ("Ruby", Snake, "astraorba.rb", None),
+        ("PHP", Camel, "AstraOrba.php", None),
+        ("Perl", Snake, "AstraOrba.pm", None),
+        ("Bash", Shell, "astraorba.bash", None),
+        ("Lua", Snake, "astraorba.lua", None),
+        ("C", C, "astraorba.h", None),
+        ("C++", Snake, "astraorba.hpp", None),
+        ("Java", Camel, "AstraOrba.java", None),
+        ("Kotlin", Camel, "AstraOrba.java", None),
+        ("Scala", Camel, "AstraOrba.java", None),
+        ("Groovy", Camel, "AstraOrba.java", None),
+        ("Clojure", Camel, "AstraOrba.java", None),
+        ("F#", Pascal, "AstraOrba.cs", None),
+        ("Visual Basic", Pascal, "AstraOrba.cs", None),
     ];
     let mut catalog = serde_json::Map::new();
     let mut starters = serde_json::Map::new();
@@ -159,7 +159,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <ProjectReference Include="../../dotnet/Offworld.csproj" />
+    <ProjectReference Include="../../dotnet/AstraOrba.csproj" />
   </ItemGroup>
 </Project>
 "#,
@@ -195,21 +195,21 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let mut declarations_js = String::from(
         "import type * as Types from './client.mts';\nexport interface Session {\n  call(method: string, args?: unknown[]): Promise<unknown>;\n  close(): void;\n",
     );
-    let mut nim = include_str!("offworld.nim.in").to_owned();
-    let mut python = include_str!("offworld.py").to_owned();
-    let mut perl = include_str!("Offworld.pm.in").to_owned();
+    let mut nim = include_str!("astraorba.nim.in").to_owned();
+    let mut python = include_str!("astraorba.py").to_owned();
+    let mut perl = include_str!("AstraOrba.pm.in").to_owned();
     let mut ts = include_str!("client.mts.in").to_owned();
     let mut rust = include_str!("lib.rs").to_owned() + "\nimpl Client {\n";
-    let mut lua = String::from("local Client = require(\"offworld_native\")\n");
-    let mut bash = include_str!("offworld.bash.in").to_owned();
+    let mut lua = String::from("local Client = require(\"astraorba_native\")\n");
+    let mut bash = include_str!("astraorba.bash.in").to_owned();
     let mut methods = serde_json::Map::new();
-    let mut ruby = include_str!("offworld.rb.in").to_owned();
-    let mut php = include_str!("Offworld.php.in").to_owned();
-    let mut java = include_str!("Offworld.java.in").to_owned();
-    let mut cs = include_str!("Offworld.cs.in").to_owned();
+    let mut ruby = include_str!("astraorba.rb.in").to_owned();
+    let mut php = include_str!("AstraOrba.php.in").to_owned();
+    let mut java = include_str!("AstraOrba.java.in").to_owned();
+    let mut cs = include_str!("AstraOrba.cs.in").to_owned();
     let mut go = include_str!("client.go.in").to_owned();
-    let mut c = include_str!("offworld.h.in").to_owned();
-    let mut cpp = include_str!("offworld.hpp.in").to_owned();
+    let mut c = include_str!("astraorba.h.in").to_owned();
+    let mut cpp = include_str!("astraorba.hpp.in").to_owned();
     python = records(&api, &wire, Py) + &py_builders(&wire) + "\n" + &python;
     ts = records(&api, &wire, Ts) + &ts;
     go += &records(&api, &wire, Go);
@@ -453,7 +453,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
                 Snake => method.clone(),
                 Camel => camel.clone(),
                 Pascal => pascal.clone(),
-                Shell => format!("offworld_{method}"),
+                Shell => format!("astraorba_{method}"),
                 C => format!("ls_{method}"),
                 Js => format!("call(\"{method}\", args)"),
             };
@@ -467,7 +467,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
             "\nfunction Client:{method}({args})\n    return self:call(\"{method}\"{list})\nend\n"
         ));
         bash.push_str(&format!(
-            "\noffworld_{method}() {{ offworld_call {method} '{shell_types}' \"$@\"; }}\n"
+            "\nastraorba_{method}() {{ astraorba_call {method} '{shell_types}' \"$@\"; }}\n"
         ));
         go.push_str(&format!("\nfunc (c *Client) {pascal}({go_sig}) (any, error) {{\n    return c.Call(\"{method}\"{list})\n}}\n"));
         ruby.push_str(&format!(
@@ -514,23 +514,23 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         "session.d.mts",
         &(declarations_js + "}\nexport function openSession(target: string, options?: Types.ConnectOptions): Promise<Session>;\n"),
     );
-    add("offworld.nim", &nim);
-    add("offworld.lua", &(lua + "\nreturn Client\n"));
-    add("offworld.bash", &bash);
-    add("go/offworld/client.go", &go);
-    add("go/go.mod", "module offworld.local/sdk\n\ngo 1.19\n");
-    add("offworld.rb", &(ruby + "end\n"));
-    add("Offworld.php", &(php + "}\n"));
-    add("Offworld.java", &(java + "}\n"));
-    add("Offworld.cs", &(cs + "}\n"));
+    add("astraorba.nim", &nim);
+    add("astraorba.lua", &(lua + "\nreturn Client\n"));
+    add("astraorba.bash", &bash);
+    add("go/astraorba/client.go", &go);
+    add("go/go.mod", "module astraorba.local/sdk\n\ngo 1.19\n");
+    add("astraorba.rb", &(ruby + "end\n"));
+    add("AstraOrba.php", &(php + "}\n"));
+    add("AstraOrba.java", &(java + "}\n"));
+    add("AstraOrba.cs", &(cs + "}\n"));
     add(
-        "dotnet/Offworld.csproj",
-        include_str!("Offworld.csproj"),
+        "dotnet/AstraOrba.csproj",
+        include_str!("AstraOrba.csproj"),
     );
-    add("offworld.h", &c);
-    add("offworld.hpp", &(cpp + "};\n} // namespace offworld\n"));
-    add("offworld.py", &python);
-    add("Offworld.pm", &(perl + "1;\n"));
+    add("astraorba.h", &c);
+    add("astraorba.hpp", &(cpp + "};\n} // namespace astraorba\n"));
+    add("astraorba.py", &python);
+    add("AstraOrba.pm", &(perl + "1;\n"));
     add("client.mts", &(ts + "  };\n}\n"));
     add("rust/Cargo.toml", include_str!("Cargo.toml"));
     add("rust/src/lib.rs", &(rust + "}\n" + &rust_models + "}\n"));

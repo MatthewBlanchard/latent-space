@@ -13,7 +13,7 @@ import { manager } from "./grants.mjs";
 import { local } from "../examples/local.mjs";
 
 const baseline = process.argv.includes("--baseline");
-const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
+const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/AstraOrba");
 const root = mkdtempSync("target/multiplex-");
 const db = root + "/world.sqlite";
 const { player } = JSON.parse(execFileSync(bin, ["create-shared","player"], {
