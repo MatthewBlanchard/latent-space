@@ -248,7 +248,6 @@ pub enum Command {
     Commission,
     CommissionHull(String),
     Recruit(String),
-    Expand,
     Insure,
     Repair,
     RepairHull,
@@ -421,7 +420,6 @@ pub(crate) struct Galaxy {
     wrecks: BTreeMap<u32, u32>,
     #[serde(skip)]
     pub hives: hives::Hives,
-    caps: BTreeMap<usize, usize>,
     pub destroyed: BTreeMap<String, u64>,
     #[serde(default)]
     crafted: BTreeMap<String, u64>,
@@ -860,7 +858,7 @@ impl World {
     // Send each job once, even when thousands share a deadline. A null job pops the FIFO.
     pub(crate) fn frontier_patch(&mut self) -> Value {
         let g = self.industry.frontier.as_mut().unwrap();
-        let mut patch = json!({"serial":g.serial,"regional_ore":g.regional_ore,"wrecks":g.wrecks,"caps":g.caps,"destroyed":g.destroyed,"crafted":g.crafted});
+        let mut patch = json!({"serial":g.serial,"regional_ore":g.regional_ore,"wrecks":g.wrecks,"destroyed":g.destroyed,"crafted":g.crafted});
         if let Some(s) = g.changed_depot.take() {
             g.dirty_depots.insert(s);
             patch["depot"] = json!([s, g.depots[&s]]);
@@ -1288,15 +1286,6 @@ impl World {
                 p.ship = hull.into();
                 p.profile_mut().damage = 0;
             }
-            Expand => {
-                require(
-                    g.caps.get(&p.org).copied().unwrap_or(10) < 100,
-                    "Org at hard cap",
-                )?;
-                take(&mut a.goods, "habitat", 1)?;
-                let cap = g.caps.entry(p.org).or_insert(10);
-                *cap = (*cap + 10).min(100);
-            }
             Insure => {
                 require(p.ship == "atlas", "insurance requires owned hull")?;
                 require(
@@ -1365,6 +1354,37 @@ impl World {
             .and_then(|x| x.accounts.get(&id))
             .map_or(1, |a| a.ready_ms.saturating_sub(self.now).max(1))
     }
+    // Only recruitment scans the roster. No midnight timers or counters to
+    // reset. Earlier hires at the same deadline already occupy their slots.
+    fn check_recruitment(&self, org: usize) -> Result<(), Failure> {
+        const DAY: u64 = 86_400_000;
+        let mut count = 0;
+        let mut start = self.now;
+        let mut last_hire = None;
+        for pilot in &self.pilots {
+            if pilot.record.org != org {
+                continue;
+            }
+            count += 1;
+            require(count < 100, "100-pilot limit reached")?;
+            match pilot.record.enrollment {
+                Enrollment::Idle => {}
+                Enrollment::Started(at) => start = start.min(at),
+                Enrollment::Hired(at) => last_hire = last_hire.max(Some(at)),
+            }
+        }
+        let day = (self.now - start) / DAY;
+        if (day == 0 && count >= 5)
+            || (day > 0 && last_hire.is_some_and(|at| at >= start + day * DAY))
+        {
+            return Err(Failure::Frontier(format!(
+                "daily pilot limit reached; next hire at {} ms game time",
+                start + (day + 1) * DAY
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn frontier_action(&mut self, id: usize, cmd: &Command) -> Result<(), Failure> {
         use Command::*;
         let r = self
@@ -1527,17 +1547,10 @@ impl World {
                     "invalid recruitment",
                 )?;
                 let org = pilot.org;
-                let cap = self
-                    .galaxy()
-                    .and_then(|g| g.caps.get(&org))
-                    .copied()
-                    .unwrap_or(10);
-                require(
-                    self.pilots.iter().filter(|p| p.record.org == org).count() < cap,
-                    "Org pilot limit",
-                )?;
+                self.check_recruitment(org)?;
                 let mut new = Pilot::new(0);
                 new.record.org = org;
+                new.record.enrollment = Enrollment::Hired(self.now);
                 new.record.place = pilot.place;
                 new.record.ship = ship.clone();
                 new.record.fuel = self.catalog.ships[ship].fuel_capacity;
@@ -1928,7 +1941,45 @@ mod tests {
         assert_eq!(w.pilots[1].credits(), 46800);
     }
     #[test]
-    fn crew_caps_and_purchased_hull() {
+    fn daily_recruitment_is_per_org_and_never_banks_unused_days() {
+        let mut w = start();
+        w.pilots[1].record.org = 1;
+        w.pilots[0].record.credits = 250000;
+        let recruit = Recruit("longhaul".into());
+        let day = 86_400_000;
+        w.now = 3 * day + 123;
+        let start = w.now;
+        w.submit(0, &[cmd(recruit.clone())]).unwrap();
+        w.step().unwrap().outcome.unwrap();
+        for _ in 0..3 {
+            w.frontier_action(0, &recruit).unwrap();
+        }
+        w.now = start + day - 1;
+        let credits = w.pilots[0].credits();
+        assert!(w.frontier_action(0, &recruit).is_err());
+        assert_eq!(w.pilots[0].credits(), credits);
+        w.now += 1;
+        w.frontier_action(0, &recruit).unwrap();
+        w.pilots[2].record.credits = 2000;
+        assert!(w.frontier_action(2, &recruit).is_err());
+        w.now += 5 * day;
+        assert!(w.frontier_action(3, &recruit).is_err());
+        w.frontier_action(2, &recruit).unwrap();
+        assert!(w.frontier_action(0, &recruit).is_err());
+        for _ in 0..4 {
+            w.frontier_action(1, &recruit).unwrap();
+        }
+        for _ in 7..100 {
+            w.now += day;
+            w.frontier_action(0, &recruit).unwrap();
+        }
+        w.now += day;
+        assert!(w.frontier_action(0, &recruit).is_err());
+        assert_eq!(w.pilots.len(), 105);
+    }
+
+    #[test]
+    fn purchased_hull() {
         let mut w = start();
         w.frontier_action(0, &order(true, "atlas_hull", 1, 120))
             .unwrap();
@@ -1938,29 +1989,6 @@ mod tests {
         assert_eq!(w.pilots[0].record.ship, "atlas");
         w.frontier_action(0, &Insure).unwrap();
         assert!(w.submit(1, &[Action::Swap("atlas".into())]).is_err());
-        for _ in 0..8 {
-            w.frontier_action(0, &Recruit("kestrel".into())).unwrap();
-        }
-        let recruit = Recruit("longhaul".into());
-        assert!(w.frontier_action(0, &recruit).is_err());
-        w.industry
-            .frontier
-            .as_mut()
-            .unwrap()
-            .exchanges
-            .get_mut("0/Port")
-            .unwrap()
-            .accounts
-            .get_mut(&0)
-            .unwrap()
-            .goods
-            .insert("habitat".into(), 10);
-        for _ in 0..9 {
-            w.frontier_action(0, &Expand).unwrap();
-        }
-        assert!(w.frontier_action(0, &Expand).is_err());
-        w.frontier_action(0, &recruit).unwrap();
-        assert_eq!(w.pilots.len(), 11);
         let before = w.pilots[0].credits();
         let p = &mut w.pilots[0].record;
         p.place = Place::Field;

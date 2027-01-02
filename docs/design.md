@@ -14,7 +14,7 @@ Enforce one account per human aggressively while supporting extensive automation
 
 Start with one pilot and recruit the others. Offer a choice of two or three starter hulls and let the player swap their starter at any time. Decide how a swap handles cargo, fittings and location without duplicating assets or bypassing freight.
 
-Working numbers are 10 available pilot slots per player initially, rising through Org buildings to an absolute ceiling of 100 per player. The hard ceiling is required. The numbers are provisional. Decide what happens to excess pilots when an Org loses a building or a player leaves.
+The current game gives each player one Org. The starter counts toward a first-day limit of five pilots. Each subsequent 24-hour period allows one successful hire, up to 100 pilots per player. Days start from the first accepted order on the game clock. Unused hires expire. At full pace the hundredth pilot joins on day 96. Habitats establish stations and do not change recruitment limits.
 
 ### Skills
 
