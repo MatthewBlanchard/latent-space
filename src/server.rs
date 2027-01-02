@@ -584,6 +584,10 @@ async fn serve_world(
         ensure!(!publisher && std::env::var_os("AGENTIC_FIXTURE").is_none());
         drop(Store::open_world(&path, true)?);
         let db = rusqlite::Connection::open(&path)?;
+        db.execute(
+            "UPDATE definitions SET catalog=json_set(catalog,'$.drill_seed',?1)",
+            [rand::random::<u32>()],
+        )?;
         for id in 0..16 {
             if id >= 2 {
                 db.execute(

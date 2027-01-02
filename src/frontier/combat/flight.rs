@@ -1,6 +1,7 @@
 // One wake per active pilot. Between steering impulses the ship coasts.
 // Sampling another ship at the same instant never advances its simulation.
 use super::*;
+mod asteroids;
 mod spacing;
 pub(crate) use spacing::Grid;
 
@@ -217,7 +218,10 @@ impl World {
             // Reissuing orders cannot grant additional thrust or turn rate.
             f.body = body;
             f.course = course;
-            f.tick = (course.is_some() || body.vx != 0 || body.vy != 0)
+            f.tick = (self.catalog.drill_seed.is_some()
+                || course.is_some()
+                || body.vx != 0
+                || body.vy != 0)
                 .then(|| f.tick.unwrap_or(self.now + STEP));
         }
         self.reschedule_combat(id);
@@ -251,7 +255,13 @@ impl World {
         let contact = self.separate(id, &mut body);
         let p = &self.pilots[id].record;
         let ship = &self.catalog.ships[&p.ship];
-        if contact && flight.is_none() {
+        let seed = self.catalog.drill_seed;
+        if let Some(seed) = seed {
+            for rock in asteroids::field(seed, p.system(), self.now) {
+                rock.deflect(&mut body, ship.radius_m());
+            }
+        }
+        if (contact || seed.is_some()) && flight.is_none() {
             flight = Some(Flight {
                 body,
                 course: None,
@@ -274,7 +284,13 @@ impl World {
                 } else {
                     90_000
                 };
+                let obstructed = seed.is_some_and(|seed| {
+                    asteroids::field(seed, p.system(), self.now).any(|rock| rock.blocks(body, q))
+                });
                 let can_fire = |heading| {
+                    if obstructed {
+                        return false;
+                    }
                     d <= RANGE && (d < 1. || delta(heading, angle(x, y)).abs() <= half_arc)
                 };
                 fire = can_fire(body.heading);
@@ -310,7 +326,7 @@ impl World {
         }
         if let Some(mut f) = flight {
             f.body = body;
-            if body.vx != 0 || body.vy != 0 {
+            if seed.is_some() || body.vx != 0 || body.vy != 0 {
                 f.tick.get_or_insert(self.now + STEP);
             }
 
@@ -444,6 +460,33 @@ mod tests {
             .as_mut()
             .unwrap()
             .body = body;
+    }
+
+    #[test]
+    fn drill_cover_holds_fire_until_clear() {
+        let mut w = arena();
+        Arc::get_mut(&mut w.catalog).unwrap().drill_seed = Some(123);
+        w.now = 10000;
+        for (id, x) in [(0, -1800), (1, 500)] {
+            place_ship(
+                &mut w,
+                id,
+                Body {
+                    x,
+                    y: -2656,
+                    at_ms: 10000,
+                    ..Default::default()
+                },
+            );
+        }
+        w.set_target(0, Some(Aim::Pilot(1))).unwrap();
+        let first = w.step().unwrap();
+        assert!(first.motion && first.weapon.is_none());
+        let p = w.pilots[0].record.profile.as_ref().unwrap();
+        assert_eq!(p.weapon_ready_ms, 10000);
+        assert_eq!(p.target, Some(Aim::Pilot(1)));
+        let shot = (0..20).find_map(|_| w.step().unwrap().weapon).unwrap();
+        assert_eq!(shot.damage, 25);
     }
 
     #[test]
