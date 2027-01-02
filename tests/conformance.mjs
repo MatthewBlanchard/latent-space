@@ -8,7 +8,7 @@ import {server} from "./world.mjs";
 import {connect} from "../examples/client.mjs";
 import {calls, verify} from "./sdk-scenario.mjs";
 
-const exe = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/LatentSpace");
+const exe = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
 const cwd = mkdtempSync(resolve("target/conformance-"));
 const db = cwd+"/shared.sqlite";
 const env = {...process.env, LATENT_CLIENT:exe, CARGO_TARGET_DIR:undefined,
@@ -24,7 +24,7 @@ const {observer} = JSON.parse(execFileSync(exe,["create-shared","observer"],{
 const host = server(db,{AGENTIC_BIN:exe});
 try {
   run(exe,"--export-sdk");
-  run("python3","-m","zipfile","-e","latent-space-sdk.zip",".");
+  run("python3","-m","zipfile","-e","offworld-sdk.zip",".");
   const languages = new Set(Object.keys(read("languages.json")));
   const api = read("api.json"), methods = read("methods.json"), defs = read("results.schema.json").$defs;
   const code = language => calls(api,methods,language);
@@ -57,26 +57,26 @@ try {
 ${code("TypeScript")}
 } finally {g.close();s.close()}`);
   await probe("TypeScript","node","probe.mts");
-  await probe("Python","python3","-c",`import os,json,latent_space
-with latent_space.Client(os.environ['WORLD']) as g, latent_space.Client(os.environ['SHARED']) as s:
+  await probe("Python","python3","-c",`import os,json,offworld
+with offworld.Client(os.environ['WORLD']) as g, offworld.Client(os.environ['SHARED']) as s:
 ${code("Python")}`);
-  await probe("Ruby","ruby","-r./latent_space","-e",`LatentSpace.open(ENV["WORLD"]) do |g|
-LatentSpace.open(ENV["SHARED"]) do |s|
+  await probe("Ruby","ruby","-r./offworld","-e",`Offworld.open(ENV["WORLD"]) do |g|
+Offworld.open(ENV["SHARED"]) do |s|
 ${code("Ruby")}
 end
 end`);
-  await probe("PHP","php","-r",`require "LatentSpace.php";
-$g=new LatentSpace(getenv("WORLD")); $s=new LatentSpace(getenv("SHARED"));
+  await probe("PHP","php","-r",`require "Offworld.php";
+$g=new Offworld(getenv("WORLD")); $s=new Offworld(getenv("SHARED"));
 ${code("PHP")}`);
-  await probe("Perl","perl","-I.","-MLatentSpace","-MJSON::PP","-e",`
-my $g=LatentSpace->new($ENV{WORLD});my $s=LatentSpace->new($ENV{SHARED});
+  await probe("Perl","perl","-I.","-MOffworld","-MJSON::PP","-e",`
+my $g=Offworld->new($ENV{WORLD});my $s=Offworld->new($ENV{SHARED});
 ${code("Perl")}`);
-  await probe("Bash","bash","-ec",`source latent.bash; latent_open "$WORLD"
+  await probe("Bash","bash","-ec",`source offworld.bash; offworld_open "$WORLD"
 ${code("Bash")}
-latent_close`);
+offworld_close`);
   const flags = run("pkg-config","--cflags","--libs","lua","json-c").split(/\s+/);
   // Round-trip the actual decoded Lua values via the binding's own JSON encoder.
-  save("probe.c",`#include "latent_native.c"
+  save("probe.c",`#include "offworld_native.c"
 int luaopen_probe(lua_State *L) {
     json_object *a=json_object_new_array();
     if (lua_isnil(L,1)) lua_pushliteral(L,"null");
@@ -87,14 +87,14 @@ int luaopen_probe(lua_State *L) {
     json_object_put(a);
     return 1;
 }`);
-  run("cc","-shared","-fPIC","probe.c","-o","latent_native.so",...flags);
-  await probe("Lua","lua","-e",`local sdk=require("latent_space")
-local encode=assert(package.loadlib("./latent_native.so","luaopen_probe"))
+  run("cc","-shared","-fPIC","probe.c","-o","offworld_native.so",...flags);
+  await probe("Lua","lua","-e",`local sdk=require("offworld")
+local encode=assert(package.loadlib("./offworld_native.so","luaopen_probe"))
 local g <close> = sdk.open(os.getenv("WORLD"))
 local s <close> = sdk.open(os.getenv("SHARED"))
 ${code("Lua")}`);
   const emit = "void emit(json_object *v){puts(json_object_to_json_string_ext(v,JSON_C_TO_STRING_PLAIN));}";
-  save("probe.c",`#include "latent.h"
+  save("probe.c",`#include "offworld.h"
 ${emit}
 int main(void) {
     ls_client g,s;
@@ -104,14 +104,14 @@ ${code("C")}
 }`);
   run("cc","probe.c","-o","cprobe",...flags);
   await probe("C","./cprobe");
-  save("probe.cpp",`#include "latent.hpp"
+  save("probe.cpp",`#include "offworld.hpp"
 ${emit}
-int main(){latent::Client g(getenv("WORLD")),s(getenv("SHARED"));
+int main(){offworld::Client g(getenv("WORLD")),s(getenv("SHARED"));
 ${code("C++")}
 }`);
   run("c++","probe.cpp","-o","cppprobe",...flags);
   await probe("C++","./cppprobe");
-  save("probe.nim",`import std/[json,os], latent_space
+  save("probe.nim",`import std/[json,os], offworld
 let g = openClient(getEnv("WORLD"))
 let s = openClient(getEnv("SHARED"))
 ${code("Nim")}
@@ -120,18 +120,18 @@ s.close()`);
   run("nim","c","--hints:off","probe.nim");
   await probe("Nim","./probe");
   save("rust/src/main.rs",`fn main() {
-    let mut g = latent_space_sdk::Client::new(&std::env::var("WORLD").unwrap()).unwrap();
-    let mut s = latent_space_sdk::Client::new(&std::env::var("SHARED").unwrap()).unwrap();
+    let mut g = offworld_sdk::Client::new(&std::env::var("WORLD").unwrap()).unwrap();
+    let mut s = offworld_sdk::Client::new(&std::env::var("SHARED").unwrap()).unwrap();
     assert_eq!(g.system_by_name_typed("New Sol").unwrap().unwrap().id,0);
 ${code("Rust")}
 }`);
   await probe("Rust","cargo","run","--offline","--quiet","--manifest-path","rust/Cargo.toml");
   save("go/probe.go",`package main
-import ("os";"encoding/json";"latent.local/sdk/latent")
+import ("os";"encoding/json";"offworld.local/sdk/offworld")
 func emit(v any,e error){if e!=nil {panic(e)};if e=json.NewEncoder(os.Stdout).Encode(v);e!=nil {panic(e)}}
 func main(){
-    g,e:=latent.Open(os.Getenv("WORLD"));if e!=nil {panic(e)};defer g.Close()
-    s,e:=latent.Open(os.Getenv("SHARED"));if e!=nil {panic(e)};defer s.Close()
+    g,e:=offworld.Open(os.Getenv("WORLD"));if e!=nil {panic(e)};defer g.Close()
+    s,e:=offworld.Open(os.Getenv("SHARED"));if e!=nil {panic(e)};defer s.Close()
     home,e:=g.SystemByNameTyped("New Sol");if e!=nil || home.Name!="New Sol" {panic("lookup")}
 ${code("Go")}
 }`);
@@ -141,25 +141,25 @@ ${code("Go")}
   const cp = ".:" + (env.GSON_JAR ?? "/usr/share/java/gson.jar");
   save("Probe.java",`class Probe {
     public static void main(String[] args) throws Exception {
-        try (var g=new LatentSpace(System.getenv("WORLD"));var s=new LatentSpace(System.getenv("SHARED"))) {
+        try (var g=new Offworld(System.getenv("WORLD"));var s=new Offworld(System.getenv("SHARED"))) {
             if (s.orderTyped("absent") != null) throw new AssertionError();
             if (!g.systemByNameTyped("New Sol").name.equals("New Sol")) throw new AssertionError();
 ${code("Java")}
         }
     }
 }`);
-  run("javac","-cp",cp,"LatentSpace.java","Probe.java");
+  run("javac","-cp",cp,"Offworld.java","Probe.java");
   await probe("Java","java","-cp",cp,"Probe");
-  save("K.kt",`fun main() { LatentSpace(System.getenv("WORLD")).use { g ->
-LatentSpace(System.getenv("SHARED")).use { s ->
+  save("K.kt",`fun main() { Offworld(System.getenv("WORLD")).use { g ->
+Offworld(System.getenv("SHARED")).use { s ->
 check(s.orderTyped("absent") == null)
 ${code("Kotlin")}
 } } }`);
   run("kotlinc","-cp",cp,"K.kt","-d",".");
   await probe("Kotlin","kotlin","-cp",cp,"KKt");
   save("S.scala",`object S extends App {
-val g=new LatentSpace(System.getenv("WORLD"))
-val s=new LatentSpace(System.getenv("SHARED"))
+val g=new Offworld(System.getenv("WORLD"))
+val s=new Offworld(System.getenv("SHARED"))
 try {
 assert(s.orderTyped("absent") == null)
 ${code("Scala")}
@@ -167,42 +167,42 @@ ${code("Scala")}
   run("scalac","-cp",cp,"S.scala");
   await probe("Scala","scala","-cp",cp,"S");
   await probe("Groovy","groovy","-cp",cp,"-e",`
-def g=new LatentSpace(System.getenv("WORLD"))
-def s=new LatentSpace(System.getenv("SHARED"))
+def g=new Offworld(System.getenv("WORLD"))
+def s=new Offworld(System.getenv("SHARED"))
 try {
 assert s.orderTyped("absent") == null
 ${code("Groovy")}
 } finally { g.close();s.close() }`);
   await probe("Clojure","java","-cp",cp+":"+(env.CLOJURE_CP ?? "/usr/share/java/clojure.jar"),"clojure.main","-e",
-    `(with-open [g (LatentSpace. (System/getenv "WORLD")) s (LatentSpace. (System/getenv "SHARED"))]
+    `(with-open [g (Offworld. (System/getenv "WORLD")) s (Offworld. (System/getenv "SHARED"))]
 (assert (nil? (.orderTyped s "absent")))
 ${code("Clojure")})`);
 
-  run("dotnet","build","dotnet/LatentSpace.csproj","--nologo","-p:NuGetAudit=false","-o","lib");
-  const dll = resolve(cwd,"lib/LatentSpace.dll");
+  run("dotnet","build","dotnet/Offworld.csproj","--nologo","-p:NuGetAudit=false","-o","lib");
+  const dll = resolve(cwd,"lib/Offworld.dll");
   await probe("PowerShell","pwsh","-NoProfile","-Command",`$ErrorActionPreference = "Stop"
-Add-Type -Path ./lib/LatentSpace.dll
-$g = [LatentSpace]::new($env:WORLD)
-$s = [LatentSpace]::new($env:SHARED)
+Add-Type -Path ./lib/Offworld.dll
+$g = [Offworld]::new($env:WORLD)
+$s = [Offworld]::new($env:SHARED)
 try {
 ${code("PowerShell")}
 } finally { $g.Dispose();$s.Dispose() }`);
   const programs = {
     "C#":["cs",`using System;
-using var g=new LatentSpace(Environment.GetEnvironmentVariable("WORLD"));
-using var s=new LatentSpace(Environment.GetEnvironmentVariable("SHARED"));
+using var g=new Offworld(Environment.GetEnvironmentVariable("WORLD"));
+using var s=new Offworld(Environment.GetEnvironmentVariable("SHARED"));
 if(g.SystemByNameTyped("New Sol").Name!="New Sol") throw new Exception();
 ${code("C#")}`],
     "F#":["fs",`open System
 [<EntryPoint>]
 let main _ =
-    use g = new LatentSpace(Environment.GetEnvironmentVariable("WORLD"))
-    use s = new LatentSpace(Environment.GetEnvironmentVariable("SHARED"))
+    use g = new Offworld(Environment.GetEnvironmentVariable("WORLD"))
+    use s = new Offworld(Environment.GetEnvironmentVariable("SHARED"))
 ${code("F#")}
     0`],
     "Visual Basic":["vb",`Module Program
     Sub Main()
-        Using g As New LatentSpace(System.Environment.GetEnvironmentVariable("WORLD")), s As New LatentSpace(System.Environment.GetEnvironmentVariable("SHARED"))
+        Using g As New Offworld(System.Environment.GetEnvironmentVariable("WORLD")), s As New Offworld(System.Environment.GetEnvironmentVariable("SHARED"))
 ${code("Visual Basic")}
         End Using
     End Sub
@@ -213,7 +213,7 @@ End Module`]
     save("Probe."+ext+"proj",`<Project Sdk="Microsoft.NET.Sdk">
       <PropertyGroup><TargetFramework>net8.0</TargetFramework><OutputType>Exe</OutputType>
       <EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
-      <ItemGroup><Compile Include="Probe.${ext}"/><Reference Include="LatentSpace"><HintPath>${dll}</HintPath></Reference></ItemGroup>
+      <ItemGroup><Compile Include="Probe.${ext}"/><Reference Include="Offworld"><HintPath>${dll}</HintPath></Reference></ItemGroup>
     </Project>`);
     run("dotnet","build","Probe."+ext+"proj","--nologo","-p:NuGetAudit=false","-o","compiled");
     await probe(name,"dotnet","compiled/Probe.dll");

@@ -1,6 +1,6 @@
 #[path = "models.rs"]
 mod models;
-use agentic_space::{
+use offworld::{
     Failure,
     store::{Batch, Edit},
 };
@@ -39,7 +39,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
     files!(
         "",
         "api.json",
-        "latent_native.c",
+        "offworld_native.c",
         "stdio.mjs",
         "line.mjs",
         "session.mjs",
@@ -59,7 +59,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         (
             "Python",
             Snake,
-            "latent_space.py",
+            "offworld.py",
             Some(("trips/trip.py", include_str!("trips/trip.py"))),
         ),
         (
@@ -83,31 +83,31 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         (
             "Go",
             Pascal,
-            "go/latent/client.go",
+            "go/offworld/client.go",
             Some(("go/cmd/trip/main.go", include_str!("trips/trip.go"))),
         ),
         (
             "C#",
             Pascal,
-            "LatentSpace.cs",
+            "Offworld.cs",
             Some(("trips/cs/Program.cs", include_str!("trips/cs/Program.cs"))),
         ),
-        ("PowerShell", Pascal, "LatentSpace.cs", None),
-        ("Nim", Camel, "latent_space.nim", None),
-        ("Ruby", Snake, "latent_space.rb", None),
-        ("PHP", Camel, "LatentSpace.php", None),
-        ("Perl", Snake, "LatentSpace.pm", None),
-        ("Bash", Shell, "latent.bash", None),
-        ("Lua", Snake, "latent_space.lua", None),
-        ("C", C, "latent.h", None),
-        ("C++", Snake, "latent.hpp", None),
-        ("Java", Camel, "LatentSpace.java", None),
-        ("Kotlin", Camel, "LatentSpace.java", None),
-        ("Scala", Camel, "LatentSpace.java", None),
-        ("Groovy", Camel, "LatentSpace.java", None),
-        ("Clojure", Camel, "LatentSpace.java", None),
-        ("F#", Pascal, "LatentSpace.cs", None),
-        ("Visual Basic", Pascal, "LatentSpace.cs", None),
+        ("PowerShell", Pascal, "Offworld.cs", None),
+        ("Nim", Camel, "offworld.nim", None),
+        ("Ruby", Snake, "offworld.rb", None),
+        ("PHP", Camel, "Offworld.php", None),
+        ("Perl", Snake, "Offworld.pm", None),
+        ("Bash", Shell, "offworld.bash", None),
+        ("Lua", Snake, "offworld.lua", None),
+        ("C", C, "offworld.h", None),
+        ("C++", Snake, "offworld.hpp", None),
+        ("Java", Camel, "Offworld.java", None),
+        ("Kotlin", Camel, "Offworld.java", None),
+        ("Scala", Camel, "Offworld.java", None),
+        ("Groovy", Camel, "Offworld.java", None),
+        ("Clojure", Camel, "Offworld.java", None),
+        ("F#", Pascal, "Offworld.cs", None),
+        ("Visual Basic", Pascal, "Offworld.cs", None),
     ];
     let mut catalog = serde_json::Map::new();
     let mut starters = serde_json::Map::new();
@@ -159,7 +159,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <ProjectReference Include="../../dotnet/LatentSpace.csproj" />
+    <ProjectReference Include="../../dotnet/Offworld.csproj" />
   </ItemGroup>
 </Project>
 "#,
@@ -195,21 +195,21 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let mut declarations_js = String::from(
         "import type * as Types from './client.mts';\nexport interface Session {\n  call(method: string, args?: unknown[]): Promise<unknown>;\n  close(): void;\n",
     );
-    let mut nim = include_str!("latent_space.nim.in").to_owned();
-    let mut python = include_str!("latent_space.py").to_owned();
-    let mut perl = include_str!("LatentSpace.pm.in").to_owned();
+    let mut nim = include_str!("offworld.nim.in").to_owned();
+    let mut python = include_str!("offworld.py").to_owned();
+    let mut perl = include_str!("Offworld.pm.in").to_owned();
     let mut ts = include_str!("client.mts.in").to_owned();
     let mut rust = include_str!("lib.rs").to_owned() + "\nimpl Client {\n";
-    let mut lua = String::from("local Client = require(\"latent_native\")\n");
-    let mut bash = include_str!("latent.bash.in").to_owned();
+    let mut lua = String::from("local Client = require(\"offworld_native\")\n");
+    let mut bash = include_str!("offworld.bash.in").to_owned();
     let mut methods = serde_json::Map::new();
-    let mut ruby = include_str!("latent_space.rb.in").to_owned();
-    let mut php = include_str!("LatentSpace.php.in").to_owned();
-    let mut java = include_str!("LatentSpace.java.in").to_owned();
-    let mut cs = include_str!("LatentSpace.cs.in").to_owned();
+    let mut ruby = include_str!("offworld.rb.in").to_owned();
+    let mut php = include_str!("Offworld.php.in").to_owned();
+    let mut java = include_str!("Offworld.java.in").to_owned();
+    let mut cs = include_str!("Offworld.cs.in").to_owned();
     let mut go = include_str!("client.go.in").to_owned();
-    let mut c = include_str!("latent.h.in").to_owned();
-    let mut cpp = include_str!("latent.hpp.in").to_owned();
+    let mut c = include_str!("offworld.h.in").to_owned();
+    let mut cpp = include_str!("offworld.hpp.in").to_owned();
     python = records(&api, &wire, Py) + &py_builders(&wire) + "\n" + &python;
     ts = records(&api, &wire, Ts) + &ts;
     go += &records(&api, &wire, Go);
@@ -453,7 +453,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
                 Snake => method.clone(),
                 Camel => camel.clone(),
                 Pascal => pascal.clone(),
-                Shell => format!("latent_{method}"),
+                Shell => format!("offworld_{method}"),
                 C => format!("ls_{method}"),
                 Js => format!("call(\"{method}\", args)"),
             };
@@ -467,7 +467,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
             "\nfunction Client:{method}({args})\n    return self:call(\"{method}\"{list})\nend\n"
         ));
         bash.push_str(&format!(
-            "\nlatent_{method}() {{ latent_call {method} '{shell_types}' \"$@\"; }}\n"
+            "\noffworld_{method}() {{ offworld_call {method} '{shell_types}' \"$@\"; }}\n"
         ));
         go.push_str(&format!("\nfunc (c *Client) {pascal}({go_sig}) (any, error) {{\n    return c.Call(\"{method}\"{list})\n}}\n"));
         ruby.push_str(&format!(
@@ -514,23 +514,23 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         "session.d.mts",
         &(declarations_js + "}\nexport function openSession(target: string, options?: Types.ConnectOptions): Promise<Session>;\n"),
     );
-    add("latent_space.nim", &nim);
-    add("latent_space.lua", &(lua + "\nreturn Client\n"));
-    add("latent.bash", &bash);
-    add("go/latent/client.go", &go);
-    add("go/go.mod", "module latent.local/sdk\n\ngo 1.19\n");
-    add("latent_space.rb", &(ruby + "end\n"));
-    add("LatentSpace.php", &(php + "}\n"));
-    add("LatentSpace.java", &(java + "}\n"));
-    add("LatentSpace.cs", &(cs + "}\n"));
+    add("offworld.nim", &nim);
+    add("offworld.lua", &(lua + "\nreturn Client\n"));
+    add("offworld.bash", &bash);
+    add("go/offworld/client.go", &go);
+    add("go/go.mod", "module offworld.local/sdk\n\ngo 1.19\n");
+    add("offworld.rb", &(ruby + "end\n"));
+    add("Offworld.php", &(php + "}\n"));
+    add("Offworld.java", &(java + "}\n"));
+    add("Offworld.cs", &(cs + "}\n"));
     add(
-        "dotnet/LatentSpace.csproj",
-        include_str!("LatentSpace.csproj"),
+        "dotnet/Offworld.csproj",
+        include_str!("Offworld.csproj"),
     );
-    add("latent.h", &c);
-    add("latent.hpp", &(cpp + "};\n} // namespace latent\n"));
-    add("latent_space.py", &python);
-    add("LatentSpace.pm", &(perl + "1;\n"));
+    add("offworld.h", &c);
+    add("offworld.hpp", &(cpp + "};\n} // namespace offworld\n"));
+    add("offworld.py", &python);
+    add("Offworld.pm", &(perl + "1;\n"));
     add("client.mts", &(ts + "  };\n}\n"));
     add("rust/Cargo.toml", include_str!("Cargo.toml"));
     add("rust/src/lib.rs", &(rust + "}\n" + &rust_models + "}\n"));

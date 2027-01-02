@@ -2,7 +2,7 @@
 
 [Backups](#backup) · [Pilot load](#real-time-pilot-benchmark) · [Shared fleets](#shared-fleet-benchmark) · [Regional economy](#regional-economy)
 
-Each result applies to the build and workload described in its section. Earlier measurements include development revisions that predate the public repository.
+Each result applies to the build and workload described in its section. Earlier measurements include development revisions that predate the public repository. For revisions before the Offworld rename, use `agentic-space` as the Cargo binary name and `LatentSpace` as the packaged client name.
 
 The server uses one SQLite writer in WAL mode with synchronous FULL. Automatic checkpoints start at 4,096 WAL pages (about 16 MiB at the default page size). This reduces checkpoint frequency while increasing transient disk use. Every acknowledged write still waits for its durable commit. Set `AGENTIC_DB` to choose the save. Keep the database on local durable storage. Only one server should own a world.
 
@@ -145,7 +145,7 @@ Receipt pages fell 69% with shared plans and 32% with distinct plans. Distinct o
 Use Linux, Node 24, and a release build with the fleet fixture. The driver starts the server in a separate process and runs all SDK sessions externally. It creates a temporary database and removes it after the restart audit. No game save is required. Use an isolated host, record its hardware, filesystem and storage limits, and keep the JSON lines report.
 
 ```sh
-cargo build --locked --release --features fleet-bench --bin agentic-space
+cargo build --locked --release --features fleet-bench --bin offworld
 node tests/soak.mjs 500 >target/smoke.jsonl
 node tests/soak.mjs 10000 >target/burst.jsonl
 SPREAD_MS=1000 node tests/soak.mjs 10000 >target/paced.jsonl
@@ -239,7 +239,7 @@ All six runs drained the queue and passed restart verification. Synchronized adm
 Run the 500-pilot smoke test before the full burst and paced waves. Each command creates and removes its own temporary world. Use Linux, Node 24 and a release server. `AGENTIC_BIN` overrides the executable.
 
 ```sh
-cargo build --release --locked --features fleet-bench --bin agentic-space
+cargo build --release --locked --features fleet-bench --bin offworld
 node tests/mixed.mjs 500
 node tests/mixed.mjs 10000
 SPREAD_MS=1000 node tests/mixed.mjs 10000
@@ -848,7 +848,7 @@ A separate real-time check with `cargo build --locked --release --features fleet
 SQLite stores `exchanges` keyed by station and `production_jobs` keyed by simulation deadline. The writer commits changed books, changed job buckets, small aggregate counters, pilot records, queue cursors and event history atomically. Restart rehydrates the FIFO within each deadline and verifies ownership, recipe references, slot counts and manufactured goods accounting.
 
 ```sh
-cargo build --locked --release --features fleet-bench --example frontier_load --bin agentic-space
+cargo build --locked --release --features fleet-bench --example frontier_load --bin offworld
 target/release/examples/frontier_load
 target/release/examples/frontier_load paced
 node tests/frontier.mjs
@@ -1155,7 +1155,7 @@ The accelerated regional fixture has zero sockets. Miners sell five iron per tri
 
 ## Dockable structures and local flight costs
 
-Local release runs used the same machine, Btrfs filesystem, seed 314159, durable SQLite settings and 10,000 pilots across 100 Orgs. Run the [regional commands](#regional-economy) above. For the storage handoff run `AGENTIC_BIN=target/release/agentic-space node tests/storage.mjs --fleet --outpost`. It covers a direct flight, private storage, an Org pickup, a ship transfer, retry and restart.
+Local release runs used the same machine, Btrfs filesystem, seed 314159, durable SQLite settings and 10,000 pilots across 100 Orgs. Run the [regional commands](#regional-economy) above. For the storage handoff run `AGENTIC_BIN=target/release/offworld node tests/storage.mjs --fleet --outpost`. It covers a direct flight, private storage, an Org pickup, a ship transfer, retry and restart.
 
 The exchange workload used 100 subscribed SDK connections. Each run completed 5,000 fills, 5,000 builds and 10,000 loaded plates with no pilot backlog. The reference uses b96b390. The new chart sends positions once per layout. The geography test transferred 101,098 bytes once across two clients and a restart.
 
@@ -1179,7 +1179,7 @@ The regional fixture expands the core to 7,999 of 8,000 systems to find 1,000 in
 
 ### Independent fuel depots
 
-Local release comparison against `06149a3` on the same machine and filesystem. Build with `cargo build --locked --release --features fleet-bench --bin agentic-space --example regional`. Run `node tests/fleet.mjs --storage --refuel` with `SPREAD_MS=0` or `SPREAD_MS=1000`. Each trial uses the bundled seed, 10,000 active pilots, 100 subscribed player connections (one per Org) and a separate fixture controller. Times include queue admission and feed traffic. The paced harness checks that concurrent sensor changes are Org-only and counts synthetic market messages separately.
+Local release comparison against `06149a3` on the same machine and filesystem. Build with `cargo build --locked --release --features fleet-bench --bin offworld --example regional`. Run `node tests/fleet.mjs --storage --refuel` with `SPREAD_MS=0` or `SPREAD_MS=1000`. Each trial uses the bundled seed, 10,000 active pilots, 100 subscribed player connections (one per Org) and a separate fixture controller. Times include queue admission and feed traffic. The paced harness checks that concurrent sensor changes are Org-only and counts synthetic market messages separately.
 
 | Trial | Wall s | Server CPU s | Peak MiB | Written MB | Growth MB | Received MB | Admission p95 / p99 ms | Trips/s |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -1247,7 +1247,7 @@ Release comparison on the same local filesystem and hardware against `be6dc53`. 
 
 The exchange timer starts after initial subscriptions. It excludes most snapshot construction. Burst writes rose 4.6% and paced writes rose 1.7%. Final database growth changed by +2.5 and −0.6 MB respectively. Commit grouping and the number of feed updates varied. The timings are single observations and cannot isolate the cause of those changes.
 
-The release snapshot benchmark runs with `cargo test --release --locked --features fleet-bench --bin agentic-space snapshot_fanout -- --ignored --nocapture`. Across five versions of a public feed with 100 stations and 50 orders each, zero subscribers required no encoding. With one subscriber, rebuilding took 1.693 ms and reuse took 1.571 ms. With 100 subscribers, rebuilding took 147.518 ms and reuse took 1.871 ms. The retained JSON and packed buffer capacity totaled 401,287 bytes for one version. This includes copying packed payloads per recipient and excludes sockets. Allocation counts, retained memory under subscriber churn, SDK CPU and transport framing remain unmeasured.
+The release snapshot benchmark runs with `cargo test --release --locked --features fleet-bench --bin offworld snapshot_fanout -- --ignored --nocapture`. Across five versions of a public feed with 100 stations and 50 orders each, zero subscribers required no encoding. With one subscriber, rebuilding took 1.693 ms and reuse took 1.571 ms. With 100 subscribers, rebuilding took 147.518 ms and reuse took 1.871 ms. The retained JSON and packed buffer capacity totaled 401,287 bytes for one version. This includes copying packed payloads per recipient and excludes sockets. Allocation counts, retained memory under subscriber churn, SDK CPU and transport framing remain unmeasured.
 
 The storage and fuel trip used `node tests/fleet.mjs --storage --refuel` with burst and paced arrivals, 10,000 pilots, 100 subscribed SDK connections and a separate fixture controller. Both finished with zero backlog. Each 50-unit purchase now costs exactly 0.50 credits.
 
@@ -1281,7 +1281,7 @@ Separate checks covered the ordinary socket and optional market grouping. With `
 
 ### Shared world login
 
-Build with `cargo build --release --locked --bin agentic-space`. Run `node tests/shared.mjs` for the two-player settlement race and `node tests/shared-login.mjs` for login cost. The race stops the server after both admissions, rotates one key, rejects the old key and retries both requests. The winner earned 20 credits and the other retained ten ore. The release server after restart used 0.02 CPU seconds over 32.50 seconds with 11.77 MiB peak RSS.
+Build with `cargo build --release --locked --bin offworld`. Run `node tests/shared.mjs` for the two-player settlement race and `node tests/shared-login.mjs` for login cost. The race stops the server after both admissions, rotates one key, rejects the old key and retries both requests. The winner earned 20 credits and the other retained ten ore. The release server after restart used 0.02 CPU seconds over 32.50 seconds with 11.77 MiB peak RSS.
 
 The login test creates separate fresh saves with 100 accounts and one idle pilot each. One warm-up session primes the shared SDK chart cache before 100 subscribing connections open from a separate Node process on the same Linux host. Each session verifies exactly one owned pilot and zero pending actions. Timings include the SDK processing the initial snapshot.
 
@@ -1297,9 +1297,9 @@ These single samples exclude creation, cold chart downloads, requests, framing, 
 Run from the repository root with the bundled data, Linux and Node 24. Each invocation creates a fresh shared SQLite save with two active pilots, two Orgs and two subscribed connections. The server uses the ordinary durable queue and exchange. No balances, timers or inventories are edited in the save.
 
 ```sh
-cargo build --locked --release --bin agentic-space
+cargo build --locked --release --bin offworld
 node tests/partners.mjs 2
-cargo build --locked --release --features fleet-bench --bin agentic-space
+cargo build --locked --release --features fleet-bench --bin offworld
 AGENTIC_BENCH_RATE=100 node tests/partners.mjs 12 --always-mine
 AGENTIC_BENCH_RATE=100 node tests/partners.mjs 12
 AGENTIC_BENCH_RATE=100 node tests/partners.mjs 30
@@ -1322,7 +1322,7 @@ Each row is one local sample. Server measurements begin after bind and include t
 
 ### Civilian purchases of finished goods
 
-Build with `cargo build --locked --release --features fleet-bench --bin agentic-space`. Run `AGENTIC_BENCH_RATE=100 node tests/civilian.mjs 4` and repeat with 30 rounds. For comparison, point `AGENTIC_BIN` at a separate release build of commit `0870432` with the same features and append `--baseline` to the four-round command. Use separate target directories when building from two checkouts.
+Build with `cargo build --locked --release --features fleet-bench --bin offworld`. Run `AGENTIC_BENCH_RATE=100 node tests/civilian.mjs 4` and repeat with 30 rounds. For comparison, point `AGENTIC_BIN` at a separate release build of commit `0870432` with the same features and append `--baseline` to the four-round command. Use separate target directories when building from two checkouts.
 
 Two subscribed Orgs each start one active pilot in the same default seeded world. They depart together, alternate trading roles and finally list all finished goods. The script waits for station reviews to stop and checks public and private balances after reopening the save. The public ledger reconciles opening treasury, taxes, sales, issuance, price improvements, reserved purchases and remaining funds. Unfilled goods count as escrow. The separate storage fault test aborts a purchase during the SQLite write and verifies both installments after recovery.
 
@@ -1355,7 +1355,7 @@ At a four-credit shortage bid the paced ore test accumulated 6,465 ore because c
 
 A second client needs to see pending orders before the first action completes. Each new submission prepares the resulting pilot state inside the durability transaction, reusing the previous encoding when the views match. The server publishes that value to the owning Org after commit, using the existing shared delta and reconnect cache. No queue contents are added to every pilot snapshot. The viewer requests queue details only for the selected pilot when needed. Rejected submissions, rolled-back commits and retries produce no new admission update. See `shared_admission_publishes_only_new_committed_orders` and `node tests/bridge.mjs`.
 
-Compared 2d8b92b and the new feed on the same Linux host and filesystem. Build each checkout with `cargo build --release --locked --features fleet-bench --bin agentic-space` using distinct build directories. Run the matching checkout's `node tests/fleet.mjs` and `SPREAD_MS=1000 node tests/fleet.mjs` with `AGENTIC_BIN` pointing at its release binary. The current harness also verifies one authorized queue update per pilot. Each fresh seeded save runs 100 subscribed Org connections, 100 pilots per Org and a separate fixture control socket. The clients verify cached local reads, privacy, replay and snapshot recovery.
+Compared 2d8b92b and the new feed on the same Linux host and filesystem. Build each checkout with `cargo build --release --locked --features fleet-bench --bin offworld` using distinct build directories. Run the matching checkout's `node tests/fleet.mjs` and `SPREAD_MS=1000 node tests/fleet.mjs` with `AGENTIC_BIN` pointing at its release binary. The current harness also verifies one authorized queue update per pilot. Each fresh seeded save runs 100 subscribed Org connections, 100 pilots per Org and a separate fixture control socket. The clients verify cached local reads, privacy, replay and snapshot recovery.
 
 Each run completed 10,000 undocks, 20,000 flights, 20,000 gather cycles, 10,000 docks and 10,000 sales. All delivered 100,000 ore with zero pilot backlog. Approximate rates for each 10,000 completions were 308/s synchronized and 301/s paced. Times and payloads start after login. Writes count server process write bytes and growth counts database plus WAL. Latencies are p50/p95/p99 in milliseconds for queue acknowledgment and for public price delivery respectively.
 
@@ -1406,9 +1406,9 @@ After a commit, movement and destruction invalidate the affected systems' contac
 
 Axum 0.8 accepts shared byte buffers for single-frame sends, including chart downloads, cached public snapshots and desktop relay traffic. Batching, compression, per-Org envelopes and socket I/O still move bytes. The initial 128 KiB read buffer raised RSS at login from 30.8 to 43.4 MiB across 100 clients. Starting with 8 KiB brought that to 30.2 MiB. The command limit remains 64 KiB.
 
-Run `cargo test --release --locked --features fleet-bench --lib --bin agentic-space fanout -- --ignored --nocapture`. In a local sample, 1,000 resource refreshes took 0.146, 2.531 and 5.587 ms with zero, one and 100 present Orgs respectively, each with 100 undocked pilots. The contact buffer retained 1,024 bytes per occupied test system and nothing when empty. The separate five-version public snapshot test at 100 recipients took 41.101 ms rebuilding and 0.399 ms sharing, with a 30,316-byte encoded frame. These measurements exclude sockets and SDK work.
+Run `cargo test --release --locked --features fleet-bench --lib --bin offworld fanout -- --ignored --nocapture`. In a local sample, 1,000 resource refreshes took 0.146, 2.531 and 5.587 ms with zero, one and 100 present Orgs respectively, each with 100 undocked pilots. The contact buffer retained 1,024 bytes per occupied test system and nothing when empty. The separate five-version public snapshot test at 100 recipients took 41.101 ms rebuilding and 0.399 ms sharing, with a 30,316-byte encoded frame. These measurements exclude sockets and SDK work.
 
-Build `6843c57` and the feature branch with `cargo build --release --locked --features fleet-bench --bin agentic-space`. Run `node tests/fleet.mjs` and `SPREAD_MS=1000 node tests/fleet.mjs` against each binary using `AGENTIC_BIN`. The seeded workload on one Linux host and filesystem used 10,000 active pilots, 100 subscribed Org connections and a separate control socket. Each run delivered 100,000 ore with zero pending actions and verified isolation, local reads, replay and fresh snapshots. Admission and synthetic price delivery show p95 / p99 in milliseconds. Payload counts bytes received after login. Writes are Linux process writes and growth includes the WAL.
+Build `6843c57` and the feature branch with `cargo build --release --locked --features fleet-bench --bin offworld`. Run `node tests/fleet.mjs` and `SPREAD_MS=1000 node tests/fleet.mjs` against each binary using `AGENTIC_BIN`. The seeded workload on one Linux host and filesystem used 10,000 active pilots, 100 subscribed Org connections and a separate control socket. Each run delivered 100,000 ore with zero pending actions and verified isolation, local reads, replay and fresh snapshots. Admission and synthetic price delivery show p95 / p99 in milliseconds. Payload counts bytes received after login. Writes are Linux process writes and growth includes the WAL.
 
 | Build and arrivals | Wall s | Server CPU s | Peak MiB | Written MB | Growth MB | Payload MB | Admission ms | Price ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -1428,7 +1428,7 @@ These are single samples with variable scheduling. Other builds or tests overlap
 
 ### Comparing shared timer intervals
 
-On top of `f9b3f75`, build once with `cargo build --release --locked --features fleet-bench --bin agentic-space`. For each interval run the following with `ms` set to 16, 50 or 100. Only benchmark builds accept the override.
+On top of `f9b3f75`, build once with `cargo build --release --locked --features fleet-bench --bin offworld`. For each interval run the following with `ms` set to 16, 50 or 100. Only benchmark builds accept the override.
 
 ```sh
 AGENTIC_BENCH_CADENCE_MS=$ms SPREAD_MS=1000 node tests/fleet.mjs

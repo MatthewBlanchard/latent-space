@@ -1,14 +1,14 @@
 <?php
-final class LatentSpace {
+final class Offworld {
     private $process;
     private array $pipes;
 
     public function __construct(string $target) {
         $dir = getenv('XDG_DATA_HOME') ?: '';
         if (!str_starts_with($dir, '/') && getenv('HOME')) $dir = getenv('HOME') . '/.local/share';
-        $link = $dir . '/latent-space/sdk-v1';
+        $link = $dir . '/offworld/sdk-v1';
         $found = str_starts_with($dir, '/') && is_link($link) && is_executable($link);
-        $exe = getenv('LATENT_CLIENT') ?: ($found ? $link : 'LatentSpace');
+        $exe = getenv('LATENT_CLIENT') ?: ($found ? $link : 'Offworld');
         $this->process = proc_open([$exe, '--sdk', $target],
             [['pipe', 'r'], ['pipe', 'w'], STDERR], $pipes);
         if (!is_resource($this->process)) throw new RuntimeException('SDK startup failed');

@@ -13,7 +13,7 @@ import { manager } from "./grants.mjs";
 import { local } from "../examples/local.mjs";
 
 const baseline = process.argv.includes("--baseline");
-const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/LatentSpace");
+const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
 const root = mkdtempSync("target/multiplex-");
 const db = root + "/world.sqlite";
 const { player } = JSON.parse(execFileSync(bin, ["create-shared","player"], {
@@ -71,7 +71,7 @@ const timeout = setTimeout(() => child.kill(), 30000);
 try {
   const lines = createInterface({input: child.stderr});
   const [line] = await Promise.race([once(lines, "line"), done]);
-  const owner = line.split(" ")[3];
+  const owner = line.split(" ")[2];
   const {url, viewer} = JSON.parse(readFileSync(owner));
   const access = manager(viewer);
   // The historical control file predates per-tool permissions.

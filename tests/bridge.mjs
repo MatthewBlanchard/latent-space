@@ -11,7 +11,7 @@ import { manager } from "./grants.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { server } from "./world.mjs";
 
-const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/LatentSpace");
+const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
 const dir = mkdtempSync("target/bridge-");
 const db = dir + "/game.sqlite";
 const keys = JSON.parse(execFileSync(bin, ["create-shared", "a", "b"], {
@@ -38,8 +38,8 @@ async function launch(token) {
   });
   const lines = createInterface({ input: child.stderr });
   const [line] = await Promise.race([once(lines, "line"), done]);
-  assert.match(line, /^Latent Space session \/proc\/\d+\/fd\/\d+$/);
-  path = line.split(" ")[3];
+  assert.match(line, /^Offworld session \/proc\/\d+\/fd\/\d+$/);
+  path = line.split(" ")[2];
   assert.equal(statSync(path).mode & 0o077, 0);
   const raw = readFileSync(path, "utf8");
   assert.ok(!raw.includes(token));
@@ -56,7 +56,7 @@ try {
   const bad = await launch("0".repeat(64));
   await assert.rejects(fleet(bad.watch, bad.read).ready, /unauthorized/);
   const root = new URL(a.viewer).origin;
-  const zip = await fetch(root + "/latent-space-sdk.zip");
+  const zip = await fetch(root + "/offworld-sdk.zip");
   writeFileSync(dir + "/sdk.zip", Buffer.from(await zip.arrayBuffer()));
   execFileSync("python3", ["-m", "zipfile", "-e", dir + "/sdk.zip", dir + "/sdk"]);
   const { local } = await import(resolve(dir, "sdk/local.mjs"));
@@ -147,7 +147,7 @@ try {
   // Retrying a settled trip must return the exact original receipt.
   const replay = execFileSync("/usr/bin/python3", ["-c", `
 import json, sys
-from latent_space import Client
+from offworld import Client
 with Client(sys.argv[1]) as c:
     with open("../intent.json") as f:
         batch = json.load(f)

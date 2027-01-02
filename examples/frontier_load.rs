@@ -1,5 +1,5 @@
 //! Linux release workload. Each station has 50 sellers and 50 buyers from distinct Orgs.
-use agentic_space::{
+use offworld::{
     Action,
     frontier::Command::*,
     store::{Batch, Store, Submission},

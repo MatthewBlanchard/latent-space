@@ -9,9 +9,9 @@ class Client:
         root = Path(os.getenv("XDG_DATA_HOME", ""))
         if not root.is_absolute():
             root = Path(os.getenv("HOME", "")) / ".local/share"
-        link = root / "latent-space/sdk-v1"
+        link = root / "offworld/sdk-v1"
         found = link.is_absolute() and link.is_symlink() and os.access(link, os.X_OK)
-        client = os.getenv("LATENT_CLIENT") or (link if found else "LatentSpace")
+        client = os.getenv("LATENT_CLIENT") or (link if found else "Offworld")
         env = None if token is None else {**os.environ, "LATENT_TOKEN": token}
         self.process = Popen([client, "--sdk", target], stdin=PIPE, stdout=PIPE, env=env)
 

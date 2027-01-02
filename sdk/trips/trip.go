@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"latent.local/sdk/latent"
+	"offworld.local/sdk/offworld"
 	"os"
 )
 
@@ -15,7 +15,7 @@ func must(value any, err error) any {
 }
 
 func main() {
-	game, err := latent.Open(os.Args[1])
+	game, err := offworld.Open(os.Args[1])
 	if err != nil {
 		panic(err)
 	}

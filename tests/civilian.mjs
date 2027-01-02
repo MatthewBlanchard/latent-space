@@ -25,7 +25,7 @@ const path = root + "/world.sqlite";
 const keys = Object.values(
   JSON.parse(
     execFileSync(
-      process.env.AGENTIC_BIN ?? "target/release/agentic-space",
+      process.env.AGENTIC_BIN ?? "target/release/offworld",
       ["create-shared", "north", "south"],
       { env: { ...process.env, AGENTIC_DB: path } },
     ),

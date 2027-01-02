@@ -61,7 +61,7 @@ impl Verifier {
         let auth = self
             .get(
                 "ISteamUserAuth/AuthenticateUserTicket/v1/",
-                &[("ticket", ticket), ("identity", "latent-space")],
+                &[("ticket", ticket), ("identity", "offworld")],
             )
             .await?;
         let params = &auth["response"]["params"];
@@ -121,7 +121,7 @@ mod tests {
         let router=Router::new()
             .route("/ISteamUserAuth/AuthenticateUserTicket/v1/",get(|headers:HeaderMap, Query(q): Args| async move {
                 assert_eq!(headers["x-webapi-key"],"fixture");
-                assert_eq!(q["identity"],"latent-space");
+                assert_eq!(q["identity"],"offworld");
                 assert_eq!(q["appid"],"123");
                 assert_eq!(q.len(),3);
                 let id=match q["ticket"].as_str(){

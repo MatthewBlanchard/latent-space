@@ -13,7 +13,7 @@ for (const s of ships) {
 }
 writeFileSync(dir + "/ships.json", JSON.stringify(ships));
 const start = () => server(dir + "/world.sqlite", {
-  AGENTIC_BIN: "target/debug/agentic-space", AGENTIC_DATA: dir
+  AGENTIC_BIN: "target/debug/offworld", AGENTIC_DATA: dir
 });
 let host = start(), client;
 const blocked = Promise.withResolvers();

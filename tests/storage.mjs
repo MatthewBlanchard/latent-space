@@ -24,7 +24,7 @@ for (const ship of ships) {
 writeFileSync(join(dir, "ships.json"), JSON.stringify(ships));
 const start = () =>
   server(path, {
-    AGENTIC_BIN: process.env.AGENTIC_BIN ?? "target/debug/agentic-space",
+    AGENTIC_BIN: process.env.AGENTIC_BIN ?? "target/debug/offworld",
     AGENTIC_DATA: dir,
   });
 const items = [
