@@ -1,6 +1,6 @@
 //! Compare the same 10,000-pilot save and input stream across storage versions.
 mod fixture;
-use agentic_space::{
+use offworld::{
     Action,
     store::{Batch, Store},
 };
@@ -35,7 +35,7 @@ fn main() -> anyhow::Result<()> {
         assert!(
             results
                 .iter()
-                .all(|r| matches!(r, agentic_space::store::Submission::Accepted(_)))
+                .all(|r| matches!(r, offworld::store::Submission::Accepted(_)))
         );
     }
     let submit = start.elapsed();

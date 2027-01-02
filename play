@@ -5,11 +5,11 @@ case "${1:-}" in
   combat)
     export AGENTIC_PORT="${AGENTIC_PORT:-4318}"
     echo "Combat practice at http://127.0.0.1:$AGENTIC_PORT/drill"
-    exec cargo run --quiet --locked --release --bin agentic-space -- combat ;;
+    exec cargo run --quiet --locked --release --bin offworld -- combat ;;
   viewer)
     export AGENTIC_PORT="${AGENTIC_PORT:-4317}"
-    echo "Latent Space viewer at http://127.0.0.1:$AGENTIC_PORT/"
-    exec cargo run --quiet --locked --release --bin agentic-space -- serve ;;
+    echo "Offworld viewer at http://127.0.0.1:$AGENTIC_PORT/"
+    exec cargo run --quiet --locked --release --bin offworld -- serve ;;
   js) client=(node examples/trip.mjs) ;;
   frontier) client=(node examples/frontier.mjs) ;;
   ts) client=(node examples/trip.ts) ;;
@@ -21,7 +21,7 @@ for tool in cargo "${client[0]}"; do
   command -v "$tool" >/dev/null || { echo "Missing $tool. See README.md for requirements." >&2; exit 1; }
 done
 echo "Preparing a fresh two-pilot world…"
-cargo build --quiet --locked --bin agentic-space
+cargo build --quiet --locked --bin offworld
 world=$(mktemp -d)
 cleanup() {
   if [[ -n "${pid:-}" ]]; then
@@ -31,10 +31,10 @@ cleanup() {
   rm -rf -- "$world"
 }
 trap cleanup EXIT
-AGENTIC_PORT=0 AGENTIC_DB="$world/world.sqlite" "${CARGO_TARGET_DIR:-target}/debug/agentic-space" serve 2>"$world/log" &
+AGENTIC_PORT=0 AGENTIC_DB="$world/world.sqlite" "${CARGO_TARGET_DIR:-target}/debug/offworld" serve 2>"$world/log" &
 pid=$!
 for ((i=0; i<200; i++)); do
-  url=$(awk '/^Latent Space ws:/ {print $3; exit}' "$world/log" 2>/dev/null || true)
+  url=$(awk '/^Offworld ws:/ {print $2; exit}' "$world/log" 2>/dev/null || true)
   [[ -n "$url" ]] && break
   kill -0 "$pid" 2>/dev/null || break
   sleep 0.05

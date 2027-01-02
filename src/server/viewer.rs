@@ -16,14 +16,14 @@ pub(super) fn assets<S: Clone + Send + Sync + 'static>(entry: &str) -> Router<S>
             get(|| async { Html(include_str!("../../viewer/index.html")) }),
         )
         .route(
-            "/latent-space-sdk.zip",
+            "/offworld-sdk.zip",
             get(|| async {
                 (
                     [
                         (axum::http::header::CONTENT_TYPE, "application/zip"),
                         (
                             axum::http::header::CONTENT_DISPOSITION,
-                            "attachment; filename=latent-space-sdk.zip",
+                            "attachment; filename=offworld-sdk.zip",
                         ),
                     ],
                     SDK.as_slice(),
@@ -48,6 +48,7 @@ pub(super) fn assets<S: Clone + Send + Sync + 'static>(entry: &str) -> Router<S>
     asset!("viewer/access.mjs", "text/javascript");
     asset!("viewer/start.mjs", "text/javascript");
     asset!("viewer/main.mjs", "text/javascript");
+    asset!("viewer/lists.mjs", "text/javascript");
     asset!("viewer/tactical.mjs", "text/javascript");
     asset!("viewer/map.mjs", "text/javascript");
     asset!("viewer/skybox.mjs", "text/javascript");

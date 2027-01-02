@@ -1,6 +1,6 @@
 # Licensing
 
-Copyright © 2026 Agentic Space contributors. Latent Space, including its simulation, server and official viewer, is free software under the [GNU Affero General Public License version 3 only](../LICENSE) (`AGPL-3.0-only`). You may use, modify, self-host and redistribute it under those terms, without warranty. Run `LatentSpace --license` to read the licenses offline.
+Copyright © 2026 Agentic Space contributors. Offworld, including its simulation, server and official viewer, is free software under the [GNU Affero General Public License version 3 only](../LICENSE) (`AGPL-3.0-only`). You may use, modify, self-host and redistribute it under those terms, without warranty. Run `Offworld --license` to read the licenses offline.
 
 The following project files and outputs are under the [MIT license](../sdk/LICENSE) instead.
 

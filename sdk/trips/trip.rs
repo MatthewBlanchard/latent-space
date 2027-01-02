@@ -1,5 +1,4 @@
-use latent_space_sdk::Client;
-use serde_json::json;
+use offworld_sdk::Client;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut game = Client::new(&std::env::args().nth(1).ok_or("Missing target")?)?;
@@ -12,12 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Expected an idle pilot at port".into());
     }
     let actions = game.mining_trip()?;
-    let batch = game.prepare_batch(0, actions)?;
-    let reply = game.queue_many(json!([batch]))?;
-    let revision = reply[0]["accepted"]["revision"]
-        .as_u64()
-        .ok_or("Order rejected")?;
-    let done = game.wait_idle(0, revision, 60000)?;
+    let done = game.run(0, actions, 60000)?;
     if done["paused"] == true {
         return Err("Trip interrupted".into());
     }

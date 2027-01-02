@@ -1,6 +1,6 @@
 //! Compare the same ore traffic with and without ice and a profitable export route.
 mod fixture;
-use agentic_space::{
+use offworld::{
     Action, Place, STARTER_TRIP, SingleCycle,
     store::{Batch, Store, Submission},
 };
@@ -63,7 +63,7 @@ fn main() -> anyhow::Result<()> {
                                     max_lot_credits: 1600,
                                 },
                                 Action::Undock,
-                                Action::Frontier(Box::new(agentic_space::frontier::Command::Jump(
+                                Action::Frontier(Box::new(offworld::frontier::Command::Jump(
                                     1,
                                 ))),
                                 Action::Dock,
@@ -98,7 +98,7 @@ fn main() -> anyhow::Result<()> {
             depot["produced"]["maintenance_kit"],
             depot["used"]["maintenance_kit"],
             port["used"]["maintenance_kit"],
-            agentic_space::catalog::format_credits(sum("credits"))
+            offworld::catalog::format_credits(sum("credits"))
         );
         drop(s);
         assert_eq!(Store::open(&path)?.state(), state);

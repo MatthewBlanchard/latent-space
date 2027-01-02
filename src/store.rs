@@ -289,7 +289,10 @@ impl Store {
             let data = self.world.chart_data();
             let mut h = DefaultHasher::new();
             let mut bytes = vec![wire::PACKET];
-            wire::object(&mut bytes, 2);
+            wire::object(&mut bytes, 3);
+            // Pin the catalog to the same cache key as the immutable chart.
+            wire::key(&mut bytes, "catalog");
+            wire::write(&mut bytes, &self.catalog());
             wire::key(&mut bytes, "chart");
             wire::write(&mut bytes, &data);
             bytes.hash(&mut h);
@@ -548,7 +551,7 @@ impl Store {
                         if let Some(feed) = &mut feed_changes {
                             feed.observe(&patch);
                             if let Some(books)=patch["exchanges"].as_object(){
-                                for (k,b) in books { if b.get("lines").is_some() || b.get("supplies").is_some(){factories.insert(k.clone());} }
+                                for (k,b) in books { if b.get("lines").is_some() || b.get("supplies").is_some() || b.get("district").is_some(){factories.insert(k.clone());} }
                             }
                             if let crate::frontier::Job::Supply{station,..}=&job { factories.insert(station.clone()); }
                         }
@@ -714,7 +717,7 @@ impl Store {
                     if let (Some(feed), Some(patch)) = (&mut feed_changes, &frontier_patch) {
                         feed.observe(patch);
                         if let Some(books)=patch["exchanges"].as_object(){
-                            for (k,b) in books {if b.get("usage").is_some() || b.get("lines").is_some() || (b.get("district").is_some() && b.get("orders").is_none()){factories.insert(k.clone());}}
+                            for (k,b) in books {if b.get("lines").is_some() || b.get("district").is_some(){factories.insert(k.clone());}}
                         }
                     }
                     let state = Self::pilot_state(w, receipt.pilot);
@@ -1389,11 +1392,13 @@ mod tests {
         let first = s.state();
         let x = &first["frontier"]["exchanges"]["0/Port"];
         assert_eq!(x["accounts"]["0"]["credits"], 480);
-        assert_eq!(x["district"]["savings"], 60);
+        let bid = x["district"]["economy"]["bids"]["parts"].as_u64().unwrap();
+        assert!(bid > 80);
+        assert_eq!(x["district"]["savings"], (bid - 80) * 6);
         assert_eq!(x["district"]["spent"], 480);
         assert_eq!(
             x["district"]["reserved"],
-            x["district"]["procurement"].as_u64().unwrap() - 540
+            x["district"]["procurement"].as_u64().unwrap() - bid * 6
         );
         assert_eq!(x["supplies"]["parts"], 6);
         assert_eq!(x["district"]["review"], at + 60_000);
@@ -1405,14 +1410,71 @@ mod tests {
         let x = &after["frontier"]["exchanges"]["0/Port"];
         assert_eq!(x["accounts"]["0"]["credits"], 720);
         assert_eq!(x["district"]["consumed"]["parts"], 6);
-        assert_eq!(x["district"]["savings"], 90);
+        let second = x["district"]["economy"]["bids"]["parts"].as_u64().unwrap();
+        assert_eq!(x["district"]["savings"], (bid - 80) * 6 + (second - 80) * 3);
         assert_eq!(x["district"]["spent"], 720);
         assert_eq!(
             x["district"]["reserved"],
-            x["district"]["procurement"].as_u64().unwrap() - 810
+            x["district"]["procurement"].as_u64().unwrap()
+                - bid * 6
+                - second * 3
+                - x["district"]["released"].as_u64().unwrap()
         );
         drop(s);
         assert_eq!(Store::open(&path)?.state(), after);
+        Ok(())
+    }
+
+    #[test]
+    fn recruitment_survives_rollback_retry_and_competing_orders() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("recruit");
+        Store::create_shared(&path, &[("one".into(), [1; 32])])?;
+        Connection::open(&path)?.execute(
+            "UPDATE pilots SET data=json_set(data,'$.credits',20000)",
+            [],
+        )?;
+        let hire = |pilot, key: &str, n| Batch {
+            pilot,
+            request_id: key.into(),
+            actions: vec![
+                Action::Frontier(Box::new(crate::frontier::Command::Recruit(
+                    "kestrel".into(),
+                )));
+                n
+            ],
+        };
+        let start = 12345;
+        let mut s = Store::open(&path)?;
+        let accepted = s.submit(start, hire(0, "first", 4))?;
+        s.db.execute_batch("CREATE TEMP TRIGGER fail BEFORE INSERT ON pilots WHEN new.id=1 BEGIN SELECT RAISE(ABORT,'disk'); END;")?;
+        assert!(s.advance(start + 10000).is_err());
+        assert_eq!(s.world.pilots.len(), 1);
+        assert_eq!(s.world.pilots[0].credits(), 20000);
+        drop(s);
+        let mut s = Store::open(&path)?;
+        s.advance(start + 10000)?;
+        assert_eq!(s.submit(start + 10000, hire(0, "first", 4))?, accepted);
+        assert_eq!(s.world.pilots.len(), 5);
+        let next = start + 86_400_000;
+        s.db.execute(
+            "UPDATE pilots SET data=json_set(data,'$.credits',2000) WHERE id=1",
+            [],
+        )?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        s.submit_group(next, &[hire(0, "a", 1), hire(1, "b", 1)])?;
+        s.advance(next + 10000)?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        assert_eq!(s.world.pilots.len(), 6);
+        assert_eq!(s.world.pilots[0].credits(), 10000);
+        assert_eq!(s.world.pilots[1].credits(), 2000);
+        s.submit(next + 10000, hire(0, "again", 1))?;
+        s.advance(next + 20000)?;
+        assert_eq!(s.world.pilots.len(), 6);
+        assert_eq!(s.world.pilots[0].credits(), 10000);
+        assert!(s.world.pilots[0].record.paused);
         Ok(())
     }
 

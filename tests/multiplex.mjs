@@ -13,7 +13,7 @@ import { manager } from "./grants.mjs";
 import { local } from "../examples/local.mjs";
 
 const baseline = process.argv.includes("--baseline");
-const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/LatentSpace");
+const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
 const root = mkdtempSync("target/multiplex-");
 const db = root + "/world.sqlite";
 const { player } = JSON.parse(execFileSync(bin, ["create-shared","player"], {
@@ -71,7 +71,7 @@ const timeout = setTimeout(() => child.kill(), 30000);
 try {
   const lines = createInterface({input: child.stderr});
   const [line] = await Promise.race([once(lines, "line"), done]);
-  const owner = line.split(" ")[3];
+  const owner = line.split(" ")[2];
   const {url, viewer} = JSON.parse(readFileSync(owner));
   const access = manager(viewer);
   // The historical control file predates per-tool permissions.
@@ -169,12 +169,14 @@ try {
     const status = await call("sync_status");
     assert.equal(status.state,"fresh");
     assert.equal(status.org_id,0);
+    await call("start_updates");
     const wake = call("wait_change",status.cursor,5000);
     for (const link of links) link.destroy();
     const rejoined = await wake;
     assert.equal(rejoined.state,"fresh");
     assert.notEqual(rejoined.cursor,status.cursor);
     await until(() => opens === before+1 && sessions.every(c => c.fresh));
+    assert.equal((await call("wait_updates",5000)).reset,true);
     const waiting = call("wait_idle",0,pilot.revision+1,5000);
     for (const link of links) link.destroy();
     await until(() => opens === before+2 && sessions.every(c => c.fresh));
@@ -185,9 +187,13 @@ try {
     assert.equal(opens,before+2);
     const actionStatus = await call("wait_change",rejoined.cursor,5000);
     assert.notEqual(actionStatus.cursor,rejoined.cursor);
+    await call("start_updates");
     const feed = call("wait_change",actionStatus.cursor,5000);
     await submit(sessions[1],142);
     assert.notEqual((await feed).cursor,actionStatus.cursor);
+    const batch = await call("wait_updates",5000);
+    assert.equal(batch.reset,false);
+    assert.equal(batch.events.at(-1).value.state.pending,143);
     assert.equal((await call("inspect_queue",0)).entries.length,143);
     adapter.stdin.end();
     assert.deepEqual(await exited,[0,null]);

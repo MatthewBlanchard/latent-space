@@ -1,7 +1,7 @@
 {
   "seed": 314159, "systems": 2500, "core": 100,
   "slots": 2, "recovery_ms": 60000, "surplus_percent": 5, "growth_limit_percent": 10,
-  "goods": {"tanker":3,"depot_kit":8,"excavator_hull":10,"fuel":1,"parts":1,"strip_miner":2,"plate":1,"circuit":1,"laser":2,"scanner":2,"atlas_hull":10,"habitat":5},
+  "goods": {"tanker":3,"depot_kit":8,"excavator_hull":10,"fuel":1,"parts":1,"strip_miner":2,"plate":1,"circuit":1,"laser":2,"scanner":2,"atlas_hull":10},
   "recipes": {
     "tanker":{"facility":"assembly","inputs":{"plate":4,"circuit":1},"outputs":{"tanker":1},"fee":500,"ms":8000},
     "empty_tank":{"facility":"assembly","inputs":{"plate":1},"outputs":{"empty_tank":2},"fee":100,"ms":2000},
@@ -17,7 +17,6 @@
     "kit":{"facility":"assembly","inputs":{"plate":1,"circuit":1},"outputs":{"maintenance_kit":1},"fee":300,"ms":7000},
     "laser":{"facility":"assembly","inputs":{"plate":1,"circuit":1},"outputs":{"laser":1},"fee":300,"ms":8000},
     "scanner":{"facility":"assembly","inputs":{"circuit":1,"prism":1},"outputs":{"scanner":1},"fee":300,"ms":8000},
-    "atlas":{"facility":"shipyard","inputs":{"plate":6,"circuit":2},"outputs":{"atlas_hull":1},"fee":1000,"ms":20000},
-    "habitat":{"facility":"shipyard","inputs":{"plate":8,"circuit":4},"outputs":{"habitat":1},"fee":2000,"ms":30000}
+    "atlas":{"facility":"shipyard","inputs":{"plate":6,"circuit":2},"outputs":{"atlas_hull":1},"fee":1000,"ms":20000}
   }
 }

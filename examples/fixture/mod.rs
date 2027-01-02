@@ -1,5 +1,5 @@
 //! Seed a disposable benchmark using the live schema and starter pilot.
-use agentic_space::store::Store;
+use offworld::store::Store;
 use rusqlite::Connection;
 use std::path::Path;
 
