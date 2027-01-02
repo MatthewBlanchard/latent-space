@@ -1,1 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><path fill="#ffb459" d="M1 34 18 5h7L8 34zm11 0 15-25 4 7-11 18zm12 0 9-15 6 15z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Astra Orba</title>
+  <defs>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#ffb459"/>
+      <stop offset=".47" stop-color="#fff0bd"/>
+      <stop offset="1" stop-color="#f08332"/>
+    </linearGradient>
+    <linearGradient id="disk">
+      <stop stop-color="#f99139"/>
+      <stop offset=".42" stop-color="#fff4c7"/>
+      <stop offset="1" stop-color="#ffab44"/>
+    </linearGradient>
+  </defs>
+  <g transform="rotate(-18 32 32)">
+    <circle cx="32" cy="32" r="19" fill="#070a0d" stroke="url(#rim)" stroke-width="3"/>
+    <path fill="url(#rim)" d="M6 32C12 30 9 7 32 7S52 30 58 32L51 32A19 19 0 0 0 13 32Z"/>
+    <path fill="url(#disk)" d="M0 34Q20 28 64 32Q44 39 0 34Z"/>
+    <path fill="#ff943e" d="M5 38Q14 38 22 43Q13 40 5 38M59 28Q50 28 42 23Q51 26 59 28"/>
+  </g>
+</svg>

@@ -45,6 +45,7 @@ pub(super) fn assets<S: Clone + Send + Sync + 'static>(entry: &str) -> Router<S>
         };
     }
     asset!("viewer/style.css", "text/css");
+    asset!("site/mark.svg", "image/svg+xml");
     asset!("viewer/access.mjs", "text/javascript");
     asset!("viewer/start.mjs", "text/javascript");
     asset!("viewer/main.mjs", "text/javascript");
