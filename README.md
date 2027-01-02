@@ -1,6 +1,6 @@
 # <img src="site/mark.svg" width="36" alt=""> Astra Orba
 
-[![Official site](https://img.shields.io/badge/Official_site-Astra_Orba-087F8C?style=flat-square)](https://matthewblanchard.github.io/latent-space/)
+[![Official site](https://img.shields.io/badge/Official_site-Astra_Orba-087F8C?style=flat-square)](https://astraorba.com/)
 [![Discord · Coming soon](https://img.shields.io/badge/Discord-Coming_soon-5865F2?style=flat-square&logo=discord&logoColor=white)](#community)
 [![Player guide](https://img.shields.io/badge/Player_guide-236794?style=flat-square)](docs/guide.md)
 [![SDK docs](https://img.shields.io/badge/SDK_docs-674399?style=flat-square)](viewer/sdk.md)
@@ -100,7 +100,7 @@ This is an early build. Saves may break between versions. Keep the local sandbox
 
 ## Community
 
-Visit the [official site](https://matthewblanchard.github.io/latent-space/). The Discord invite is coming soon. For now, [report bugs or suggest features on GitHub](https://github.com/MatthewBlanchard/latent-space/issues).
+Visit the [official site](https://astraorba.com/). The Discord invite is coming soon. For now, [report bugs or suggest features on GitHub](https://github.com/MatthewBlanchard/latent-space/issues).
 
 ## Licensing
 
