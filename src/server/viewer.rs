@@ -51,6 +51,7 @@ pub(super) fn assets<S: Clone + Send + Sync + 'static>(entry: &str) -> Router<S>
     asset!("viewer/main.mjs", "text/javascript");
     asset!("viewer/lists.mjs", "text/javascript");
     asset!("viewer/tactical.mjs", "text/javascript");
+    asset!("viewer/asteroids.mjs", "text/javascript");
     asset!("viewer/map.mjs", "text/javascript");
     asset!("viewer/skybox.mjs", "text/javascript");
     asset!("viewer/traffic.mjs", "text/javascript");

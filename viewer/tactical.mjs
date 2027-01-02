@@ -1,3 +1,4 @@
+import { asteroidField } from "./asteroids.mjs";
 import { arrivalBody } from "/examples/galaxy.mjs";
 
 const mint = "#79f1d0",
@@ -17,6 +18,7 @@ const modes = ["Approach", "Maintain", "Orbit", "Withdraw", "Escort", "Face"];
 const training = location.pathname === "/drill";
 
 export function tactical() {
+  const drawAsteroids = training ? asteroidField() : null;
   const ui = document.createElement("dialog");
   ui.id = "tactical";
   ui.innerHTML = `
@@ -336,6 +338,7 @@ export function tactical() {
       c.restore();
       if (b) line(x, y, ...point(b), "#f7d5a060", [5, 6]);
     }
+    drawAsteroids?.(c, time, w, h);
     for (const v of bodies.values()) {
       const [x, y] = point(v),
         color = v === a ? mint : v === b ? amber : "#94a8ba";
