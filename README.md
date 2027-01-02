@@ -39,6 +39,10 @@ Our [performance goal](docs/design.md#speed-and-reliability-at-10000-concurrent-
 
 [Short local SSD tests](docs/benchmarks.md#ssd-comparison-with-compact-pilots-books-and-retry-keys) with 10,000 bots and 100 connected clients met our 50 ms receipt p95 target in six waves, including synchronized bursts. Paced runs project roughly 4.3–5.4 TB of cumulative writes and 0.82–0.91 TB of outbound traffic per 30 days. The longer run missed 50 ms in four of its first 14 waves. Sustained latency and the $30 VPS budget remain unverified.
 
+## Play by chat
+
+[Connect Codex, Claude Code or another local MCP assistant](viewer/sdk.md#play-by-chat) with the Linux client’s bundled SDK. Start in a temporary practice world and ask your assistant to check ore demand, fly a mining trip and report your earnings. You can also connect a saved sandbox or grant access to selected pilots in a shared fleet.
+
 ## Play locally
 
 You’ll need Bash, a current stable Rust toolchain and Node.js 24 for this example.

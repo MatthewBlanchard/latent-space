@@ -203,7 +203,7 @@ Run the [fleet benchmark](benchmarks.md#shared-fleet-benchmark) to exercise the 
 
 ### SDK workflow
 
-Keep the SDK accessible to any language through JSON Lines. Generate named bindings from the shared method list. Defer MCP and a dedicated gameplay CLI. Keep the local demo launcher for development.
+Keep the SDK accessible to any language through JSON Lines. Generate named bindings from the shared method list. Keep conversational play in an optional local MCP adapter over the generated SDK. Defer a dedicated gameplay CLI. Keep the local demo launcher for development.
 
 A player should be able to choose a language, connect to a running server and complete the mining trip in about 20 lines. The SDK [prepares batches and edits with unique request IDs](../viewer/sdk.md#prepare-and-retry-orders) and handles event cursors and shared reconnects. Save prepared requests before sending to retry them across restarts. An agent can reuse the same code for unattended play without parsing prose or calculating tick boundaries.
 
