@@ -543,6 +543,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
     add("astraorba.h", &c);
     add("astraorba.hpp", &(cpp + "};\n} // namespace astraorba\n"));
     add("astraorba.py", &python);
+    add("assistant.py", include_str!("assistant.py"));
     add("AstraOrba.pm", &(perl + "1;\n"));
     add("client.mts", &(ts + "  };\n}\n"));
     add("rust/Cargo.toml", include_str!("Cargo.toml"));

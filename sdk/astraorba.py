@@ -4,16 +4,19 @@ from pathlib import Path
 from subprocess import PIPE, Popen
 
 
+def launcher():
+    root = Path(os.getenv("XDG_DATA_HOME", ""))
+    if not root.is_absolute():
+        root = Path(os.getenv("HOME", "")) / ".local/share"
+    link = root / "astraorba/sdk-v1"
+    found = link.is_absolute() and link.is_symlink() and os.access(link, os.X_OK)
+    return os.getenv("LATENT_CLIENT") or (link if found else "AstraOrba")
+
+
 class Client:
     def __init__(self, target: str, token: Optional[str] = None):
-        root = Path(os.getenv("XDG_DATA_HOME", ""))
-        if not root.is_absolute():
-            root = Path(os.getenv("HOME", "")) / ".local/share"
-        link = root / "astraorba/sdk-v1"
-        found = link.is_absolute() and link.is_symlink() and os.access(link, os.X_OK)
-        client = os.getenv("LATENT_CLIENT") or (link if found else "AstraOrba")
         env = None if token is None else {**os.environ, "LATENT_TOKEN": token}
-        self.process = Popen([client, "--sdk", target], stdin=PIPE, stdout=PIPE, env=env)
+        self.process = Popen([launcher(), "--sdk", target], stdin=PIPE, stdout=PIPE, env=env)
 
     def __enter__(self) -> Client:
         return self

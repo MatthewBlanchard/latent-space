@@ -10,6 +10,35 @@ Start the Linux client once under the same user as your controller. It registers
 
 The generated bindings use `LATENT_CLIENT` if set, then the registered launcher, then `AstraOrba` on PATH. If your controller runs with a separate home directory, set `LATENT_CLIENT` to the absolute executable path. In Steam, use **Manage → Browse local files** to find it.
 
+## Play by chat
+
+Launch the Linux desktop client once. Choose **Download SDK**, extract the ZIP somewhere permanent, then open a terminal in that folder. With [uv](https://docs.astral.sh/uv/) installed, run **one** of these commands. The first launch downloads the Python MCP dependency.
+
+For Codex:
+
+```sh
+codex mcp add astra-orba -- uv run --script "$PWD/assistant.py"
+```
+
+For Claude Code:
+
+```sh
+claude mcp add --scope user astra-orba -- uv run --script "$PWD/assistant.py"
+```
+
+For another local MCP assistant, choose stdio, command `uv` and arguments `["run", "--script", "/absolute/path/to/assistant.py"]`. Restart the assistant and ask:
+
+> Show me my Astra Orba fleet and the viewer link. Check ore demand. If pilot 0 is idle at port and there's a buyer, run one mining trip, wait for it to dock and tell me how much I earned.
+
+By default the first game request opens a **temporary practice world**. It lasts until the assistant disconnects its MCP server. The assistant can inspect pilots and queues, check ore bids, plan routes, and issue simple mining, delivery and refueling steps to idle pilots. It cannot replace pending orders. After a timeout, check the pilot before ordering another trip.
+
+To play in a persistent world, choose a target when configuring the server. Append one option after `assistant.py` in the command above, using a distinct server name if keeping practice too.
+
+- **Saved sandbox** — append `--sandbox` with exactly one local sandbox viewer running.
+- **Shared fleet** — append `--session "/absolute/path/to/session"` using the private file from **Tool access**. Keep the viewer open. Select observation only for read access or grant control of specific pilots. Keep session contents out of chat and revoke the grant from Tool access when done.
+
+Orders in these two modes change the game and can continue after the assistant closes. Ask which world is connected before giving orders. Restart the MCP server after changing worlds or replacing a session.
+
 ## Fly your first trip
 
 Extract the ZIP and open a terminal in the extracted directory. Pick a language and run one of the following commands.
