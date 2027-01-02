@@ -221,6 +221,12 @@ Read `game.galaxy.catalog().ships[shipId].radius_m` and `avoidance_m` in the Jav
 
 Each active pilot checks the next second of travel, brakes inward motion and keeps lateral drift. If hulls overlap, lighter ships yield more. Contact causes no damage. This is soft spacing, so dense formations can temporarily overlap. Coasting pilots continue to check for contact while moving. Stationary pilots without orders stay asleep and act as obstacles until they move or fire.
 
+### Asteroids in combat practice
+
+In `./play combat`, moving asteroids push ships aside without damaging them. Use a rock as cover while you turn or withdraw. **Asteroid blocking fire** means a rock intersects the line between the two ships. The guns hold fire and keep their lock. Once the line clears, a ready gun can fire on its next check.
+
+Every drill starts with a fresh seed. A new rock enters from a random side of the 15.2 km square practice area about every four seconds. It crosses in 19–26 seconds and disappears at the opposite edge. Zooming and reconnecting do not change the field. Regular worlds are unchanged.
+
 ### Wild hives
 
 Each wild belt can host one hive. Clearing it permanently secures that site against recolonization. A neighboring pirate scout can still visit its Port. The core is safe from all three factions.

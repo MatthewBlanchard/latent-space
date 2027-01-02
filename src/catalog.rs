@@ -93,6 +93,8 @@ pub struct Module {
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Catalog {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) drill_seed: Option<u32>,
     #[serde(default)]
     pub frontier: Option<crate::frontier::Rules>,
     #[serde(default)]
@@ -234,6 +236,7 @@ impl Catalog {
             );
         }
         Ok(Self {
+            drill_seed: None,
             frontier: None,
             stations: Default::default(),
             fuel_price: default_fuel_price(),

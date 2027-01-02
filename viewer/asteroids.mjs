@@ -1,18 +1,32 @@
-// A short screen-space pass, independent of camera motion and simulation time.
-// Each new pass enters from the opposite edge with a different trajectory.
-export function pass(index, seconds, w, h) {
-  const progress = seconds / (17 + index * 2) + (index + 0.5) / 5;
-  const lap = Math.floor(progress);
-  const t = progress - lap;
-  const radius = [23, 13, 18, 29, 16][index] * Math.min(1, Math.min(w, h) / 440);
-  const margin = radius + 2;
-  const vertical = index === 1 || index === 4;
-  const along = vertical ? h : w;
-  const across = vertical ? w : h;
-  const u = (index % 2 ? 1 - t : t) * (along + 2 * margin) - margin;
-  const phase = 2.4 * lap + index * 4.1;
-  const v = across * (0.5 + 0.37 * Math.sin(phase + 1) + (t - 0.5) * 0.21 * Math.cos(phase));
-  return { x: vertical ? v : u, y: vertical ? u : v, radius };
+// Same spawn slots as flight/asteroids.rs. A time jump or reconnect only
+// needs the last eight slots, regardless of how long the drill has run.
+export function field(seed, system, now) {
+  const rocks = [];
+  const slot = Math.floor(now / 4000);
+  for (let i = slot - 7; i <= slot; i++) {
+    let state = seed ^ Math.imul(system, 2654435761) ^ Math.imul(i, 2246822519);
+    function draw(n) {
+      state = Math.imul(state, 1664525) + 1013904223;
+      return (state >>> 8) % n;
+    }
+    const age = now - i * 4000 - draw(2500);
+    const duration = 19000 + draw(7001);
+    if (age < 0 || age >= duration) continue;
+    const edge = draw(4), radius = 300 + draw(351);
+    const start = draw(9201) - 4600, end = draw(9201) - 4600;
+    const origin = edge % 2 ? 7600 : -7600;
+    const u = origin * (1 - 2 * age / duration);
+    const v = start + (end - start) * age / duration;
+    rocks.push({ x: edge < 2 ? u : v, y: edge < 2 ? v : u, radius, age, id: i });
+  }
+  return rocks;
+}
+
+export function blocks(rock, a, b) {
+  const x = rock.x - a.x, y = rock.y - a.y;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const t = Math.max(0, Math.min(1, (x * dx + y * dy) / Math.max(1, dx * dx + dy * dy)));
+  return Math.hypot(x - t * dx, y - t * dy) <= rock.radius;
 }
 
 // Bake each irregular silhouette and its two rings of stone facets once.
@@ -48,15 +62,22 @@ function stone() {
 }
 
 export function asteroidField() {
-  const rocks = Array.from({ length: 5 }, stone);
-  return (ctx, time, w, h) => {
-    rocks.forEach((tile, i) => {
-      const { x, y, radius } = pass(i, time / 1000, w, h);
+  const tiles = Array.from({ length: 8 }, stone);
+  return (ctx, rocks, point, scale) => {
+    for (const rock of rocks) {
+      const [x, y] = point(rock);
+      const r = rock.radius * scale;
       ctx.save();
       ctx.translate(x, y);
-      ctx.rotate(time * (i % 2 ? -0.00017 : 0.00012) + i);
-      ctx.drawImage(tile, -radius, -radius, 2 * radius, 2 * radius);
+      ctx.rotate(rock.age * (rock.id % 2 ? -0.00017 : 0.00012) + rock.id);
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fillStyle = "#3a3530";
+      ctx.fill();
+      ctx.strokeStyle = "#d7c7a599";
+      ctx.stroke();
+      ctx.drawImage(tiles[rock.id & 7], -r, -r, 2 * r, 2 * r);
       ctx.restore();
-    });
+    }
   };
 }

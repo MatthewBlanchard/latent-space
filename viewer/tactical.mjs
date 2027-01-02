@@ -1,4 +1,4 @@
-import { asteroidField } from "./asteroids.mjs";
+import { asteroidField, field, blocks } from "./asteroids.mjs";
 import { arrivalBody } from "/examples/galaxy.mjs";
 
 const mint = "#79f1d0",
@@ -52,7 +52,8 @@ export function tactical() {
   document.body.append(ui);
   const canvas = el("combat-canvas"),
     c = canvas.getContext("2d");
-  let hulls,
+  let drillSeed,
+    hulls,
     game,
     ships,
     pilot,
@@ -237,11 +238,15 @@ export function tactical() {
     const arc = p.profile?.fitted === "laser" ? Math.PI / 3 : Math.PI / 2;
     const bearing =
       a && b ? Math.atan2(b.y - a.y, b.x - a.x) - radians(a.b.heading) : 0;
+    const rocks = drillSeed == null ? [] : field(drillSeed, system.id, now);
+    const blocked = a && b && rocks.some((rock) => blocks(rock, a, b));
     const status = !live
       ? "Outside sensor coverage"
       : !b
         ? "No target"
-        : dist > 10000
+        : blocked
+          ? "Asteroid blocking fire"
+          : dist > 10000
           ? "Out of range"
           : Math.cos(bearing) + 1e-8 < Math.cos(arc)
             ? "Outside arc"
@@ -336,9 +341,9 @@ export function tactical() {
         if (scale > 0.018) c.fillText(r / 1000 + " km", r * scale - 30, -6);
       }
       c.restore();
-      if (b) line(x, y, ...point(b), "#f7d5a060", [5, 6]);
+      if (b) line(x, y, ...point(b), blocked ? "#ff9966" : "#f7d5a060", [5, 6]);
     }
-    drawAsteroids?.(c, time, w, h);
+    drawAsteroids?.(c, rocks, point, scale);
     for (const v of bodies.values()) {
       const [x, y] = point(v),
         color = v === a ? mint : v === b ? amber : "#94a8ba";
@@ -471,7 +476,11 @@ export function tactical() {
     event,
     clock,
     update(client, roster) {
-      if (game !== client || !hulls) hulls = client.galaxy.catalog()?.ships;
+      if (game !== client || !hulls) {
+        const catalog = client.galaxy.catalog();
+        hulls = catalog?.ships;
+        drillSeed = training ? catalog?.drill_seed : null;
+      }
       game = client;
       ships = roster;
       if (system) system = game.galaxy.systems.get(system.id);
