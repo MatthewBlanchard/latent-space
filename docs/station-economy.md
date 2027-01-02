@@ -4,7 +4,7 @@ A public bid is a promise to buy a specific quantity at a limit price. A port ca
 
 ## Running a settlement
 
-An undocked pilot can use `EstablishStation` with a habitat at an empty wild Port. The founder owns the right to set and collect a trading levy. Docking and industrial access remain public. New settlements start with two resident groups, six housing spaces, an empty treasury and no seed orders. Established NPC ports start with six groups, twelve spaces, 250 credits and finite opening orders.
+An undocked pilot can use `EstablishStation` at an empty wild Port. Construction consumes eight plates and four circuits from ship freight and costs 20 credits. The founder owns the right to set and collect a trading levy. Docking and industrial access remain public. New settlements start with two resident groups, six housing spaces, an empty treasury and no seed orders. Established NPC ports start with six groups, twelve spaces, 250 credits and finite opening orders.
 
 The founding pilot can dock at the Port and queue the following commands. Values use hundredths of a credit except for the rate, which uses basis points.
 

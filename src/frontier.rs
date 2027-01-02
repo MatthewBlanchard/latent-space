@@ -53,7 +53,7 @@ impl Recipe {
         !self.outputs.keys().any(|k| {
             matches!(
                 k.as_str(),
-                "laser" | "scanner" | "strip_miner" | "atlas_hull" | "excavator_hull" | "habitat"
+                "laser" | "scanner" | "strip_miner" | "atlas_hull" | "excavator_hull"
             )
         })
     }
@@ -108,6 +108,10 @@ impl Rules {
             "duplicate system names"
         );
         ensure!(self.goods.contains_key("plate"), "missing salvage plate");
+        ensure!(
+            self.goods.contains_key("circuit"),
+            "missing station circuits"
+        );
         for (id, n) in &self.goods {
             ensure!(
                 catalog::valid(id, id) && *n > 0 && !c.items.contains_key(id),
@@ -1455,12 +1459,19 @@ impl World {
                         && !g.exchanges.contains_key(&key),
                     "requires an empty wild gate",
                 )?;
-                let profile = self.pilots[id]
-                    .record
+                // Stage both withdrawals so a missing input or failed payment
+                // leaves the entire shipment aboard.
+                let founder = &mut self.pilots[id].record;
+                let mut freight = founder
                     .profile
-                    .as_mut()
-                    .ok_or(Failure::InsufficientCargo)?;
-                take(&mut profile.freight, "habitat", 1)?;
+                    .as_ref()
+                    .ok_or(Failure::InsufficientCargo)?
+                    .freight
+                    .clone();
+                take(&mut freight, "plate", 8)?;
+                take(&mut freight, "circuit", 4)?;
+                pay(founder, 2000)?;
+                founder.profile_mut().freight = freight;
                 let x = Exchange {
                     district: Some(civic::District::new(Some(id), 0)),
                     civic_changed: true,

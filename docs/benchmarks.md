@@ -1598,7 +1598,7 @@ Adding numeric economy field IDs reduced the initial adaptive burst payload from
 
 Build with `cargo build --release --locked --features fleet-bench --bin offworld`. Run `node tests/recruitment.mjs` for the first day and add `--mature` for day 96. Repeat both with `SPREAD_MS=500`. Each of 100 Orgs has one subscribed SDK connection and one pilot placing orders. The fresh fixture grows from 100 to 500 pilots. The mature fixture starts with 9,900 pilots and grows to 10,000. The rest are idle. Every queue deliberately attempts one extra hire. All 100 pause on that order with no extra charge and no other orders left. Each client checks ownership and fleet size.
 
-One local release run per pattern with full durability, measured after subscription through the last rejection. Latency measures admission. Payload is inbound SDK data excluding transport overhead. Growth counts SQLite and WAL bytes, including reusable space. Writes use Linux process counters. The base revision used habitat expansion and cannot run this progression scenario.
+One local release run per pattern with full durability, measured after subscription through the last rejection. Latency measures admission. Payload is inbound SDK data excluding transport overhead. Growth counts SQLite and WAL bytes, including reusable space. Writes use Linux process counters. The base revision used building-based fleet limits and cannot run this progression scenario.
 
 | Start | Spread ms | Hires/s | Elapsed s | Server CPU s | Peak MiB | Writes MB | Growth MB | Payload KB | Admission p50/p95/p99 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
