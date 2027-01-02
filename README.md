@@ -29,6 +29,8 @@ My job is to keep the universe running. Its history is yours to write.
 
 **I’ll never profit from running the official server.** I’ll cover the bills myself unless I open up voluntary donations. If I do, I’ll publish the actual costs and the total received for each billing period, stop accepting donations when the bill is covered, and return any excess.
 
+**Donations confer no privileges, influence, preferential treatment or in-game advantages of any kind.** If players offer more than the bill requires, I’ll use a blind draw whenever possible. I’ll draw offers at random without seeing who made them, then collect only what’s needed to cover the bill.
+
 **Don't like me or my server? [Host your own](docs/guide.md#play-with-separate-orgs).** Your universe, your rules.
 
 ## Hosting goals
