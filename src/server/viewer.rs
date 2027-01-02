@@ -62,6 +62,7 @@ pub(super) fn assets<S: Clone + Send + Sync + 'static>(entry: &str) -> Router<S>
     asset!("examples/fields.mjs", "text/javascript");
     asset!("examples/wire.mjs", "text/javascript");
     asset!("examples/client.mjs", "text/javascript");
+    asset!("examples/steering.mjs", "text/javascript");
     asset!("examples/galaxy.mjs", "text/javascript");
     asset!("examples/block.mjs", "text/javascript");
     router

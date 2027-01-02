@@ -11,7 +11,7 @@ export function battle(maneuvers = false, delayLock = false) {
   return {
     orders(id) {
       const orders=[{ Frontier: { Target: opponent(id) } }];
-      if (maneuvers) orders.unshift({ Frontier: { Maneuver: { mode:"Face", target:opponent(id) } } });
+      if (maneuvers) orders.unshift({ Frontier: { Steer: { turn:0, thrust:0 } } });
       else if (delayLock) orders.unshift({Frontier:{Target:null}});
       return orders;
     },

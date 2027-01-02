@@ -1,6 +1,6 @@
 use super::*;
 pub(crate) mod flight;
-pub use flight::{Course, Mode};
+pub use flight::Steering;
 
 // The current hulls have one gun. A fitting changes its damage, never its clock.
 const COOLDOWN_MS: u64 = 3_000;

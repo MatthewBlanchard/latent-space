@@ -150,6 +150,7 @@ pub async fn run() -> Result<()> {
         "fields.mjs",
         "block.mjs",
         "galaxy.mjs",
+        "steering.mjs",
         "market.mjs",
         "wire.mjs",
         "money.mjs"

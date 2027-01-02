@@ -725,7 +725,7 @@ impl Store {
                                 Action::Frontier(cmd) => match **cmd {
                                     Command::Jump(_) | Command::Traverse => { moved.insert(id); }
                                     Command::Recruit(_) => { moved.insert(count); }
-                                    Command::Survey | Command::Salvage | Command::Maneuver(_) => { changed_sites.insert(system); }
+                                    Command::Survey | Command::Salvage | Command::Steer(_) => { changed_sites.insert(system); }
                                     _ => {}
                                 },
                                 Action::Gather | Action::GatherTarget(_) | Action::Cycle(_) | Action::Mine => { changed_sites.insert(system); }
@@ -739,7 +739,7 @@ impl Store {
                         match action {
                             Action::Jettison | Action::Scoop { .. } => {},
                             Action::Frontier(cmd) => {
-                                changed_frontier = !matches!(**cmd, crate::frontier::Command::Target(_) | crate::frontier::Command::Maneuver(_));
+                                changed_frontier = !matches!(**cmd, crate::frontier::Command::Target(_) | crate::frontier::Command::Steer(_));
                                 if matches!(**cmd, crate::frontier::Command::Recruit(_)) {
                                     schema::write_pilot(
                                         &mut db.prepare_cached(schema::PILOT_SQL)?,
@@ -1271,7 +1271,7 @@ mod tests {
         s.db.execute_batch(
             "UPDATE pilots SET data=json_set(data,'$.profile.system',100,'$.docked',json('false'),
              '$.profile.flight',json('{\"body\":{\"x\":3200,\"y\":0,\"vx\":0,\"vy\":0,\"heading\":0,\"at_ms\":0},
-             \"course\":{\"mode\":\"Face\",\"target\":0},\"tick\":1000,\"retry\":0}')) WHERE id=1;
+             \"input\":null,\"tick\":1000,\"retry\":0}')) WHERE id=1;
              UPDATE pilots SET data=json_set(data,'$.profile.system',100,'$.docked',json('false')) WHERE id=0;",
         )?;
         drop(s);
@@ -1306,7 +1306,7 @@ mod tests {
         let mut s = Store::open(&path)?;
         let orders = || {
             serde_json::from_value::<Batch>(json!({"pilot":0,"request_id":"orbit","actions":[
-                {"Frontier":{"Maneuver":{"mode":"Orbit","target":1,"distance":2500}}},
+                {"Frontier":{"Steer":{"turn":0.25,"thrust":0.8}}},
                 {"Frontier":{"Target":1}}
             ]}))
             .unwrap()

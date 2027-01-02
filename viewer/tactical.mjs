@@ -1,4 +1,5 @@
-import { asteroidField, field, blocks } from "./asteroids.mjs";
+import { asteroidField } from "./asteroids.mjs";
+import { field, blocks, orbit, steeringAction } from "/examples/steering.mjs";
 import { arrivalBody } from "/examples/galaxy.mjs";
 
 const mint = "#79f1d0",
@@ -14,7 +15,6 @@ const meters = (n) =>
 const place = (p) => (typeof p === "string" ? p : "Orbit " + p.Orbit);
 const maxHP = (ship) => (["atlas", "excavator"].includes(ship) ? 160 : 100);
 const radians = (n) => (n * Math.PI) / 180000;
-const modes = ["Approach", "Maintain", "Orbit", "Withdraw", "Escort", "Face"];
 const training = location.pathname === "/drill";
 
 export function tactical() {
@@ -34,12 +34,14 @@ export function tactical() {
         <div id="hulls"></div>
         <div id="firing"></div>
         <div id="orders" hidden>
-          <h3>Helm</h3>
-          <div class="t-grid">${modes.map((m) => '<button data-mode="' + m + '">' + m + "</button>").join("")}</div>
-          <label for="distance">Preferred distance <output id="meters">4,800 m</output></label>
-          <input id="distance" type="range" min="200" max="15000" step="100" value="4800">
-          <div class="t-grid"><button id="coast">Cut thrust</button>
-          <button id="converge" title="Both ships approach to 200 m">Converge</button></div>
+          <h3>Flight controls</h3>
+          <label for="turn">Turn <output id="turn-value">Straight</output></label>
+          <input id="turn" type="range" min="-100" max="100" step="1" value="0">
+          <label for="thrust">Thrust <output id="thrust-value">0%</output></label>
+          <input id="thrust" type="range" min="0" max="100" step="1" value="0">
+          <div class="t-grid"><button id="coast">Coast</button>
+          <button id="orbit-demo" aria-pressed="false">Orbit example</button></div>
+          <small>Settings repeat each second. Coast keeps your velocity.</small>
           <h3>Weapons</h3>
           <button id="engage">Engage</button>
           <small>Both pilots fire when in range and on bearing. You fly the Kestrel.</small>
@@ -101,7 +103,8 @@ export function tactical() {
     site = place(p.place);
     opponent = training
       ? pilot + 1
-      : (p.profile?.target ?? p.profile?.flight?.course?.target);
+      : p.profile?.target;
+    resetHelm();
     history.clear();
     shots.length = log.length = 0;
     el("shots").textContent = el("order-error").textContent = "";
@@ -121,7 +124,7 @@ export function tactical() {
     const b = p.profile?.flight?.body ?? arrivalBody(id);
     return `<div class="t-hull" style="--ship:${color}"><b>${name(p.ship)} · ${id}</b>
       <span>${hp} / ${max}</span><i><em style="width:${(100 * hp) / max}%"></em></i>
-      <small>${p.docked ? "Destroyed" : (p.profile?.flight?.course?.mode ?? "Coasting") + " · " + Math.round(Math.hypot(b.vx, b.vy)) + " m/s · " + Math.round(b.heading / 1000) + "°"}</small></div>`;
+      <small>${p.docked ? "Destroyed" : Math.round(Math.hypot(b.vx, b.vy)) + " m/s · " + Math.round(b.heading / 1000) + "°"}</small></div>`;
   }
   function position(id, b, now, ship = ships.get(id)?.ship) {
     const dt = Math.max(0, now - b.at_ms) / 1000;
@@ -175,7 +178,7 @@ export function tactical() {
       place(v.place) === site;
     const live = here(p) && intel?.live;
     if (!training)
-      opponent = p.profile?.target ?? p.profile?.flight?.course?.target;
+      opponent = p.profile?.target;
     const bodies = new Map();
     for (const [id, loc, ship] of live ? (intel.contacts ?? []) : []) {
       if (place(loc) !== site) continue;
@@ -289,13 +292,8 @@ export function tactical() {
       ui.opp = opponent;
       el("hulls").innerHTML =
         hull(pilot, p, mint) + (visible ? hull(opponent, visible, amber) : "");
-      for (const btn of ui.querySelectorAll("[data-mode]"))
-        btn.setAttribute(
-          "aria-pressed",
-          btn.dataset.mode === p.profile?.flight?.course?.mode,
-        );
       set("engage", p.profile?.target != null ? "Cease fire" : "Engage");
-      for (const btn of ui.querySelectorAll("#orders button"))
+      for (const btn of ui.querySelectorAll("#orders button, #orders input"))
         btn.disabled = ended;
       el("next-duel").hidden = !ended;
       el("next-duel").disabled = !ships.has(pilot + 2);
@@ -416,30 +414,51 @@ export function tactical() {
       c.restore();
     }
   }
-  const order = (mode, target) => ({
-    Frontier: {
-      Maneuver: mode
-        ? {
-            mode,
-            target,
-            ...(["Face", "Withdraw"].includes(mode)
-              ? {}
-              : { distance: +el("distance").value }),
-          }
-        : null,
-    },
-  });
+  // The drill is a client of the same one-tick controls as player scripts.
+  const sent = new Map();
+  let demo = false;
+  function readHelm() {
+    const turn = Number(el("turn").value) / 100;
+    const thrust = Number(el("thrust").value) / 100;
+    el("turn-value").textContent = turn === 0 ? "Straight" :
+      Math.abs(el("turn").value) + "% " + (turn < 0 ? "left" : "right");
+    el("thrust-value").textContent = el("thrust").value + "%";
+    return { turn, thrust };
+  }
+  function resetHelm() {
+    sent.clear();
+    demo = false;
+    el("orbit-demo").setAttribute("aria-pressed", "false");
+    el("turn").value = el("thrust").value = 0;
+    readHelm();
+  }
+  function sample(id, force = false) {
+    if (!training || !ui.open) return;
+    const p = ships.get(id), q = ships.get(id === pilot ? opponent : pilot);
+    if (!p || !q || p.docked || q.docked || p.paused || !hulls) return;
+    const tick = p.profile?.flight?.tick;
+    if (!force && (tick == null || sent.get(id) === tick)) return;
+    sent.set(id, tick);
+    const body = (ship, n) => ship.profile?.flight?.body ?? arrivalBody(n);
+    const controls = id === pilot && !demo ? readHelm() :
+      orbit(body(p, id), body(q, id === pilot ? opponent : pilot), hulls[p.ship]);
+    if (!force && !controls.turn && !controls.thrust) return;
+    send(id, [steeringAction(controls)]).catch((error) => {
+      el("order-error").textContent = error.message;
+    });
+  }
+  for (const id of ["turn", "thrust"]) {
+    el(id).oninput = readHelm;
+    el(id).onchange = () => {
+      demo = false;
+      el("orbit-demo").setAttribute("aria-pressed", "false");
+      sample(pilot, true);
+    };
+  }
   const target = (id) => ({ Frontier: { Target: id } });
   async function send(id, actions) {
     return game.queue(id, crypto.randomUUID(), actions);
   }
-  el("distance").oninput = () =>
-    (el("meters").textContent = meters(+el("distance").value));
-  el("distance").onchange = () => {
-    const mode = ships.get(pilot)?.profile?.flight?.course?.mode;
-    if (mode && mode !== "Withdraw" && mode !== "Face")
-      ui.querySelector('[data-mode="' + mode + '"]')?.click();
-  };
   el("orders").onclick = async (e) => {
     if (!training || busy || !e.target.closest("button")) return;
     busy = true;
@@ -447,24 +466,22 @@ export function tactical() {
       el("order-error").textContent = "";
       if (e.target.id === "next-duel") {
         select(pilot + 2);
-        await Promise.all([
-          send(pilot, [order("Orbit", opponent)]),
-          send(opponent, [order("Orbit", pilot)]),
-        ]);
-      } else if (e.target.id === "converge") {
-        el("distance").value = 200;
-        el("distance").oninput();
-        await Promise.all([
-          send(pilot, [order("Approach", opponent)]),
-          send(opponent, [order("Approach", pilot)]),
-        ]);
+        sample(pilot, true);
+        sample(opponent, true);
+      } else if (e.target.id === "coast") {
+        resetHelm();
+        sample(pilot, true);
+      } else if (e.target.id === "orbit-demo") {
+        demo = !demo;
+        el("orbit-demo").setAttribute("aria-pressed", String(demo));
+        sample(pilot, true);
       } else if (e.target.id === "engage") {
         const firing = ships.get(pilot).profile.target != null;
         await Promise.all([
           send(pilot, [target(firing ? null : opponent)]),
           send(opponent, [target(firing ? null : pilot)]),
         ]);
-      } else await send(pilot, [order(e.target.dataset.mode, opponent)]);
+      }
     } catch (error) {
       el("order-error").textContent = error.message;
     } finally {
@@ -484,6 +501,10 @@ export function tactical() {
       game = client;
       ships = roster;
       if (system) system = game.galaxy.systems.get(system.id);
+      if (training && ui.open) {
+        sample(pilot);
+        sample(opponent);
+      }
       if (training && !ui.initialized && ships.size) {
         ui.initialized = true;
         open(

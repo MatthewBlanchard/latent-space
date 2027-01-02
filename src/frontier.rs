@@ -16,7 +16,7 @@ pub use lines::Policy;
 mod skills;
 mod topology;
 use anyhow::ensure;
-pub use combat::{Aim, Course, Mode, WeaponEvent};
+pub use combat::{Aim, Steering, WeaponEvent};
 pub use geography::Geography;
 use serde_json::{Value, json};
 
@@ -257,7 +257,7 @@ pub enum Command {
     RepairHull,
     RepairWear,
     Target(Option<Aim>),
-    Maneuver(Option<Course>),
+    Steer(Steering),
     Salvage,
 }
 #[derive(PartialEq, Eq, Serialize, Deserialize, Default, Debug, Clone)]
@@ -1622,7 +1622,7 @@ impl World {
                 self.service(id, !matches!(cmd, RepairWear), !matches!(cmd, RepairHull))?;
             }
             Target(t) => self.set_target(id, *t)?,
-            Maneuver(order) => self.maneuver(id, *order)?,
+            Steer(order) => self.steer(id, *order)?,
             Salvage => {
                 require(
                     !pilot.docked && pilot.place == Place::Field,

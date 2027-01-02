@@ -211,6 +211,7 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
     return view;
   }
   const galaxy = {
+    get drillSeed() { return chart?.catalog?.drill_seed; },
     get version() {
       return chart?.version;
     },

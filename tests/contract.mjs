@@ -92,7 +92,7 @@ export async function contract(cwd,api,target,sandbox) {
     discovery:[0], has_facility:[0,"shipyard"], industry:[0], industry_fee:[0,"tanker"],
     local_travel:[0,"0/Field","0/Outpost","longhaul"], star:[0], station:["NewSol"],
     exchange:[0,"Port"], facility:["repair_yard"], travel:["kestrel"], refuel_quote:[0],
-    prepare_batch:[0,["Undock"]], prepare_edit:[0,0,"Pause"]
+    asteroids:[0,0], prepare_batch:[0,["Undock"]], prepare_edit:[0,0,"Pause"]
   };
   const results = {};
   try {
@@ -100,7 +100,7 @@ export async function contract(cwd,api,target,sandbox) {
     for (const [method,spec] of Object.entries(api.results)) {
       assert.equal(typeof game[method],"function",method);
       assert.ok(docs.includes("`"+method+"("),method);
-      if (["queue","queue_many","edit_queue","submit","change_queue"].includes(method) || spec.access==="wait") continue;
+      if (["queue","queue_many","edit_queue","submit","steer","change_queue"].includes(method) || spec.access==="wait") continue;
       const line = await handleLine(game,JSON.stringify({method,args:args[method] ?? []}));
       const reply = JSON.parse(line);
       if ((sandbox ? api.shared_only : api.sandbox_only).includes(method)) {
@@ -126,6 +126,7 @@ export async function contract(cwd,api,target,sandbox) {
     await assert.rejects(game.systems(["0"]),/Invalid arguments/);
     await assert.rejects(game.local_travel(0,"0/Field","1/Port","kestrel"),/Invalid local flight/);
     await assert.rejects(game.within_jumps(99999,1),/Invalid origin/);
+    await assert.rejects(game.steer(0,{turn:2, thrust:0}),/Invalid steering/);
     await assert.rejects(game.submit(0,[]),/Expected 1/);
     await assert.rejects(game.run(0,["Undock"],0),/Invalid pilot or timeout/);
     await assert.rejects(game.run(99999,["Undock"],5000),/Invalid pilot or timeout/);
@@ -142,7 +143,7 @@ async function checkSurface(cwd,api,target,sandbox) {
     await game.ready;
     const aliases = {
       waitFor:"wait_change", fresh:"sync_status", orgId:"sync_status",
-      version:"chart_version", get:"system", size:"chart", jumpLanes:"lanes",
+      drillSeed:"catalog",version:"chart_version", get:"system", size:"chart", jumpLanes:"lanes",
       intelligence:"intel", fee:"industry_fee", travel:"local_travel"
     };
     const requireMethod = (key, method) =>

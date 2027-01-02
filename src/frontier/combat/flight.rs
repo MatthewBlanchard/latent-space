@@ -8,23 +8,34 @@ pub(crate) use spacing::Grid;
 const STEP: u64 = 1000;
 pub(super) const RANGE: f64 = 10_000.;
 
-#[derive(schemars::JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Approach,
-    Maintain,
-    Orbit,
-    Withdraw,
-    Escort,
-    Face,
-}
-
-#[derive(schemars::JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+// Private, validated fields exclude NaN, so queued actions have total equality.
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
-pub struct Course {
-    pub mode: Mode,
-    pub target: Aim,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub distance: Option<u32>,
+pub struct Steering {
+    #[serde(deserialize_with = "turn")]
+    #[schemars(range(min = -1., max = 1.))]
+    turn: f64,
+    #[serde(deserialize_with = "thrust")]
+    #[schemars(range(min = 0., max = 1.))]
+    thrust: f64,
+}
+impl Eq for Steering {}
+
+fn turn<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let v = f64::deserialize(d)?;
+    if (-1.0..=1.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err(serde::de::Error::custom("turn must be between -1 and 1"))
+    }
+}
+fn thrust<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let v = f64::deserialize(d)?;
+    if (0.0..=1.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err(serde::de::Error::custom("thrust must be between 0 and 1"))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,7 +52,7 @@ pub(crate) struct Body {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Flight {
     pub body: Body,
-    pub course: Option<Course>,
+    pub input: Option<Steering>,
     pub tick: Option<u64>,
     pub retry: u64,
 }
@@ -93,50 +104,13 @@ impl Body {
         (x, y, x.hypot(y))
     }
 
-    fn steer(&mut self, q: Self, course: Course, ship: &crate::catalog::Ship, dt: f64) {
-        let (x, y, d) = self.offset(q);
-        let (ux, uy) = if d < 1. { (1., 0.) } else { (x / d, y / d) };
+    fn steer(&mut self, input: Steering, ship: &Ship) {
         let agility = (80. / f64::from(ship.mass_t.get())).sqrt().clamp(0.3, 1.);
-        let speed = (900. * f64::from(ship.speed.get()) / 104.).min(1200.);
-        let standoff = f64::from(course.distance.unwrap_or(match course.mode {
-            Mode::Approach => 500,
-            Mode::Escort => 1200,
-            Mode::Orbit => 2400,
-            _ => 5000,
-        }));
-        // Approach only closes distance. Maintain also backs off. Escort
-        // follows the point behind a moving leader and matches its velocity.
-        let (vx, vy) = (f64::from(q.vx), f64::from(q.vy));
-        let close = ((d - standoff) * 0.6).clamp(-speed, speed);
-        let (tx, ty) = match course.mode {
-            Mode::Withdraw => (-speed * ux, -speed * uy),
-            Mode::Approach => (ux * close.max(0.), uy * close.max(0.)),
-            Mode::Escort if vx.hypot(vy) > 1. => {
-                let lag = standoff / vx.hypot(vy);
-                (vx + 0.6 * (x - vx * lag), vy + 0.6 * (y - vy * lag))
-            }
-            Mode::Orbit => (
-                ux * close - uy * speed * 0.76,
-                uy * close + ux * speed * 0.76,
-            ),
-            _ => (vx + ux * close, vy + uy * close),
-        };
-        let ax = tx - f64::from(self.vx);
-        let ay = ty - f64::from(self.vy);
-        let thrust = if course.mode == Mode::Face {
-            0.
-        } else {
-            ax.hypot(ay).min(450. * agility * dt)
-        };
-        let desired = if thrust < 10. {
-            angle(x, y)
-        } else {
-            angle(ax, ay)
-        };
-        let limit = (90_000. * agility * dt).round() as i32;
-        self.heading =
-            (self.heading + delta(self.heading, desired).clamp(-limit, limit)).rem_euclid(360_000);
-        if thrust >= 10. && delta(self.heading, desired).abs() <= 30_000 {
+        let turn = (90_000. * agility * input.turn).round() as i32;
+        self.heading = (self.heading + turn).rem_euclid(360_000);
+        if input.thrust > 0. {
+            let speed = (900. * f64::from(ship.speed.get()) / 104.).min(1200.);
+            let thrust = 450. * agility * input.thrust;
             let (sin, cos) = (f64::from(self.heading) / 1000.).to_radians().sin_cos();
             let vx = f64::from(self.vx) + cos * thrust;
             let vy = f64::from(self.vy) + sin * thrust;
@@ -184,46 +158,23 @@ impl World {
             self.weapons.remove(&weapon_key(at, id));
         }
     }
-    pub(in crate::frontier) fn maneuver(
-        &mut self,
-        id: usize,
-        course: Option<Course>,
-    ) -> Result<(), Failure> {
-        if let Some(order) = course {
-            require(
-                self.in_range(id, order.target),
-                "maneuver target out of range",
-            )?;
-            require(
-                order.distance.is_none_or(|d| {
-                    (200..=20_000).contains(&d)
-                        && !matches!(order.mode, Mode::Face | Mode::Withdraw)
-                }),
-                "invalid maneuver distance",
-            )?;
-        }
+    pub(in crate::frontier) fn steer(&mut self, id: usize, input: Steering) -> Result<(), Failure> {
+        require(!self.pilots[id].record.docked, "undock before steering")?;
         self.unschedule_combat(id);
         let p = &mut self.pilots[id].record;
         let body = p.body(id, self.now);
-        let profile = p.profile_mut();
-        if course.is_some() || profile.flight.is_some() {
-            let f = profile.flight.get_or_insert_with(|| {
-                Box::new(Flight {
-                    body,
-                    course,
-                    tick: None,
-                    retry: 0,
-                })
-            });
-            // Reissuing orders cannot grant additional thrust or turn rate.
-            f.body = body;
-            f.course = course;
-            f.tick = (self.catalog.drill_seed.is_some()
-                || course.is_some()
-                || body.vx != 0
-                || body.vy != 0)
-                .then(|| f.tick.unwrap_or(self.now + STEP));
-        }
+        let f = p.profile_mut().flight.get_or_insert_with(|| {
+            Box::new(Flight {
+                body,
+                input: None,
+                tick: None,
+                retry: 0,
+            })
+        });
+        // Replace the pending sample without moving the deadline or integrating
+        // motion again. Consume it once, even if a gun wakes in between.
+        f.input = Some(input);
+        f.tick.get_or_insert(self.now + STEP);
         self.reschedule_combat(id);
         Ok(())
     }
@@ -242,13 +193,10 @@ impl World {
             && f.tick == Some(self.now)
         {
             f.tick = None;
-            if let Some(order) = f.course {
-                if self.in_range(id, order.target) {
-                    body.steer(self.body_of(order.target), order, ship, 1.);
-                    f.tick = Some(self.now + STEP);
-                } else {
-                    f.course = None;
-                }
+            if let Some(input) = f.input.take() {
+                body.steer(input, ship);
+                // Give a stationary pilot a deadline for the next sample.
+                f.tick = Some(self.now + STEP);
             }
             f.body = body;
         }
@@ -264,7 +212,7 @@ impl World {
         if (contact || seed.is_some()) && flight.is_none() {
             flight = Some(Flight {
                 body,
-                course: None,
+                input: None,
                 tick: None,
                 retry: 0,
             });
@@ -287,40 +235,19 @@ impl World {
                 let obstructed = seed.is_some_and(|seed| {
                     asteroids::field(seed, p.system(), self.now).any(|rock| rock.blocks(body, q))
                 });
-                let can_fire = |heading| {
-                    if obstructed {
-                        return false;
-                    }
-                    d <= RANGE && (d < 1. || delta(heading, angle(x, y)).abs() <= half_arc)
-                };
-                fire = can_fire(body.heading);
+                fire = !obstructed
+                    && d <= RANGE
+                    && (d < 1. || delta(body.heading, angle(x, y)).abs() <= half_arc);
                 if !fire {
                     let f = flight.get_or_insert(Flight {
                         body,
-                        course: None,
+                        input: None,
                         tick: None,
                         retry: 0,
                     });
-                    if f.course.is_none() && f.retry != 0 {
-                        let mode = if d > RANGE {
-                            Mode::Approach
-                        } else {
-                            Mode::Face
-                        };
-                        body.steer(
-                            q,
-                            Course {
-                                mode,
-                                target: aim,
-                                distance: None,
-                            },
-                            ship,
-                            1.,
-                        );
-                    }
-                    f.body = body;
-                    fire = can_fire(body.heading);
-                    f.retry = if fire { 0 } else { self.now + STEP };
+                    f.retry = self.now + STEP;
+                } else if let Some(f) = &mut flight {
+                    f.retry = 0;
                 }
             }
         }
@@ -349,13 +276,45 @@ mod tests {
         }
         w
     }
-    fn course(mode: Mode) -> Option<Course> {
-        Some(Course {
-            mode,
-            target: Aim::Pilot(1),
-            distance: None,
-        })
+    const COAST: Steering = Steering {
+        turn: 0.,
+        thrust: 0.,
+    };
+    const BURN: Steering = Steering {
+        turn: 0.,
+        thrust: 1.,
+    };
+    #[test]
+    fn inputs_replace_once_and_reject_invalid_values() {
+        let mut w = arena();
+        for json in [
+            r#"{"turn":2,"thrust":0}"#,
+            r#"{"turn":0,"thrust":-1}"#,
+            r#"{"turn":0,"thrust":1.01}"#,
+            r#"{"turn":0,"thrust":1,"mode":"Orbit"}"#,
+        ] {
+            assert!(serde_json::from_str::<Steering>(json).is_err());
+        }
+        w.steer(0, BURN).unwrap();
+        w.now = 500;
+        w.steer(
+            0,
+            Steering {
+                turn: -1.,
+                thrust: 0.5,
+            },
+        )
+        .unwrap();
+        assert_eq!(w.next_due_ms(), Some(1000));
+        for _ in 0..3 {
+            assert!(w.step().unwrap().motion);
+            let b = w.pilots[0].record.body(0, w.now);
+            assert_eq!((b.heading, b.vx, b.vy), (90000, 0, 225));
+        }
+        w.pilots[2].record.docked = true;
+        assert!(w.steer(2, BURN).is_err());
     }
+
     #[test]
     fn coasting_face_preserves_velocity_and_mass_limits_turns() {
         let w = arena();
@@ -365,12 +324,14 @@ mod tests {
             ..Default::default()
         };
         let mut heavy = b;
-        let q = Body {
-            x: -3000,
-            ..Body::default()
-        };
         for (body, hull) in [(&mut b, "kestrel"), (&mut heavy, "atlas")] {
-            body.steer(q, course(Mode::Face).unwrap(), &w.catalog.ships[hull], 1.);
+            body.steer(
+                Steering {
+                    turn: 1.,
+                    thrust: 0.,
+                },
+                &w.catalog.ships[hull],
+            );
             assert_eq!((body.vx, body.vy), (100, 200));
         }
         assert_eq!(delta(0, b.heading).abs(), 90_000);
@@ -380,7 +341,7 @@ mod tests {
     #[test]
     fn range_and_arc_do_not_consume_a_shot() {
         let mut w = arena();
-        w.maneuver(0, course(Mode::Face)).unwrap();
+        w.steer(0, COAST).unwrap();
         let f = w.pilots[0].record.profile_mut().flight.as_mut().unwrap();
         f.body = Body {
             x: 14000,
@@ -392,7 +353,24 @@ mod tests {
             assert!(r.motion && r.weapon.is_none() && r.action_id.is_none());
         }
         assert_eq!(w.pilots[0].record.profile_mut().weapon_ready_ms, 0);
-        w.maneuver(0, course(Mode::Approach)).unwrap();
+        assert_eq!(w.pilots[0].record.body(0, w.now).x, 14000);
+        w.steer(
+            0,
+            Steering {
+                turn: 1.,
+                thrust: 0.,
+            },
+        )
+        .unwrap();
+        w.step().unwrap();
+        w.steer(
+            0,
+            Steering {
+                turn: 1.,
+                thrust: 1.,
+            },
+        )
+        .unwrap();
         let first = (0..30).find_map(|_| w.step().unwrap().weapon).unwrap();
         assert_eq!(first.damage, 25);
         assert!(
@@ -404,7 +382,7 @@ mod tests {
                 <= RANGE
         );
         let mut w = arena();
-        w.maneuver(0, course(Mode::Face)).unwrap();
+        w.steer(0, COAST).unwrap();
         w.pilots[0]
             .record
             .profile_mut()
@@ -415,12 +393,22 @@ mod tests {
             .heading = 0;
         w.set_target(0, Some(Aim::Pilot(1))).unwrap();
         assert!(w.step().unwrap().motion);
+        assert!(w.step().unwrap().motion);
+        assert_eq!(w.pilots[0].record.body(0, w.now).heading, 0);
+        w.steer(
+            0,
+            Steering {
+                turn: 1.,
+                thrust: 0.,
+            },
+        )
+        .unwrap();
         assert_eq!(w.step().unwrap().weapon.unwrap().damage, 25);
     }
     #[test]
-    fn escort_and_fire_are_independent_and_departure_clears_both() {
+    fn steering_and_fire_are_independent_and_departure_clears_both() {
         let mut w = arena();
-        w.maneuver(0, course(Mode::Escort)).unwrap();
+        w.steer(0, BURN).unwrap();
         w.set_target(0, Some(Aim::Pilot(2))).unwrap();
         assert_eq!(w.step().unwrap().weapon.unwrap().target, Aim::Pilot(2));
         w.set_target(0, None).unwrap();
@@ -431,16 +419,16 @@ mod tests {
         while w.step().is_some() {}
         assert!(w.pilots[0].record.profile_mut().flight.is_none());
         assert!(w.weapons.is_empty());
-        assert!(w.maneuver(0, course(Mode::Orbit)).is_err());
+        assert!(w.steer(0, BURN).is_ok());
     }
     #[test]
-    fn maneuver_never_refreshes_a_gun_or_survives_a_kill() {
+    fn steering_never_refreshes_a_gun_or_survives_a_kill() {
         let mut w = arena();
         w.set_target(0, Some(Aim::Pilot(1))).unwrap();
         assert!(w.step().unwrap().weapon.is_some());
-        w.maneuver(0, course(Mode::Orbit)).unwrap();
+        w.steer(0, BURN).unwrap();
         assert!(w.step().unwrap().motion);
-        w.maneuver(0, None).unwrap();
+        w.steer(0, COAST).unwrap();
         assert_eq!(w.next_due_ms(), Some(2000));
         assert!(w.step().unwrap().motion); // Coasting still checks for collisions.
         assert_eq!(w.next_due_ms(), Some(3000));
@@ -450,9 +438,7 @@ mod tests {
     }
 
     fn place_ship(w: &mut World, id: usize, body: Body) {
-        let mut face = course(Mode::Face).unwrap();
-        face.target = Aim::Pilot(1 - id);
-        w.maneuver(id, Some(face)).unwrap();
+        w.steer(id, COAST).unwrap();
         w.pilots[id]
             .record
             .profile_mut()
@@ -506,7 +492,10 @@ mod tests {
         let mut replay = w.clone();
         for _ in 0..12 {
             replay.spacing = None;
-            assert!(w.step().unwrap().motion && replay.step().unwrap().motion);
+            let r = w.step().unwrap();
+            assert!(r.motion && replay.step().unwrap().motion);
+            w.steer(r.pilot, COAST).unwrap();
+            replay.steer(r.pilot, COAST).unwrap();
             for id in 0..2 {
                 assert_eq!(
                     w.pilots[id].record.body(id, w.now),
@@ -601,13 +590,12 @@ mod tests {
             }
             for id in 0..n {
                 w.now = if paced { id as u64 % STEP } else { 0 };
-                w.maneuver(
+                w.steer(
                     id,
-                    Some(Course {
-                        mode: Mode::Orbit,
-                        target: Aim::Pilot(id ^ 1),
-                        distance: Some(200),
-                    }),
+                    Steering {
+                        turn: 0.4,
+                        thrust: 0.6,
+                    },
                 )
                 .unwrap();
                 if group == n {
@@ -622,7 +610,16 @@ mod tests {
             }
             let start = std::time::Instant::now();
             for _ in 0..n * 20 {
-                assert!(w.step().unwrap().motion);
+                let r = w.step().unwrap();
+                assert!(r.motion);
+                w.steer(
+                    r.pilot,
+                    Steering {
+                        turn: 0.4,
+                        thrust: 0.6,
+                    },
+                )
+                .unwrap();
             }
             eprintln!(
                 "{n} pilots, group {group}, paced {paced}: {} updates in {:?}",

@@ -602,15 +602,13 @@ async fn serve_world(
     let mut db = Store::open_world(&path, desktop || drill)?;
     if drill {
         for id in 0..2 {
-            let order = serde_json::from_value(json!({"Frontier":{"Maneuver":{
-                "mode":"Orbit","target":1-id,"distance":4800
-            }}}))?;
+            let order = serde_json::from_value(json!({"Frontier":{"Steer":{"turn":0,"thrust":0}}}))?;
             ensure!(matches!(
                 db.submit(
                     0,
                     Batch {
                         pilot: id,
-                        request_id: format!("orbit-{id}"),
+                        request_id: format!("helm-{id}"),
                         actions: vec![order]
                     }
                 )?,

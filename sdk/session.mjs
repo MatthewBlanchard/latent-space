@@ -1,3 +1,4 @@
+import { steeringAction, field } from "./steering.mjs";
 import api from "./api.json" with {type:"json"};
 import { connect, trip, parseJson, stringifyJson } from "./client.mjs";
 import { fleet } from "./fleet.mjs";
@@ -173,6 +174,8 @@ export async function openSession(target, options = {}) {
         }
       },
       queue_many: batches => game.queueMany(batches, {retryDisconnect:true}),
+      steer: (pilot, controls) => operations.submit(pilot, [steeringAction(controls)]),
+      asteroids: (system, at_ms) => field(galaxy.drillSeed, system, at_ms),
       async submit(pilot, actions) {
         const batch = operations.prepare_batch(pilot, actions);
         const [outcome] = await operations.queue_many([batch]);
@@ -267,7 +270,7 @@ export async function openSession(target, options = {}) {
               if (type === "change")
                 return typeof value !== "string" && (!value || typeof value !== "object" || Array.isArray(value));
               if (type === "actions" || type === "batches") return !Array.isArray(value);
-              if (type === "edit") return !value || typeof value !== "object" || Array.isArray(value);
+              if (type === "edit" || type === "steering") return !value || typeof value !== "object" || Array.isArray(value);
               if (Array.isArray(value)) return type !== "array";
               return value === null || typeof value !== type;
             })) throw Error("Invalid arguments for " + method);
