@@ -406,9 +406,32 @@ pub fn wire_types(wire: &BTreeMap<String, Value>, lang: Language) -> String {
             }
         }
         Rust => {
+            // f64 and every container that can hold it only support PartialEq.
+            fn has_float(
+                v: &Value,
+                wire: &BTreeMap<String, Value>,
+                seen: &mut std::collections::BTreeSet<String>,
+            ) -> bool {
+                if let Some(name) = ref_name(v) {
+                    return seen.insert(name.to_owned())
+                        && wire.get(name).is_some_and(|s| has_float(s, wire, seen));
+                }
+                match v {
+                    Value::Object(map) => {
+                        v["type"] == "number" || map.values().any(|x| has_float(x, wire, seen))
+                    }
+                    Value::Array(items) => items.iter().any(|x| has_float(x, wire, seen)),
+                    _ => false,
+                }
+            }
             for (name, schema) in wire {
+                let derive = if has_float(schema, wire, &mut Default::default()) {
+                    "#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]\n"
+                } else {
+                    "#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]\n"
+                };
                 if let Some(values) = schema.get("enum").and_then(|v| v.as_array()) {
-                    out += "#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]\n";
+                    out += derive;
                     out += &format!("pub enum {name} {{\n");
                     for val in values {
                         let s = val.as_str().unwrap();
@@ -422,7 +445,7 @@ pub fn wire_types(wire: &BTreeMap<String, Value>, lang: Language) -> String {
                 } else if let Some(obj) = schema.as_object()
                     && obj.contains_key("properties")
                 {
-                    out += "#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]\n";
+                    out += derive;
                     out += &format!("pub struct {name} {{\n");
                     for (k, v, req) in ordered_fields(obj) {
                         let rust_field = snake_case(k);
@@ -448,7 +471,7 @@ pub fn wire_types(wire: &BTreeMap<String, Value>, lang: Language) -> String {
                     .or_else(|| schema.get("anyOf"))
                     .and_then(|v| v.as_array())
                 {
-                    out += "#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]\n";
+                    out += derive;
                     out += &format!("pub enum {name} {{\n");
                     for branch in branches {
                         if let Some(values) = branch.get("enum").and_then(|v| v.as_array()) {

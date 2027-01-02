@@ -73,7 +73,7 @@ function action(a) {
   if (k === "Scoop") return "Scoop " + v.units + " × " + title(v.item) + " · " + (v.source === "wreck" ? "Wreck" : "Jettisoned");
   if (k === "Fly")
     return "Fly to " + (v.Orbit !== undefined ? "orbit " + v.Orbit : v);
-  if (k === "Maneuver") return v ? v.mode+" · "+v.target : "Cut thrust";
+  if (k === "Steer") return "Turn " + v.turn + " · Thrust " + Math.round(v.thrust * 100) + "%";
   if (k === "Target")
     return v === null
       ? "Clear target"

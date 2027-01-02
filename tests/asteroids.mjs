@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { field, blocks } from "../viewer/asteroids.mjs";
+import { field, blocks } from "../examples/steering.mjs";
 
 // Shared with the server test, including slots born before drill time zero.
 const sample = field(123, 100, 10000);

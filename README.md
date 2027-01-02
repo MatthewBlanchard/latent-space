@@ -81,7 +81,7 @@ with Client("ws://127.0.0.1:4317/ws") as game:  # set LATENT_TOKEN or token=... 
 
 ## Try a combat drill
 
-Run `target/steam-linux/AstraOrba --combat` in a packaged Linux build. From source, run `./play combat` and open [Combat practice](http://127.0.0.1:4318/drill). You fly a Kestrel against a heavier Atlas in a disposable local world. Try **Withdraw**, then **Face** to turn back toward the Atlas while drifting away. **Engage** arms both ships. Watch the shaded firing arc and the dotted velocity vector. [Combat orders](docs/frontier.md#combat-orders) work in ordinary fleet scripts too.
+Run `target/steam-linux/AstraOrba --combat` in a packaged Linux build. From source, run `./play combat` and open [Combat practice](http://127.0.0.1:4318/drill). You fly a Kestrel against a heavier Atlas in a disposable local world. Set **Turn** and **Thrust** to fly, or try **Orbit example** to watch a player script steer. **Coast** releases both controls and preserves drift. **Engage** arms both ships. Watch the shaded firing arc and the dotted velocity vector. [Combat orders](docs/frontier.md#combat-orders) work in ordinary fleet scripts too.
 
 ## Keep playing
 

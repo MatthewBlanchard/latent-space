@@ -30,6 +30,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
         "fields.mjs",
         "fleet.mjs",
         "galaxy.mjs",
+        "steering.mjs",
         "market.mjs",
         "local.mjs",
         "money.mjs",
@@ -165,6 +166,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
 "#,
     );
 
+    add("trips/helm.mjs", include_str!("trips/helm.mjs"));
     add("LICENSE", include_str!("LICENSE"));
     add("rust/LICENSE", include_str!("LICENSE"));
     add("NOTICE", include_str!("NOTICE"));
@@ -272,6 +274,7 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
                     "batches" => "List[Batch]",
                     "edit" => "Edit",
                     "change" => "Change",
+                    "steering" => "Steering",
                     "array" => "List[Any]",
                     "object" => "Dict[str, Any]",
                     _ => "Any",
@@ -333,6 +336,16 @@ pub static SDK: LazyLock<Vec<u8>> = LazyLock::new(|| {
                     "Types.Edit",
                     "Value",
                     "&Edit",
+                    "any",
+                    "Object",
+                    "json_object *",
+                    "json_object_get",
+                ),
+                "steering" => (
+                    "Steering",
+                    "Types.Steering",
+                    "Value",
+                    "&Steering",
                     "any",
                     "Object",
                     "json_object *",

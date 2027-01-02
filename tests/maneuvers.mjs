@@ -14,11 +14,11 @@ let host = server(path),
   a,
   b;
 const intel = () => b.galaxy.systems.get(100).intelligence;
-const orbit = {
+const burn = {
   pilot: 0,
-  request_id: "orbit",
+  request_id: "burn",
   actions: [
-    { Frontier: { Maneuver: { mode: "Orbit", target: 1, distance: 3000 } } },
+    { Frontier: { Steer: { turn: -0.5, thrust: 0.6 } } },
   ],
 };
 async function open() {
@@ -41,7 +41,7 @@ try {
   );
   db.close();
   await open();
-  const ack = await a.queueMany([orbit]);
+  const ack = await a.queueMany([burn]);
   await b.waitFor(
     () =>
       intel()?.tracks?.[0]?.[0].vx !== undefined &&
@@ -60,12 +60,13 @@ try {
   assert.equal(damage, 0);
   assert.equal(b.pilot(0), undefined);
   assert.equal(a.pilot(0).pending, 0);
-  assert.equal(a.pilot(0).profile.flight.course.mode, "Orbit");
+  await a.waitFor(() => a.pilot(0).profile.flight.input === null, 5000);
+  assert.equal(a.pilot(0).profile.flight.input, null);
   a.close();
   b.close();
   await host.stop();
   await open();
-  assert.deepEqual(await a.queueMany([orbit]), ack);
+  assert.deepEqual(await a.queueMany([burn]), ack);
   await b.waitFor(() => intel()?.tracks?.[0]?.[0].at_ms > body.at_ms, 5000);
   assert.notEqual(intel().tracks[0][0].x, body.x);
   await a.queueMany([
@@ -76,7 +77,7 @@ try {
   assert.equal(a.pilot(0).profile.flight, undefined);
   assert.equal(a.pilot(0).queue_cursor, 2);
   console.log(
-    "PASS maneuver, public pose, private helm, restart, duplicate and departure",
+    "PASS steering, public pose, private helm, restart, duplicate and departure",
   );
 } finally {
   a?.close();

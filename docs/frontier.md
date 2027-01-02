@@ -178,7 +178,7 @@ Run the [regional workload](benchmarks.md#regional-economy) for a repeatable com
 
 ### Combat orders
 
-- `{"Frontier":{"Target":1}}` selects pilot 1. Both ships must be undocked at the same location in the same system. The order takes 250 ms. A ready gun fires when its target lies within 10 km and inside the forward firing arc. The standard cannon covers 180°. Fitting a laser narrows the arc to 120° and adds 25 base damage. A shot starts a 3,000 ms cooldown. An obstructed firing angle or excessive distance holds fire and costs no cooldown or wear. Without a maneuver order the pilot turns or closes range to acquire a firing solution.
+- `{"Frontier":{"Target":1}}` selects pilot 1. Both ships must be undocked at the same location in the same system. The order takes 250 ms. A ready gun fires when its target lies within 10 km and inside the forward firing arc. The standard cannon covers 180°. Fitting a laser narrows the arc to 120° and adds 25 base damage. A shot starts a 3,000 ms cooldown. An obstructed firing angle or excessive distance holds fire and costs no cooldown or wear. A target lock never turns the ship or closes range. Your controller must bring the gun to bear.
 - `{"Frontier":{"Target":null}}` clears the target. Switching, clearing and reacquiring targets never shortens a cooldown. Changing location or docking clears your own lock. Range is checked again before every shot. Pilot orders resolve before shots at the same timestamp.
 - `{"Frontier":{"Target":"Pirates"}}` locks a pirate outpost at the field. All hive targets use the same weapon timer and return fire on each exchange when armed.
 - Firing continues while the pilot queue is empty, paused or busy. Use the target order to cease fire. The SDK exposes `profile.target` while locked and `profile.weapon_ready_ms` in simulation milliseconds. A `receipt.weapon` reports the target, damage and return damage. It has no queue action or action ID. A lost target produces a failed weapon receipt and clears the lock without pausing the pilot.
@@ -191,31 +191,23 @@ This is a local simulation. Order matching scans a bounded book. NPC opening quo
 
 Select an undocked pilot and open **Tactical view**. Ships at the same place move on a local 2D plane. The shaded sector is the selected ship’s firing arc. The dotted vector projects two seconds of drift. The regular viewer remains read-only. Run `./play combat` and open [the drill](http://127.0.0.1:4318/drill) for hands-on controls and eight disposable pairs of pilots.
 
-Gun and helm orders are independent. For example, pilot 0 can escort pilot 1 and fire at pilot 2. All three must be undocked at the same place. In policed space firing on a pilot is fatal to the attacker.
+Gun and helm orders are independent. Send a turn and a thrust for the next one-second steering tick. The exported SDK accepts the following input.
 
 ```js
-await game.queueMany([{pilot: 0, request_id: "cover-hauler", actions: [
-  {Frontier: {Maneuver: {mode: "Escort", target: 1, distance: 1200}}},
-  {Frontier: {Target: 2}}
-]}]);
+await game.steer(0, {turn: -0.6, thrust: 0.85});
 ```
 
-| Mode | Pilot behavior | Default distance |
-|---|---|---:|
-| Approach | Close to the requested distance and brake | 500 m |
-| Maintain | Close or back off and match target velocity | 5,000 m |
-| Orbit | Steer tangentially while correcting distance | 2,400 m |
-| Escort | Follow behind a moving leader | 1,200 m |
-| Withdraw | Accelerate directly away | Omit |
-| Face | Turn toward the target without thrust | Omit |
+The corresponding queue action is `{"Frontier":{"Steer":{"turn":-0.6,"thrust":0.85}}}`. It requires an undocked pilot and takes 250 ms to execute once it reaches the head of the queue. Acceptance confirms queuing. The last input executed by the tick wins. Multiple submissions cannot increase acceleration or turn rate. Missing an input means coasting. Send two zeros to replace a pending input with neutral controls. Docking, changing location and destruction clear the helm.
 
-Distances are in meters, from 200 to 20,000 inclusive. Use any weapon target, including a visible hive or scout. NPC targets occupy the local origin. A maneuver updates once per simulation second without blocking queued actions. A Kestrel turns up to 90° and gains up to 450 m/s per second, with a 900 m/s speed cap. Higher mass reduces turning and acceleration. Local thrust consumes no travel fuel. Coasting preserves velocity. Use `{"Frontier":{"Maneuver":null}}` to release the helm and `{"Frontier":{"Target":null}}` to cease fire. Leaving the location clears movement and targeting.
+Turn ranges from −1 (full counterclockwise) to +1 (full clockwise). Thrust ranges from 0 to 1 and accelerates along the new heading after the turn. A Kestrel turns up to 90° and gains up to 450 m/s per second, with a 900 m/s speed cap. Higher mass reduces turning and acceleration. Local thrust consumes no travel fuel. A target order only controls the gun.
 
-A movement-only receipt has `motion: true` and no action ID. Read `pilot.profile.flight` for the current course and body. Body coordinates are meters, velocities are m/s, and heading is clockwise in thousandths of a degree from positive x. Between updates project the last body at constant velocity from `at_ms`. A ship without a flight record starts at `arrivalBody(pilotId)` from the JavaScript galaxy module. Live intelligence includes `tracks[id]` as a body and damage pair for every moving or damaged contact. Orders and gun locks stay private.
+In the drill, slider settings repeat every tick while the controls are open. **Coast** releases both controls. The Atlas uses the [orbit example](../examples/steering.mjs) in the viewer. You can run the same policy on your Kestrel with **Orbit example**. Change a slider to resume manual steering.
+
+A movement-only receipt has `motion: true` and no action ID. Read `pilot.profile.flight` for the pending input, next tick and body. A consumed input becomes null. Body coordinates are meters, velocities are m/s, and heading is clockwise in thousandths of a degree from positive x. Between updates project the last body at constant velocity from `at_ms`. A ship without a flight record starts at `arrivalBody(pilotId)` from the JavaScript galaxy module. Live intelligence includes `tracks[id]` as a body and damage pair for every moving or damaged contact. Orders and gun locks stay private.
 
 ### Hull spacing
 
-Use **Converge** in combat practice to order both pilots to approach to 200 m. The Kestrel has an 80 m hull radius and the Atlas has a 196 m radius. Their combined hulls need 276 m. As they close, watch for dashed rings showing the avoidance zones. The viewer sizes symbols relative to the largest local hull and keeps small ships legible. Use the range readout for actual distance.
+The Kestrel has an 80 m hull radius and the Atlas has a 196 m radius. Their combined hulls need 276 m. As they close, watch for dashed rings showing the avoidance zones. The viewer sizes symbols relative to the largest local hull and keeps small ships legible. Use the range readout for actual distance.
 
 Read `game.galaxy.catalog().ships[shipId].radius_m` and `avoidance_m` in the JavaScript client. Radius grows with the square root of hull mass up to 240 m. Avoidance extends to twice each hull radius. These apply equally to allies and enemies at the same place. Docked ships and fixed NPC objectives do not participate.
 
@@ -225,7 +217,7 @@ Each active pilot checks the next second of travel, brakes inward motion and kee
 
 In `./play combat`, moving asteroids push ships aside without damaging them. Use a rock as cover while you turn or withdraw. **Asteroid blocking fire** means a rock intersects the line between the two ships. The guns hold fire and keep their lock. Once the line clears, a ready gun can fire on its next check.
 
-Every drill starts with a fresh seed. A new rock enters from a random side of the 15.2 km square practice area about every four seconds. It crosses in 19–26 seconds and disappears at the opposite edge. Zooming and reconnecting do not change the field. Regular worlds are unchanged.
+Read `game.asteroids(systemId, at_ms)` for the rock centers, radii and velocities at the pilot’s simulation timestamp. Every drill starts with a fresh seed. A new rock enters from a random side of the 15.2 km square practice area about every four seconds. It crosses in 19–26 seconds and disappears at the opposite edge. Zooming and reconnecting do not change the field. Regular worlds are unchanged.
 
 ### Wild hives
 

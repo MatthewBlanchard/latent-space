@@ -333,12 +333,11 @@ async function run() {
   db.close();
   assert.equal(backlog, 0);
   const wall = end.t - before.t;
-  // Each fighter turns nine times before the final salvo. The surviving
-  // pilots clear their now-lost maneuver targets on the next sample.
-  if (maneuvers) assert.equal(timings.get("steer")?.length, 1900);
+  // One sample plus the neutral follow-up deadline per stationary pilot.
+  if (maneuvers) assert.equal(timings.get("steer")?.length, 400);
   assert.equal(
     Array.from(timings.values()).reduce((n, v) => n + v.length, 0),
-    transit ? pilots * 4 : 637 * civilianOrgs + (combat ? 900 : 0) + (maneuvers ? 2100 : delayLock ? 200 : 0),
+    transit ? pilots * 4 : 637 * civilianOrgs + (combat ? 900 : 0) + (maneuvers ? 600 : delayLock ? 200 : 0),
   );
   if (fault) {
     console.log(

@@ -141,6 +141,25 @@ from astraorba import Actions, Changes, Frontier, Places
 
 In Python (`astraorba.py`), TypeScript (`client.mts`) and JavaScript (`actions.mjs`), use the generated `Actions`, `Frontier`, `Places` and `Changes` builders instead of hand-writing tagged JSON.
 
+### Steering a pilot
+
+Use `steer(pilot, controls)` on an undocked ship. The SDK returns the usual queue acceptance. Turn ranges from −1 to +1, positive clockwise. Thrust ranges from 0 to 1 along the new heading. Each input applies once. The last sample executed before a one-second flight tick wins. With no new sample the ship coasts. Target locks do not aim or pursue.
+
+```python
+game.steer(0, {"turn": -0.6, "thrust": 0.85})
+```
+
+Use `start_updates()` and `wait_updates(5000)` to react to changes in `pilot(id).profile.flight`. Its `body` contains x and y in meters, vx and vy in m/s, heading in clockwise millidegrees and `at_ms` in simulation milliseconds. The pending `input` clears on consumption. Read `intel(system).tracks` for visible motion and damage, and `asteroids(system, at_ms)` for moving drill obstacles.
+
+From the exported SDK directory with the combat drill running, try one of these controllers. Leave the Kestrel controls on Coast in the viewer. Stop the script with Ctrl+C.
+
+```sh
+node trips/helm.mjs ws://127.0.0.1:4318/ws orbit 0 1
+node trips/helm.mjs ws://127.0.0.1:4318/ws escort 0 1
+```
+
+Edit `steering.mjs` to change the policies. For fleets, pass `steeringAction({turn, thrust})` in each pilot’s actions to `prepare_batch` and submit them together with `queue_many`.
+
 ### Durable retries, bulk fleets and explicit revision checks
 
 When your controller needs to survive crashes, submit up to 128 pilots in one round-trip, or enforce strict optimistic concurrency against an exact revision, use the lower-level `prepare_batch` + `queue_many` and `prepare_edit` + `edit_queue` primitives directly. `prepare_batch` copies the actions and creates a fresh request ID without sending orders; save the returned batch before calling `queue_many`:
