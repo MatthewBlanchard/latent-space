@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Geography {
+    roots: Vec<String>,
+    suffixes: Vec<String>,
     prefixes: Vec<String>,
     stars: Vec<String>,
     station_name: String,
@@ -18,10 +20,30 @@ impl Default for Geography {
     }
 }
 impl Geography {
-    pub(super) fn validate(&self) -> anyhow::Result<()> {
+    fn system_name(&self, s: u32) -> String {
+        if let Some(name) = self.named.get(&s) {
+            return name.clone();
+        }
+        // Use each root alone first. Rotate the suffixes so consecutive
+        // systems don't all end in the same word.
+        let i = s as usize % self.roots.len();
+        let round = s as usize / self.roots.len();
+        let root = &self.roots[i];
+        if round == 0 {
+            return root.clone();
+        }
+        let suffix = &self.suffixes[(i + round - 1) % self.suffixes.len()];
+        match (round - 1) / self.suffixes.len() {
+            0 => format!("{root} {suffix}"),
+            n => format!("{} {root} {suffix}", self.prefixes[n - 1]),
+        }
+    }
+
+    pub(super) fn validate(&self, systems: u32) -> anyhow::Result<()> {
         ensure!(
             self.wormhole_interval > 0
-                && !self.prefixes.is_empty()
+                && !self.roots.is_empty()
+                && !self.suffixes.is_empty()
                 && !self.stars.is_empty()
                 && self.layouts.len() >= 2,
             "invalid geography"
@@ -30,6 +52,17 @@ impl Geography {
             self.named.values().all(|s| !s.trim().is_empty())
                 && self.named.values().collect::<BTreeSet<_>>().len() == self.named.len(),
             "duplicate or empty system name"
+        );
+        let rounds = (systems as usize).div_ceil(self.roots.len());
+        ensure!(
+            rounds <= 1 + self.suffixes.len() * (1 + self.prefixes.len())
+                && self
+                    .roots
+                    .iter()
+                    .chain(&self.suffixes)
+                    .chain(&self.prefixes)
+                    .all(|word| !word.trim().is_empty()),
+            "insufficient or empty system name components"
         );
         for layout in &self.layouts {
             ensure!((1..=256).contains(&layout.len()), "invalid orbit count");
@@ -169,14 +202,7 @@ impl Rules {
         s < self.systems && (n as usize) < self.geography.layouts[self.layout(s)].len()
     }
     pub(super) fn name(&self, s: u32) -> String {
-        let g = &self.geography;
-        g.named.get(&s).cloned().unwrap_or_else(|| {
-            format!(
-                "{}-{:04}",
-                g.prefixes[(self.hash(s) >> 16) as usize % g.prefixes.len()],
-                s
-            )
-        })
+        self.geography.system_name(s)
     }
     pub(super) fn wormhole(&self, s: u32) -> Option<u32> {
         let other = self.systems - 1 - s;
@@ -764,9 +790,24 @@ mod tests {
     fn invalid_layouts_are_rejected() {
         let mut g = Geography::default();
         g.layouts[0][0] = vec![json!("moon"), json!("Bad"), json!(0)];
-        assert!(g.validate().is_err());
+        assert!(g.validate(2500).is_err());
         let mut g = Geography::default();
         g.named.insert(2, "New Sol".into());
-        assert!(g.validate().is_err());
+        assert!(g.validate(2500).is_err());
+    }
+
+    #[test]
+    fn chart_names_are_distinct_and_readable() {
+        let g = Geography::default();
+        g.validate(100_000).unwrap();
+        let mut names = BTreeSet::new();
+        for s in 0..100_000 {
+            let name = g.system_name(s);
+            assert!(!name.contains(|c: char| c.is_ascii_digit()));
+            if s < 2500 {
+                assert!(name.len() <= 18, "{name}");
+            }
+            assert!(names.insert(name.to_ascii_lowercase()), "{name}");
+        }
     }
 }
