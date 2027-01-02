@@ -84,7 +84,9 @@ impl World {
         let (at, _, id) = self.weapons.pop_first().unwrap();
         self.now = at;
         self.pilots[id].record.revision += 1;
-        if !self.advance_flight(id) {
+        let fire = self.advance_flight(id);
+        self.refresh_spacing(id);
+        if !fire {
             self.reschedule_combat(id);
             return Receipt {
                 motion: true,

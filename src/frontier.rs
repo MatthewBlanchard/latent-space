@@ -1393,6 +1393,7 @@ impl World {
         }
         p.record.paused = !p.queue.is_empty();
         p.record.pause_after = false;
+        self.refresh_spacing(id);
         true
     }
     pub(crate) fn industry_wait(&self, id: usize) -> u64 {

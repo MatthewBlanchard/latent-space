@@ -396,6 +396,8 @@ impl Store {
     pub fn catalog(&self) -> Value {
         let mut catalog = json!(self.world.catalog);
         for (id, ship) in &self.world.catalog.ships {
+            catalog["ships"][id]["radius_m"] = json!(ship.radius_m());
+            catalog["ships"][id]["avoidance_m"] = json!(2 * ship.radius_m());
             let travel = ship.travel();
             catalog["ships"][id]["flight_ms"] = json!(travel.flight_ms);
             catalog["ships"][id]["jump_fuel"] = json!(travel.jump_fuel);
@@ -1257,6 +1259,38 @@ mod tests {
         assert_eq!(s.world.mineral_stock(110, "ore"), initial - 10);
         assert_eq!(s.world.observation(110, 0)["hive"]["biomass"], 10);
         assert_eq!(s.due(), Some(meal + 60_000));
+        Ok(())
+    }
+
+    #[test]
+    fn contact_rolls_back_and_rebuilds_after_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("spacing.sqlite");
+        let s = Store::open(&path)?;
+        assert_eq!(s.catalog()["ships"]["atlas"]["avoidance_m"], 392);
+        s.db.execute_batch(
+            "UPDATE pilots SET data=json_set(data,'$.profile.system',100,'$.docked',json('false'),
+             '$.profile.flight',json('{\"body\":{\"x\":3200,\"y\":0,\"vx\":0,\"vy\":0,\"heading\":0,\"at_ms\":0},
+             \"course\":{\"mode\":\"Face\",\"target\":0},\"tick\":1000,\"retry\":0}')) WHERE id=1;
+             UPDATE pilots SET data=json_set(data,'$.profile.system',100,'$.docked',json('false')) WHERE id=0;",
+        )?;
+        drop(s);
+        let mut s = Store::open(&path)?;
+        let before = s.state()["pilots"][1].clone();
+        s.db.execute_batch(
+            "CREATE TRIGGER fail BEFORE UPDATE ON pilots BEGIN SELECT RAISE(ABORT,'test'); END;",
+        )?;
+        assert!(s.advance(1000).is_err());
+        assert_eq!(s.state()["pilots"][1], before);
+        s.db.execute_batch("DROP TRIGGER fail")?;
+        s.advance(1000)?;
+        let after = s.state()["pilots"][1].clone();
+        assert_ne!(after["profile"]["flight"]["body"]["x"], 3200);
+        s.advance(2000)?;
+        let expected = s.state()["pilots"][1].clone();
+        drop(s);
+        let s = Store::open(&path)?;
+        assert_eq!(s.state()["pilots"][1], expected);
         Ok(())
     }
 

@@ -51,6 +51,16 @@ pub fn format_credits(cents: u64) -> String {
     )
 }
 impl Ship {
+    pub(crate) const MAX_RADIUS: u32 = 240;
+
+    // Comparable density per square meter of projected hull.
+    pub fn radius_m(&self) -> u32 {
+        (80. * f64::from(self.mass_t.get()))
+            .sqrt()
+            .round()
+            .clamp(1., Self::MAX_RADIUS as f64) as u32
+    }
+
     pub(crate) fn validate_drive(&self) -> Result<()> {
         ensure!(
             self.travel().jump_fuel <= self.fuel_capacity,

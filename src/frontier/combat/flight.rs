@@ -1,6 +1,8 @@
 // One wake per active pilot. Between steering impulses the ship coasts.
 // Sampling another ship at the same instant never advances its simulation.
 use super::*;
+mod spacing;
+pub(crate) use spacing::Grid;
 
 const STEP: u64 = 1000;
 pub(super) const RANGE: f64 = 10_000.;
@@ -215,7 +217,8 @@ impl World {
             // Reissuing orders cannot grant additional thrust or turn rate.
             f.body = body;
             f.course = course;
-            f.tick = course.map(|_| self.now + STEP);
+            f.tick = (course.is_some() || body.vx != 0 || body.vy != 0)
+                .then(|| f.tick.unwrap_or(self.now + STEP));
         }
         self.reschedule_combat(id);
         Ok(())
@@ -227,6 +230,7 @@ impl World {
         let p = &self.pilots[id].record;
         let profile = p.profile.as_ref().unwrap();
         let target = profile.target;
+        let ready = profile.weapon_ready_ms;
         let mut flight = profile.flight.as_deref().copied();
         let mut body = p.body(id, self.now);
         let ship = &self.catalog.ships[&p.ship];
@@ -244,9 +248,20 @@ impl World {
             }
             f.body = body;
         }
+        let contact = self.separate(id, &mut body);
+        let p = &self.pilots[id].record;
+        let ship = &self.catalog.ships[&p.ship];
+        if contact && flight.is_none() {
+            flight = Some(Flight {
+                body,
+                course: None,
+                tick: None,
+                retry: 0,
+            });
+        }
         let mut fire = false;
         if let Some(aim) = target
-            && self.now >= profile.weapon_ready_ms
+            && self.now >= ready
             && flight.is_none_or(|f| f.retry <= self.now)
         {
             if !self.in_range(id, aim) {
@@ -293,7 +308,12 @@ impl World {
                 }
             }
         }
-        if let Some(f) = flight {
+        if let Some(mut f) = flight {
+            f.body = body;
+            if body.vx != 0 || body.vy != 0 {
+                f.tick.get_or_insert(self.now + STEP);
+            }
+
             let profile = self.pilots[id].record.profile_mut();
             **profile.flight.get_or_insert_with(|| Box::new(f)) = f;
         }
@@ -405,9 +425,167 @@ mod tests {
         w.maneuver(0, course(Mode::Orbit)).unwrap();
         assert!(w.step().unwrap().motion);
         w.maneuver(0, None).unwrap();
+        assert_eq!(w.next_due_ms(), Some(2000));
+        assert!(w.step().unwrap().motion); // Coasting still checks for collisions.
         assert_eq!(w.next_due_ms(), Some(3000));
         assert!(w.hit(0, 200));
         assert!(w.weapons.is_empty());
         assert!(w.pilots[0].record.profile_mut().flight.is_none());
+    }
+
+    fn place_ship(w: &mut World, id: usize, body: Body) {
+        let mut face = course(Mode::Face).unwrap();
+        face.target = Aim::Pilot(1 - id);
+        w.maneuver(id, Some(face)).unwrap();
+        w.pilots[id]
+            .record
+            .profile_mut()
+            .flight
+            .as_mut()
+            .unwrap()
+            .body = body;
+    }
+
+    #[test]
+    fn mass_weighted_separation_survives_index_rebuild() {
+        let mut w = arena();
+        w.pilots[1].record.ship = "atlas".into();
+        for i in 0..2 {
+            place_ship(&mut w, i, Body::default());
+        }
+        let radius = |name: &str| w.catalog.ships[name].radius_m();
+        assert_eq!((radius("kestrel"), radius("atlas")), (80, 196));
+        let mut light = Body::default();
+        let mut heavy = light;
+        assert!(w.separate(0, &mut light) && w.separate(1, &mut heavy));
+        assert!(light.offset(Body::default()).2 > heavy.offset(Body::default()).2);
+        assert!(light.x * heavy.x + light.y * heavy.y < 0);
+        let mut replay = w.clone();
+        for _ in 0..12 {
+            replay.spacing = None;
+            assert!(w.step().unwrap().motion && replay.step().unwrap().motion);
+            for id in 0..2 {
+                assert_eq!(
+                    w.pilots[id].record.body(id, w.now),
+                    replay.pilots[id].record.body(id, replay.now)
+                );
+            }
+        }
+        assert!(
+            w.pilots[0]
+                .record
+                .body(0, w.now)
+                .offset(w.pilots[1].record.body(1, w.now))
+                .2
+                >= 275.
+        );
+        assert!(
+            w.pilots
+                .iter()
+                .all(|p| p.record.profile.as_ref().unwrap().damage == 0)
+        );
+    }
+
+    #[test]
+    fn sweep_brakes_head_on_and_preserves_tangential_motion() {
+        let mut w = arena();
+        place_ship(
+            &mut w,
+            1,
+            Body {
+                x: 500,
+                ..Default::default()
+            },
+        );
+        let mut b = Body {
+            vx: 900,
+            vy: 40,
+            ..Default::default()
+        };
+        assert!(!w.separate(0, &mut b));
+        assert!(b.vx <= 340);
+        assert_eq!(b.vy, 40);
+        let mut slide = Body {
+            x: 380,
+            vy: 400,
+            ..Default::default()
+        };
+        assert!(w.separate(0, &mut slide));
+        assert!(slide.x < 380);
+        assert_eq!((slide.vx, slide.vy), (0, 400));
+        let mut near = Body {
+            x: 200,
+            vx: 50,
+            ..Default::default()
+        };
+        assert!(!w.separate(0, &mut near));
+        assert!((1..50).contains(&near.vx));
+        for change in 0..3 {
+            let q = &mut w.pilots[1].record;
+            match change {
+                0 => q.place = Place::Field,
+                1 => {
+                    q.place = Place::Port;
+                    q.profile_mut().system = 101;
+                }
+                _ => {
+                    q.profile_mut().system = 100;
+                    q.docked = true;
+                }
+            }
+            w.refresh_spacing(1);
+            let mut b = Body {
+                vx: 900,
+                ..Default::default()
+            };
+            assert!(!w.separate(0, &mut b));
+            assert_eq!(b.vx, 900);
+        }
+    }
+
+    #[test]
+    #[ignore = "release-mode combat physics benchmark"]
+    fn spacing_bench() {
+        for (n, group, paced) in [(10000, 10, false), (10000, 10, true), (1000, 1000, false)] {
+            let mut w = World::new(vec![Pilot::new(0); n]);
+            for id in 0..n {
+                let p = &mut w.pilots[id].record;
+                p.docked = false;
+                p.profile_mut().system = 100 + (id / group) as u32;
+                if id % 3 == 0 {
+                    p.ship = "atlas".into();
+                }
+            }
+            for id in 0..n {
+                w.now = if paced { id as u64 % STEP } else { 0 };
+                w.maneuver(
+                    id,
+                    Some(Course {
+                        mode: Mode::Orbit,
+                        target: Aim::Pilot(id ^ 1),
+                        distance: Some(200),
+                    }),
+                )
+                .unwrap();
+                if group == n {
+                    w.pilots[id]
+                        .record
+                        .profile_mut()
+                        .flight
+                        .as_mut()
+                        .unwrap()
+                        .body = Body::default();
+                }
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..n * 20 {
+                assert!(w.step().unwrap().motion);
+            }
+            eprintln!(
+                "{n} pilots, group {group}, paced {paced}: {} updates in {:?}",
+                n * 20,
+                start.elapsed()
+            );
+        }
     }
 }
