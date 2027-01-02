@@ -1,10 +1,10 @@
 #pragma once
-#include "latent.h"
+#include "offworld.h"
 #include <memory>
 #include <stdexcept>
 #include <system_error>
 
-namespace latent {
+namespace offworld {
 using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
 
 class Client {

@@ -11,7 +11,7 @@ for (const spread of [0, 1000]) {
   const root = mkdtempSync("target/login-");
   const path = root + "/world.sqlite";
   const keys = JSON.parse(execFileSync(
-    process.env.AGENTIC_BIN ?? "target/release/agentic-space",
+    process.env.AGENTIC_BIN ?? "target/release/offworld",
     ["create-shared", ...names],
     { env: { ...process.env, AGENTIC_DB: path } },
   ));

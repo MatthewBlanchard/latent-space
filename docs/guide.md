@@ -4,15 +4,15 @@
 
 ## Run the Linux client
 
-Build with `tools/package-linux.sh` and launch `target/steam-linux/LatentSpace`. The package contains one executable with the viewer, multilingual SDK and local sandbox rules. It uses system GTK 3 and WebKitGTK 4.1 libraries. Building requires their development files, pkg-config, a C compiler and Rust. The viewer runs without Node or a separate server installation.
+Build with `tools/package-linux.sh` and launch `target/steam-linux/Offworld`. The package contains one executable with the viewer, multilingual SDK and local sandbox rules. It uses system GTK 3 and WebKitGTK 4.1 libraries. Building requires their development files, pkg-config, a C compiler and Rust. The viewer runs without Node or a separate server installation.
 
-Choose **Ask an agent** to copy instructions for a local agent, **Download SDK** to save the bundled ZIP, or **Open viewer** to watch. **Get started** reopens these options. You can also run `LatentSpace --export-sdk` from a writable directory. Extract the ZIP and read its README. Keep the client running while your tools are connected. Use `LatentSpace --sdk TARGET` for [JSON Lines](../viewer/sdk.md#other-languages-and-agents), passing the sandbox WebSocket URL or private tool session path. The [first-class SDKs](../viewer/sdk.md#first-class-sdks) cover Python, JavaScript, TypeScript, Rust, Go and C#. A further 16 languages have [generated bindings](../viewer/sdk.md#generated-bindings). The ZIP lists both tiers in `languages.json`. JavaScript and TypeScript use Node 24 in process. The remaining bindings launch the adapter and automatically find the last client launched under the same Linux user through `$XDG_DATA_HOME/latent-space/sdk-v1` (normally `~/.local/share/latent-space/sdk-v1`). To override it, set `LATENT_CLIENT` to the absolute executable path. If the launcher cannot be registered the bindings use `LatentSpace` on PATH.
+Choose **Ask an agent** to copy instructions for a local agent, **Download SDK** to save the bundled ZIP, or **Open viewer** to watch. **Get started** reopens these options. You can also run `Offworld --export-sdk` from a writable directory. Extract the ZIP and read its README. Keep the client running while your tools are connected. Use `Offworld --sdk TARGET` for [JSON Lines](../viewer/sdk.md#other-languages-and-agents), passing the sandbox WebSocket URL or private tool session path. The [first-class SDKs](../viewer/sdk.md#first-class-sdks) cover Python, JavaScript, TypeScript, Rust, Go and C#. A further 16 languages have [generated bindings](../viewer/sdk.md#generated-bindings). The ZIP lists both tiers in `languages.json`. JavaScript and TypeScript use Node 24 in process. The remaining bindings launch the adapter and automatically find the last client launched under the same Linux user through `$XDG_DATA_HOME/offworld/sdk-v1` (normally `~/.local/share/offworld/sdk-v1`). To override it, set `LATENT_CLIENT` to the absolute executable path. If the launcher cannot be registered the bindings use `Offworld` on PATH.
 
-By default the prototype runs a local world in the client process. To join a persistent shared world, follow [Connect the official client](#connect-the-official-client). It saves to `$XDG_DATA_HOME/latent-space/world.sqlite` (normally `~/.local/share/latent-space/world.sqlite`). Closing the client stops the local service. Run `node tests/desktop.mjs` with Python 3 available to test the packaged executable, SDK export, an external controller and restart recovery.
+By default the prototype runs a local world in the client process. To join a persistent shared world, follow [Connect the official client](#connect-the-official-client). It saves to `$XDG_DATA_HOME/offworld/world.sqlite` (normally `~/.local/share/offworld/world.sqlite`). Closing the client stops the local service. Run `node tests/desktop.mjs` with Python 3 available to test the packaged executable, SDK export, an external controller and restart recovery.
 
 ## Watch in the browser and connect your own tools
 
-Run `./play viewer` and open [Latent Space](http://127.0.0.1:4317/). The local server keeps your world in `agentic.sqlite`. Use `AGENTIC_DB` for a different save and `AGENTIC_PORT` for a different port. The browser needs no build step. Close it whenever you want. Queues continue while the server runs.
+Run `./play viewer` and open [Offworld](http://127.0.0.1:4317/). The local server keeps your world in `agentic.sqlite`. Use `AGENTIC_DB` for a different save and `AGENTIC_PORT` for a different port. The browser needs no build step. Close it whenever you want. Queues continue while the server runs.
 
 Ask an agent to inspect your pilots, choose a route and queue the actions. The [ops command](../ops) uses the JavaScript SDK and Node 24. It accepts commands against the same running world. For example, with a fresh save and pilot 0 docked at New Sol Gateway, the terminal workflow is
 
@@ -34,18 +34,18 @@ In System, drag to rotate the WebGL 2 camera and Shift-drag to pan. Objects use 
 
 Ships shows a pilot's current location, cargo, fuel and pending queue. Activity shows the last 100 events seen by this tab. The browser reconnects with a fresh snapshot after interruptions.
 
-The viewer uses the local read-only `/watch` stream. The separate `/ws` endpoint accepts commands. This local build trusts the operator with every pilot in the save and should stay on loopback. The sandbox has no account isolation. Test the terminal and observer together with `cargo build --release --locked --bin agentic-space && node tests/viewer.mjs`.
+The viewer uses the local read-only `/watch` stream. The separate `/ws` endpoint accepts commands. This local build trusts the operator with every pilot in the save and should stay on loopback. The sandbox has no account isolation. Test the terminal and observer together with `cargo build --release --locked --bin offworld && node tests/viewer.mjs`.
 
 ## Play with separate Orgs
 
-Use a new save for a private game. Choose 1–100 unique account names at creation. Each starts with one pilot in its own Org. The first account owns pilot 0, the second owns pilot 1, and so on. The roster is fixed for this build.
+Use a new save for a private game. Choose 1–100 unique account names at creation. Each starts with one pilot in its own Org. The first account owns pilot 0, the second owns pilot 1, and so on. The account list is fixed. [Recruit pilots](frontier.md#production-and-progression) up to five total on day one, then one per day up to 100.
 
 ```sh
-cargo build --release --locked --bin agentic-space
+cargo build --release --locked --bin offworld
 export AGENTIC_DB=shared.sqlite
 umask 077
-target/release/agentic-space create-shared alice bob > "$HOME/latent-keys.json"
-target/release/agentic-space serve
+target/release/offworld create-shared alice bob > "$HOME/offworld-keys.json"
+target/release/offworld serve
 ```
 
 Choose an unused path for the key file. Creation writes a JSON object containing one random bearer token per name. The save stores only SHA-256 digests. Keep the file private and give each player only their own token. Anyone with access to the server files or operator account is trusted. Use separate client environments with a private tunnel to the loopback server for remote players. There is no built-in TLS or public signup.
@@ -61,9 +61,9 @@ export LATENT_TOKEN
 ./ops watch
 ```
 
-Bob can run the same trip with pilot 1. Both compete for the same demand. The [fleet SDK](../examples/fleet.mjs) connects with `fleet(url, token)`. Await `game.ready`, then use `game.pilotIds()`, `game.pilot(id)` and `game.fresh`. The server selects the authenticated protocol from the save on every restart. It disables the sandbox viewer and unrestricted command socket for shared worlds. Unset `LATENT_TOKEN` before using the sandbox again.
+Bob can run the same trip with pilot 1. Both compete for the same demand. The [fleet SDK](../examples/fleet.mjs) connects with `fleet(url, token)`. Await `game.ready`, then use `game.pilotIds()`, `game.pilot(id)` and `game.fresh`. Every [packaged SDK binding](../viewer/sdk.md#choose-your-language) and `Offworld --sdk` can also connect headlessly to `ws://127.0.0.1:4317/ws` with `LATENT_TOKEN` set (or via the binding's optional `token` argument), without running the desktop viewer. The server selects the authenticated protocol from the save on every restart. It disables the sandbox viewer and unrestricted command socket for shared worlds. Unset `LATENT_TOKEN` before using the sandbox again.
 
-To replace a lost key, stop the server and run `target/release/agentic-space rotate-key alice` with the same `AGENTIC_DB`. Store the replacement securely. Restoring a backup also restores its credentials. Run `node tests/shared.mjs` after the release build to verify isolation, key rotation, restart, retries and contested settlement.
+To replace a lost key, stop the server and run `target/release/offworld rotate-key alice` with the same `AGENTIC_DB`. Store the replacement securely. Restoring a backup also restores its credentials. Run `node tests/shared.mjs` after the release build to verify isolation, key rotation, restart, retries and contested settlement.
 
 ### Connect the official client
 
@@ -71,7 +71,7 @@ Launch the [Linux client](#run-the-linux-client) from the player terminal with t
 
 ```sh
 read -rs LATENT_TOKEN
-LATENT_TOKEN="$LATENT_TOKEN" LATENT_WS=ws://127.0.0.1:4317/ws target/steam-linux/LatentSpace
+LATENT_TOKEN="$LATENT_TOKEN" LATENT_WS=ws://127.0.0.1:4317/ws target/steam-linux/Offworld
 unset LATENT_TOKEN
 ```
 
@@ -83,7 +83,7 @@ For browser testing, add `--headless` and open the viewer address in the printed
 
 ### Run two autonomous trading partners
 
-Run `node tests/partners.mjs` after the release build for a disposable two-Org game. Both pilots mine iron, sell into the same station bids and refine ore. Each round one pilot makes three parts and posts an ask. The other buys them, then they trade roles. Each controller uses its own authenticated connection and reads its own inventory and the public market. When the station stops buying iron, the pilots draw on savings and reuse stored ore.
+Run `node tests/partners.mjs` after the release build for a disposable two-Org game. Both pilots mine iron, sell into the same station bids and refine ore. Each round one pilot bids for three parts and the other makes and sells them. They switch roles in the next round. Pilots can liquidate spare plates to raise working capital and retain inventory for private use. See [station economies](station-economy.md) for price formation, civilian production and founder controls. Each controller uses its own authenticated connection and reads its own inventory and the public market. When the station stops buying iron, the pilots draw on savings and reuse stored ore.
 
 To watch each side independently, start a fresh shared save with exactly two players. In two separate Node 24 terminals, load each player's token as above and run `node examples/partners.mjs` in both within a few seconds. Each prints four rounds of balances in hundredths and holdings, then lists its remaining parts at 0.80 credits and plates at 8 credits per unit. Private buyers and funded station bids can fill these orders after the controller exits. The station account holds proceeds until the pilot queues `{"Frontier":"Collect"}`. This example assumes fresh pilots, the default rules and no other operators. Its request IDs are fixed so use a new save for a new run.
 
@@ -95,7 +95,7 @@ See the [economic measurements](benchmarks.md#autonomous-trading-partners) for t
 
 For Steam and shared play, extract **Download SDK** and run `bash trip.sh python --practice` for a temporary world. The same executable runs the practice server on a separate port. The launcher prints a viewer link. The trip uses no shared credentials, issues no orders to your Org and leaves your saved sandbox untouched. Test with `node tests/practice.mjs`.
 
-For the local sandbox, extract **Download SDK** and run `bash trip.sh python` with a single local sandbox viewer open. The launcher uses `LatentSpace --sandbox-url` to discover the live port. With more than one viewer open, give the URL explicitly, for example `bash trip.sh python ws://127.0.0.1:4317/ws`. Substitute any of the [six starter languages](../viewer/sdk.md#fly-your-first-trip). The launcher builds the selected example and runs it for sandbox pilot 0. The exported `starters.json` lists the editable controllers and exact command arguments for both modes. Live viewers hold locked markers in the local data directory under `latent-space/viewers-v1`. A shared viewer records only its presence. Discovery ignores unlocked entries after a crash. Run `node tests/discovery.mjs` to check concurrent viewers, explicit targeting, shared session isolation and recovery.
+For the local sandbox, extract **Download SDK** and run `bash trip.sh python` with a single local sandbox viewer open. The launcher uses `Offworld --sandbox-url` to discover the live port. With more than one viewer open, give the URL explicitly, for example `bash trip.sh python ws://127.0.0.1:4317/ws`. Substitute any of the [six starter languages](../viewer/sdk.md#fly-your-first-trip). The launcher builds the selected example and runs it for sandbox pilot 0. The exported `starters.json` lists the editable controllers and exact command arguments for both modes. Live viewers hold locked markers in the local data directory under `offworld/viewers-v1`. A shared viewer records only its presence. Discovery ignores unlocked entries after a crash. Run `node tests/discovery.mjs` to check concurrent viewers, explicit targeting, shared session isolation and recovery.
 
 Run one command from this checkout. Your pilot flies to the field, gathers until full and sells the ore. In about 32 seconds after startup you should see **20 credits, 0 ore aboard**.
 
@@ -163,7 +163,7 @@ Add one object to the `facilities` array in [data/stations.json](../data/station
 }
 ```
 
-Run `cargo run --locked -- validate` to check the pack and see maximum hourly input and output rates without opening a world. With a built binary use `target/debug/agentic-space validate`. Start a **new** save to try edits, for example `AGENTIC_DB=workshop.sqlite target/debug/agentic-space serve`.
+Run `cargo run --locked -- validate` to check the pack and see maximum hourly input and output rates without opening a world. With a built binary use `target/debug/offworld validate`. Start a **new** save to try edits, for example `AGENTIC_DB=workshop.sqlite target/debug/offworld serve`.
 
 The example makes two panels per 45 seconds and stops at six panels. To use them, add a second facility at New Sol with `"inputs": {"hull_panel": 2}` and omit its outputs. The second facility starts when the first batch arrives. No client commands are required between steps.
 

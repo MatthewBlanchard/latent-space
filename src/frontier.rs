@@ -2,6 +2,7 @@
 use super::*;
 mod civic;
 mod containers;
+mod economy;
 pub use containers::Source;
 pub(crate) mod combat;
 mod fuel;
@@ -52,7 +53,7 @@ impl Recipe {
         !self.outputs.keys().any(|k| {
             matches!(
                 k.as_str(),
-                "laser" | "scanner" | "strip_miner" | "atlas_hull" | "excavator_hull" | "habitat"
+                "laser" | "scanner" | "strip_miner" | "atlas_hull" | "excavator_hull"
             )
         })
     }
@@ -77,7 +78,8 @@ impl Rules {
             ("parts", "plate", "parts"),
         ] {
             ensure!(
-                self.recipes.get(name).is_some_and(|v| v.inputs.len() == 1
+                self.recipes.get(name).is_some_and(|v| v.fee <= 100_000_000
+                    && v.inputs.len() == 1
                     && v.inputs.get(input).is_some_and(|n| (1..=1000).contains(n))
                     && v.outputs.len() == 1
                     && v.outputs
@@ -106,6 +108,10 @@ impl Rules {
             "duplicate system names"
         );
         ensure!(self.goods.contains_key("plate"), "missing salvage plate");
+        ensure!(
+            self.goods.contains_key("circuit"),
+            "missing station circuits"
+        );
         for (id, n) in &self.goods {
             ensure!(
                 catalog::valid(id, id) && *n > 0 && !c.items.contains_key(id),
@@ -190,6 +196,9 @@ impl Rules {
 #[serde(deny_unknown_fields)]
 pub enum Command {
     EstablishStation,
+    SetMarketLevy(u32),
+    InvestStation(u64),
+    CollectLevy,
     EstablishDepot,
     BuyFuel {
         units: u32,
@@ -243,7 +252,6 @@ pub enum Command {
     Commission,
     CommissionHull(String),
     Recruit(String),
-    Expand,
     Insure,
     Repair,
     RepairHull,
@@ -351,8 +359,7 @@ pub(crate) struct Exchange {
     supplies: Stock,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     district: Option<civic::District>,
-    #[serde(default, skip_serializing_if = "Stock::is_empty")]
-    usage: Stock,
+
     orders: Vec<Order>,
     history: VecDeque<Trade>,
     accounts: BTreeMap<usize, Account>,
@@ -417,7 +424,6 @@ pub(crate) struct Galaxy {
     wrecks: BTreeMap<u32, u32>,
     #[serde(skip)]
     pub hives: hives::Hives,
-    caps: BTreeMap<usize, usize>,
     pub destroyed: BTreeMap<String, u64>,
     #[serde(default)]
     crafted: BTreeMap<String, u64>,
@@ -564,8 +570,7 @@ impl Exchange {
         if system == 0 {
             x.supplies = Self::home_supplies();
         }
-        let mut district = civic::District::default();
-        district.treasury = 25000;
+        let district = civic::District::new(None, 25000);
         x.district = Some(district);
 
         x
@@ -634,8 +639,25 @@ impl Exchange {
             if !fits(seller.owner, maker.price) || !fits(buyer.owner, buyer.price - maker.price) {
                 break;
             }
+            let fee = if let Some(c) = &mut self.district {
+                if maker.owner.is_some() {
+                    c.economy.observe(&order.item, maker.price, qty);
+                    self.civic_changed = true;
+                }
+                self.civic_changed |= c.economy.levy_bps > 0;
+                if seller.owner.is_some() {
+                    c.economy.toll(u64::from(maker.price) * u64::from(qty))
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
             self.settle(&maker, qty, maker.price);
             self.settle(&order, qty, maker.price);
+            if let Some(id) = seller.owner {
+                self.accounts.get_mut(&id).unwrap().credits -= fee;
+            }
             if buyer.civic {
                 let c = self.district.as_mut().expect("station budget");
                 c.pay_bid(qty, buyer.price, maker.price);
@@ -649,8 +671,7 @@ impl Exchange {
                 c.sales_income(u64::from(order.price - maker.price) * u64::from(qty));
                 self.civic_changed = true;
             }
-            if maker.owner.is_none()
-                && !maker.buy
+            if seller.owner.is_none()
                 && let Some(c) = &mut self.district
             {
                 c.sales_income(u64::from(maker.price) * u64::from(qty));
@@ -783,6 +804,8 @@ impl World {
                 "overloaded ship"
             );
         }
+        let mut pipeline: BTreeMap<&str, Stock> = BTreeMap::new();
+        let mut reviews = std::collections::BTreeSet::new();
         for (at, jobs) in &g.jobs {
             ensure!(*at >= self.now && !jobs.is_empty(), "invalid job time");
             for job in jobs {
@@ -798,7 +821,8 @@ impl World {
                         "invalid build job"
                     ),
                     Job::Review { station } => ensure!(
-                        g.exchanges.get(station).is_some_and(|x| x.has_review(*at)),
+                        reviews.insert(station)
+                            && g.exchanges.get(station).is_some_and(|x| x.has_review(*at)),
                         "invalid district review"
                     ),
                     Job::Freight {
@@ -821,6 +845,26 @@ impl World {
                     Job::Hive(s) => ensure!(*s >= r.core && *s < r.systems, "invalid hive system"),
                     Job::Renew => {}
                 }
+                let (station, k, n) = match job {
+                    Job::Supply { station, recipe } => {
+                        let (k, n) = r.recipes[recipe].outputs.first_key_value().unwrap();
+                        (station, k, *n)
+                    }
+                    Job::Freight {
+                        station,
+                        item,
+                        units,
+                    } => (station, item, *units),
+                    _ => continue,
+                };
+                let count = pipeline
+                    .entry(station)
+                    .or_default()
+                    .entry(k.clone())
+                    .or_default();
+                *count = count
+                    .checked_add(n)
+                    .ok_or_else(|| anyhow::anyhow!("overflowing inbound stock"))?;
             }
         }
         for (key, x) in &g.exchanges {
@@ -831,6 +875,14 @@ impl World {
                 "invalid station"
             );
             ensure!(x.valid_procurement(), "invalid station procurement");
+            ensure!(
+                x.district.as_ref().is_some_and(|d| d.balanced()
+                    && d.scheduled() == reviews.contains(key)
+                    && d.economy
+                        .valid(&pipeline.remove(key.as_str()).unwrap_or_default())
+                    && d.economy.founder.is_none_or(|id| id < self.pilots.len())),
+                "invalid district accounts"
+            );
             ensure!(x.valid_lines(r), "invalid workshop");
             ensure!(
                 x.accounts.keys().all(|id| *id < self.pilots.len())
@@ -854,7 +906,7 @@ impl World {
     // Send each job once, even when thousands share a deadline. A null job pops the FIFO.
     pub(crate) fn frontier_patch(&mut self) -> Value {
         let g = self.industry.frontier.as_mut().unwrap();
-        let mut patch = json!({"serial":g.serial,"regional_ore":g.regional_ore,"wrecks":g.wrecks,"caps":g.caps,"destroyed":g.destroyed,"crafted":g.crafted});
+        let mut patch = json!({"serial":g.serial,"regional_ore":g.regional_ore,"wrecks":g.wrecks,"destroyed":g.destroyed,"crafted":g.crafted});
         if let Some(s) = g.changed_depot.take() {
             g.dirty_depots.insert(s);
             patch["depot"] = json!([s, g.depots[&s]]);
@@ -879,9 +931,6 @@ impl World {
             let mut changes = json!({"slots":x.slots});
             if std::mem::take(&mut x.supplies_changed) {
                 changes["supplies"] = json!(x.supplies);
-                if !x.usage.is_empty() {
-                    changes["usage"] = json!(x.usage);
-                }
             } else if x.book_changed && !x.supplies.is_empty() {
                 // The fleet chart already contains opening stock. A regular
                 // replay still needs a complete book on first encounter.
@@ -950,6 +999,7 @@ impl World {
             } => {
                 let x = g.exchanges.get_mut(station).unwrap();
                 *x.supplies.entry(item.clone()).or_default() += units;
+                x.district.as_mut().unwrap().economy.delivered(item, *units);
                 x.receive(*units);
                 x.supplies_changed = true;
                 g.touched.insert(station.clone());
@@ -984,6 +1034,7 @@ impl World {
                 let def = &rules.recipes[recipe];
                 for (k, n) in &def.outputs {
                     x.supplies_changed = true;
+                    x.district.as_mut().unwrap().economy.delivered(k, *n);
                     *x.supplies.entry(k.clone()).or_default() += n;
                 }
                 for (k, n) in &def.inputs {
@@ -1078,9 +1129,7 @@ impl World {
                             g.manufacture(&key, r, self.now);
                         }
                     }
-                    if used > 0
-                        || (!*buy && matches!(item.as_str(), "ore" | "fuel" | "plate" | "parts"))
-                    {
+                    if used > 0 || !x_trades_empty || economy::traded(item) {
                         g.activate(&key, self.now);
                     }
                     if used > 0 || !x_trades_empty {
@@ -1285,15 +1334,6 @@ impl World {
                 p.ship = hull.into();
                 p.profile_mut().damage = 0;
             }
-            Expand => {
-                require(
-                    g.caps.get(&p.org).copied().unwrap_or(10) < 100,
-                    "Org at hard cap",
-                )?;
-                take(&mut a.goods, "habitat", 1)?;
-                let cap = g.caps.entry(p.org).or_insert(10);
-                *cap = (*cap + 10).min(100);
-            }
             Insure => {
                 require(p.ship == "atlas", "insurance requires owned hull")?;
                 require(
@@ -1362,6 +1402,37 @@ impl World {
             .and_then(|x| x.accounts.get(&id))
             .map_or(1, |a| a.ready_ms.saturating_sub(self.now).max(1))
     }
+    // Only recruitment scans the roster. No midnight timers or counters to
+    // reset. Earlier hires at the same deadline already occupy their slots.
+    fn check_recruitment(&self, org: usize) -> Result<(), Failure> {
+        const DAY: u64 = 86_400_000;
+        let mut count = 0;
+        let mut start = self.now;
+        let mut last_hire = None;
+        for pilot in &self.pilots {
+            if pilot.record.org != org {
+                continue;
+            }
+            count += 1;
+            require(count < 100, "100-pilot limit reached")?;
+            match pilot.record.enrollment {
+                Enrollment::Idle => {}
+                Enrollment::Started(at) => start = start.min(at),
+                Enrollment::Hired(at) => last_hire = last_hire.max(Some(at)),
+            }
+        }
+        let day = (self.now - start) / DAY;
+        if (day == 0 && count >= 5)
+            || (day > 0 && last_hire.is_some_and(|at| at >= start + day * DAY))
+        {
+            return Err(Failure::Frontier(format!(
+                "daily pilot limit reached; next hire at {} ms game time",
+                start + (day + 1) * DAY
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn frontier_action(&mut self, id: usize, cmd: &Command) -> Result<(), Failure> {
         use Command::*;
         let r = self
@@ -1382,6 +1453,46 @@ impl World {
             | CollectFuel
             | FillTanks(_)
             | EmptyTanks(_) => self.fuel_command(id, cmd)?,
+            SetMarketLevy(_) | CollectLevy | InvestStation(_) => {
+                require(
+                    pilot.docked && pilot.place == Place::Port,
+                    "dock at the station",
+                )?;
+                let key = station(pilot);
+                let g = self.industry.frontier.as_mut().unwrap();
+                let x = g.exchanges.get_mut(&key).ok_or(Failure::InvalidLocation)?;
+                let d = x.district.as_mut().unwrap();
+                require(
+                    d.economy.founder == Some(id),
+                    "only the station founder can manage the port",
+                )?;
+                let p = &mut self.pilots[id].record;
+                match cmd {
+                    SetMarketLevy(rate) => {
+                        require(*rate <= 1000, "maximum levy is 10%")?;
+                        d.economy.levy_bps = *rate;
+                    }
+                    CollectLevy => {
+                        p.credits = p
+                            .credits
+                            .checked_add(d.economy.dividends)
+                            .ok_or(Failure::CreditOverflow)?;
+                        d.economy.dividends = 0;
+                    }
+                    InvestStation(amount) => {
+                        require((1..=100_000_000).contains(amount), "invalid investment")?;
+                        pay(p, *amount)?;
+                        d.treasury += *amount;
+                        d.economy.investment += *amount;
+                    }
+                    _ => unreachable!(),
+                }
+                x.civic_changed = true;
+                if matches!(cmd, InvestStation(_)) {
+                    g.activate(&key, self.now);
+                }
+                g.touched.insert(key);
+            }
             EstablishStation => {
                 let key = station(pilot);
                 let g = self.industry.frontier.as_mut().unwrap();
@@ -1392,14 +1503,22 @@ impl World {
                         && !g.exchanges.contains_key(&key),
                     "requires an empty wild gate",
                 )?;
-                let profile = self.pilots[id]
-                    .record
+                // Stage both withdrawals so a missing input or failed payment
+                // leaves the entire shipment aboard.
+                let founder = &mut self.pilots[id].record;
+                let mut freight = founder
                     .profile
-                    .as_mut()
-                    .ok_or(Failure::InsufficientCargo)?;
-                take(&mut profile.freight, "habitat", 1)?;
+                    .as_ref()
+                    .ok_or(Failure::InsufficientCargo)?
+                    .freight
+                    .clone();
+                take(&mut freight, "plate", 8)?;
+                take(&mut freight, "circuit", 4)?;
+                pay(founder, 2000)?;
+                founder.profile_mut().freight = freight;
                 let x = Exchange {
-                    district: Some(civic::District::default()),
+                    district: Some(civic::District::new(Some(id), 0)),
+                    civic_changed: true,
                     book_changed: true,
                     ..Default::default()
                 };
@@ -1483,17 +1602,10 @@ impl World {
                     "invalid recruitment",
                 )?;
                 let org = pilot.org;
-                let cap = self
-                    .galaxy()
-                    .and_then(|g| g.caps.get(&org))
-                    .copied()
-                    .unwrap_or(10);
-                require(
-                    self.pilots.iter().filter(|p| p.record.org == org).count() < cap,
-                    "Org pilot limit",
-                )?;
+                self.check_recruitment(org)?;
                 let mut new = Pilot::new(0);
                 new.record.org = org;
+                new.record.enrollment = Enrollment::Hired(self.now);
                 new.record.place = pilot.place;
                 new.record.ship = ship.clone();
                 new.record.fuel = self.catalog.ships[ship].fuel_capacity;
@@ -1914,7 +2026,45 @@ mod tests {
         assert_eq!(w.pilots[1].credits(), 46800);
     }
     #[test]
-    fn crew_caps_and_purchased_hull() {
+    fn daily_recruitment_is_per_org_and_never_banks_unused_days() {
+        let mut w = start();
+        w.pilots[1].record.org = 1;
+        w.pilots[0].record.credits = 250000;
+        let recruit = Recruit("longhaul".into());
+        let day = 86_400_000;
+        w.now = 3 * day + 123;
+        let start = w.now;
+        w.submit(0, &[cmd(recruit.clone())]).unwrap();
+        w.step().unwrap().outcome.unwrap();
+        for _ in 0..3 {
+            w.frontier_action(0, &recruit).unwrap();
+        }
+        w.now = start + day - 1;
+        let credits = w.pilots[0].credits();
+        assert!(w.frontier_action(0, &recruit).is_err());
+        assert_eq!(w.pilots[0].credits(), credits);
+        w.now += 1;
+        w.frontier_action(0, &recruit).unwrap();
+        w.pilots[2].record.credits = 2000;
+        assert!(w.frontier_action(2, &recruit).is_err());
+        w.now += 5 * day;
+        assert!(w.frontier_action(3, &recruit).is_err());
+        w.frontier_action(2, &recruit).unwrap();
+        assert!(w.frontier_action(0, &recruit).is_err());
+        for _ in 0..4 {
+            w.frontier_action(1, &recruit).unwrap();
+        }
+        for _ in 7..100 {
+            w.now += day;
+            w.frontier_action(0, &recruit).unwrap();
+        }
+        w.now += day;
+        assert!(w.frontier_action(0, &recruit).is_err());
+        assert_eq!(w.pilots.len(), 105);
+    }
+
+    #[test]
+    fn purchased_hull() {
         let mut w = start();
         w.frontier_action(0, &order(true, "atlas_hull", 1, 120))
             .unwrap();
@@ -1924,29 +2074,6 @@ mod tests {
         assert_eq!(w.pilots[0].record.ship, "atlas");
         w.frontier_action(0, &Insure).unwrap();
         assert!(w.submit(1, &[Action::Swap("atlas".into())]).is_err());
-        for _ in 0..8 {
-            w.frontier_action(0, &Recruit("kestrel".into())).unwrap();
-        }
-        let recruit = Recruit("longhaul".into());
-        assert!(w.frontier_action(0, &recruit).is_err());
-        w.industry
-            .frontier
-            .as_mut()
-            .unwrap()
-            .exchanges
-            .get_mut("0/Port")
-            .unwrap()
-            .accounts
-            .get_mut(&0)
-            .unwrap()
-            .goods
-            .insert("habitat".into(), 10);
-        for _ in 0..9 {
-            w.frontier_action(0, &Expand).unwrap();
-        }
-        assert!(w.frontier_action(0, &Expand).is_err());
-        w.frontier_action(0, &recruit).unwrap();
-        assert_eq!(w.pilots.len(), 11);
         let before = w.pilots[0].credits();
         let p = &mut w.pilots[0].record;
         p.place = Place::Field;
@@ -2171,24 +2298,24 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         assert_eq!(store.state(), before);
         assert_eq!(store.submit(67000, batch()).unwrap(), accepted);
-        // Purchased ore remains in stock or in a job until the refinery finishes.
-        assert_eq!(before["ore_balance"]["consumed"], 10);
-        assert_eq!(before["ore_balance"]["circulating"], 10);
+        // Demand-driven public production waits for actual consumption.
+        assert_eq!(before["ore_balance"]["consumed"], 0);
+        assert_eq!(before["ore_balance"]["circulating"], 20);
         store.advance(71000).unwrap();
-        assert_eq!(store.state()["ore_balance"]["consumed"], 20);
-        assert_eq!(store.state()["ore_balance"]["circulating"], 0);
+        assert_eq!(store.state()["ore_balance"]["consumed"], 5);
+        assert_eq!(store.state()["ore_balance"]["circulating"], 15);
         store.advance(200000).unwrap();
         let after = store.state();
-        assert_eq!(after["ore_balance"]["consumed"], 20);
-        assert_eq!(after["ore_balance"]["circulating"], 0);
+        assert_eq!(after["ore_balance"]["consumed"], 5);
+        assert_eq!(after["ore_balance"]["circulating"], 15);
         assert_eq!(after["ore_balance"]["gathered"], 20);
         assert_eq!(
             after["frontier"]["exchanges"]["0/Port"]["accounts"]["1"]["goods"]["plate"],
             2
         );
         assert_eq!(after["field_ore"], 980);
-        assert_eq!(after["frontier"]["recovery"]["paid"]["ore"], 20);
-        assert_eq!(after["frontier"]["recovery"]["bonus"]["ore"], 1);
+        assert_eq!(after["frontier"]["recovery"]["paid"]["ore"], 5);
+        assert_eq!(after["frontier"]["recovery"]["bonus"]["ore"], 0);
         assert_eq!(after["next_due_ms"], Value::Null);
         drop(store);
         assert_eq!(Store::open(path).unwrap().state(), after);

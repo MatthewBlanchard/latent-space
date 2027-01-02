@@ -3,34 +3,6 @@
 version = 4
 
 [[package]]
-name = "agentic-space"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "cc",
- "futures-util",
- "libc",
- "lz4_flex",
- "pkg-config",
- "rand 0.8.8",
- "rayon",
- "reqwest",
- "rquickjs",
- "rusqlite",
- "rustls",
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-tungstenite 0.24.0",
- "tungstenite 0.24.0",
- "zip",
-]
-
-[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -772,6 +744,34 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "offworld"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "cc",
+ "futures-util",
+ "libc",
+ "lz4_flex",
+ "pkg-config",
+ "rand 0.8.8",
+ "rayon",
+ "reqwest",
+ "rquickjs",
+ "rusqlite",
+ "rustls",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.24.0",
+ "tungstenite 0.24.0",
+ "zip",
 ]
 
 [[package]]

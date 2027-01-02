@@ -22,7 +22,7 @@ for (const s of ships) {
 writeFileSync(dir + "/ships.json", JSON.stringify(ships));
 const start = (extra) =>
   server(dir + "/world.sqlite", { AGENTIC_DATA: dir, ...extra });
-let running = start({ AGENTIC_BIN: "target/debug/agentic-space" }),
+let running = start({ AGENTIC_BIN: "target/debug/offworld" }),
   client,
   other;
 const timeout = setTimeout(() => {

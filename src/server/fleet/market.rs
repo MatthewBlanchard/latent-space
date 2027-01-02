@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::HashMap;
 
-use agentic_space::wire::{number, string};
+use offworld::wire::{number, string};
 
 // A zero introduces the next dictionary item. Positive references are 1-based.
 fn item<'a>(out: &mut Vec<u8>, items: &mut HashMap<&'a str, u64>, name: &'a str) {
