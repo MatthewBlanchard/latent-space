@@ -178,6 +178,11 @@ export function fleet(
         cache.public.clear();
         ready.reject(new Error(frame.error));
         socket.close();
+      } else if (frame.type === "error" && !connections) {
+        closed = true;
+        fresh = false;
+        ready.reject(new Error("Expected a shared world (unset LATENT_TOKEN for a sandbox)"));
+        socket.close();
       } else if (pending) {
         if (frame.error) pending.reject(new Error(frame.error));
         else pending.resolve(frame.results);

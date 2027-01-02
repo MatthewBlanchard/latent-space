@@ -102,9 +102,7 @@ impl Galaxy {
         let mut jobs = Vec::new();
         for name in ["fuel", "refine", "parts"] {
             let recipe = &r.recipes[name];
-            while recipe.inputs.iter().all(|(k, n)| {
-                x.supplies.get(k).copied().unwrap_or(0) >= *n + if k == "plate" { 4 } else { 0 }
-            }) {
+            while x.contract(r, name) {
                 for (k, n) in &recipe.inputs {
                     take(&mut x.supplies, k, *n).unwrap();
                 }
@@ -160,12 +158,17 @@ impl World {
                     available: available + own,
                 });
             }
+            let price = x
+                .district
+                .as_ref()
+                .unwrap()
+                .economy
+                .service_price(item, price);
             cost += u64::from(price) * u64::from(purchase);
             bill.push((item, own, purchase, price));
         }
         pay(p, cost)?;
-        let mut install = false;
-        for (k, own, n, price) in bill {
+        for (k, own, n, _) in bill {
             if own > 0 {
                 take(&mut x.accounts.get_mut(&id).unwrap().goods, k, own).unwrap();
                 x.changed_accounts.insert(id);
@@ -173,41 +176,9 @@ impl World {
             if n > 0 {
                 x.supplies_changed = true;
                 take(&mut x.supplies, k, n).unwrap();
-                // Alternate finished imports and local refining in whole batches.
-                // One batch of service income must fund the entire raw bid.
-                let blueprint = match k {
-                    "plate" => Some("refine"),
-                    _ => None,
-                };
-                if let Some(name) = blueprint {
-                    let def = &r.recipes[name];
-                    let batch = def.outputs[k];
-                    let (raw, &needed) = def.inputs.first_key_value().unwrap();
-                    let bid = batch * price / needed;
-                    let mut count = x.usage.get(k).copied().unwrap_or(0);
-                    let mut finished = 0;
-                    for _ in 0..n {
-                        if count < batch || bid == 0 {
-                            finished += 1;
-                        }
-                        count = (count + 1) % (2 * batch);
-                        if count == 0 && bid != 0 {
-                            x.replenish(raw, needed, bid, self.now, &mut g.serial, false);
-                            install = true;
-                        }
-                    }
-                    x.usage.insert(k.into(), count);
-                    if finished > 0 {
-                        x.replenish(k, finished, price, self.now, &mut g.serial, false);
-                    }
-                } else {
-                    x.replenish(k, n, price, self.now, &mut g.serial, false);
-                }
             }
         }
-        if install {
-            g.manufacture(&key, r, self.now);
-        }
+        x.district.as_mut().unwrap().sales_income(cost);
         if cost > 0 {
             g.activate(&key, self.now);
         }
@@ -310,15 +281,33 @@ mod tests {
         );
         assert!(x.orders.iter().any(|o| o.owner == Some(0) && o.units == 1));
         assert_eq!(w.ore_balance().consumed, 0);
-        assert_eq!(x.slots["refinery"].len(), 2);
+        // An opening glut cannot queue unlimited production. The repair
+        // reserve must run down before new refining becomes attractive.
+        assert_eq!(x.supplies["ore"], 90);
         while w.frontier_due().is_some() {
             w.complete_job();
         }
         let x = &w.galaxy().unwrap().exchanges["50/Port"];
-        assert_eq!(x.supplies["parts"], 126);
+        assert_eq!(x.supplies["parts"], 6);
         assert_eq!(json!(x.district)["consumed"]["parts"], 6);
-        assert_eq!(w.ore_balance().consumed, 90);
-        assert_eq!(w.ore_balance().circulating, 1);
+        for _ in 0..8 {
+            let now = w.now;
+            w.industry
+                .frontier
+                .as_mut()
+                .unwrap()
+                .activate("50/Port", now);
+            while w.frontier_due().is_some() {
+                w.complete_job();
+            }
+        }
+        let x = &w.galaxy().unwrap().exchanges["50/Port"];
+        assert_eq!(x.slots["refinery"].len(), 2);
+        assert!(w.ore_balance().consumed > 0 && w.ore_balance().consumed < 90);
+        assert_eq!(
+            w.ore_balance().circulating + w.ore_balance().consumed,
+            w.ore_balance().gathered
+        );
         w.validate_frontier().unwrap();
     }
 

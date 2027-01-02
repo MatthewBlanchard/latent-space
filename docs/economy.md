@@ -1,5 +1,7 @@
 # Algorithmic government
 
+The [current station model](station-economy.md) and [validation results](benchmarks.md#adaptive-station-tests) supersede the early experiments below.
+
 The government runs on deterministic rules. Given the same transactions, world state and policy version, a replay must produce the same bids, budgets and public works. No language model makes policy decisions.
 
 ## What to borrow
@@ -100,7 +102,7 @@ Run a warm-up, a sustained extraction surge, a demand collapse, a blockade and a
 
 The budget formula, time windows, cooldowns and regional weights remain tuning decisions. Test them with recurring consumption before enabling regeneration in a persistent world.
 
-## Local settlement experiment
+## Historical local settlement experiment
 
 Stations use [local procurement and projects](frontier.md#civilian-demand). The current experiment uses integer credits, independent deposit recovery and activity-triggered station reviews. Galaxy-wide adaptive spawning remains a design proposal.
 

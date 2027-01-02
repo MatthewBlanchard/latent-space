@@ -4,20 +4,22 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 
-public sealed class LatentSpace : IDisposable
+public sealed class Offworld : IDisposable
 {
     private readonly Process child;
 
-    public LatentSpace(string target)
+    public Offworld(string target) : this(target, null) {}
+
+    public Offworld(string target, string token)
     {
         string exe = Environment.GetEnvironmentVariable("LATENT_CLIENT") ?? "";
         if (exe.Length == 0)
         {
             string dir = Environment.GetEnvironmentVariable("XDG_DATA_HOME") ?? "";
             if (!Path.IsPathRooted(dir)) dir = Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? "", ".local/share");
-            string link = Path.Combine(dir, "latent-space/sdk-v1");
+            string link = Path.Combine(dir, "offworld/sdk-v1");
             exe = Path.IsPathRooted(link) && File.Exists(link) && new FileInfo(link).LinkTarget != null
-                ? link : "LatentSpace";
+                ? link : "Offworld";
         }
         var start = new ProcessStartInfo(exe)
         {
@@ -28,6 +30,7 @@ public sealed class LatentSpace : IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             ArgumentList = { "--sdk", target }
         };
+        if (token != null) start.Environment["LATENT_TOKEN"] = token;
         child = Process.Start(start) ?? throw new IOException("SDK startup failed");
     }
 

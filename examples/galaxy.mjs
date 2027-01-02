@@ -18,9 +18,12 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
       chart = recent;
       return;
     }
-    const { chart: data, version } = decode(unpack(raw));
+    const { chart: data, version, catalog } = decode(unpack(raw));
     if (!data) {
-      chart = recent = undefined;
+      chart = recent = { rows: [], names: new Map(), version, catalog, bytes: bytes.slice() };
+      views.clear();
+      seen.clear();
+      discoveries.clear();
       return;
     }
     Object.freeze(data.homeDepot); Object.freeze(data.openingDepot);
@@ -33,7 +36,7 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
         Object.freeze(seed);
       }
     for (const row of data.rows) Object.freeze(row[3]);
-    recent = chart = { ...data, names, version, bytes: bytes.slice() };
+    recent = chart = { ...data, names, version, catalog, bytes: bytes.slice() };
     views.clear();
     seen.clear();
     discoveries.clear();
@@ -54,6 +57,20 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
   function intel(id) {
     const v = seen.get(id);
     if (!v) return;
+    // Expand only when the SDK consumer reads this observation. Most fleet
+    // updates are replaced before a player opens the tactical view.
+    if (v.contactRuns) {
+      const contacts = [];
+      for (const [first, last, place, ship] of v.contactRuns) {
+        if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) ||
+            first < 0 || last < first || last - first >= v.count - contacts.length)
+          throw Error("Invalid contact range");
+        for (let id = first; id <= last; id++) contacts.push([id, place, ship]);
+      }
+      if (contacts.length !== v.count) throw Error("Incomplete contact list");
+      v.contacts = contacts;
+      delete v.contactRuns;
+    }
     return {
       ...v,
       lastObserved: v.at,
@@ -197,6 +214,38 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
     get version() {
       return chart?.version;
     },
+    // Static rows only. Never materialize POIs or retain private observations here.
+    chart() {
+      return (chart?.rows ?? []).map(([name, x, y, lanes, specialty, , star, , z], id) =>
+        ({id, name, x, y, z, lanes, specialty, star, core: id < chart.core}));
+    },
+    intel,
+    discovery: id => discoveries.get(id),
+    catalog() {
+      return structuredClone(chart?.catalog ?? null);
+    },
+    lanes(id) {
+      return chart?.rows[id]?.[3];
+    },
+    route(origin, destination) {
+      // Search the compact chart without allocating system views or reading intel.
+      const rows = chart?.rows;
+      if (!rows?.[origin] || !rows[destination]) return;
+      const parent = new Map([[origin, null]]);
+      const queue = [origin];
+      for (let i = 0; i < queue.length && !parent.has(destination); i++) {
+        const id = queue[i];
+        for (const next of rows[id][3]) {
+          if (parent.has(next)) continue;
+          parent.set(next, id);
+          queue.push(next);
+        }
+      }
+      if (!parent.has(destination)) return;
+      const path = [];
+      for (let id = destination; id !== null; id = parent.get(id)) path.push(id);
+      return path.reverse();
+    },
     systems: {
       get,
       get size() {
@@ -206,24 +255,27 @@ export function atlas({ book, depot, slots, supplies, industry, station, connect
         for (let i = 0; i < this.size; i++) yield get(i);
       },
       withinJumps(origin, radius) {
-        const start = get(origin);
-        if (!start || !Number.isInteger(radius) || radius < 0)
-          throw RangeError("Invalid origin or radius");
-        const result = [start],
-          visited = new Set([start.id]);
-        let i = 0;
-        for (let depth = 0; depth < radius && i < result.length; depth++) {
-          const end = result.length;
-          for (; i < end; i++)
-            for (const id of result[i].jumpLanes) {
-              if (!visited.has(id)) {
-                visited.add(id);
-                result.push(get(id));
-              }
-            }
-        }
-        return result;
+        return galaxy.withinJumps(origin, radius).map(get);
       },
+    },
+    withinJumps(origin, radius) {
+      const start = get(origin);
+      if (!start || !Number.isInteger(radius) || radius < 0)
+        throw RangeError("Invalid origin or radius");
+      const result = [start.id],
+        visited = new Set([start.id]);
+      let i = 0;
+      for (let depth = 0; depth < radius && i < result.length; depth++) {
+        const end = result.length;
+        for (; i < end; i++)
+          for (const id of chart.rows[result[i]][3]) {
+            if (!visited.has(id)) {
+              visited.add(id);
+              result.push(id);
+            }
+          }
+      }
+      return result;
     },
   };
   return {

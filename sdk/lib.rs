@@ -1,7 +1,8 @@
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     io::{self, BufRead, BufReader, Write},
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdout, Command as ProcessCommand, Stdio},
 };
 
 pub struct Client {
@@ -18,21 +19,32 @@ impl Drop for Client {
 
 impl Client {
     pub fn new(target: &str) -> io::Result<Self> {
+        Self::spawn(target, None)
+    }
+
+    pub fn with_token(target: &str, token: &str) -> io::Result<Self> {
+        Self::spawn(target, Some(token))
+    }
+
+    fn spawn(target: &str, token: Option<&str>) -> io::Result<Self> {
         let absolute = |key| std::env::var_os(key).map(std::path::PathBuf::from)
             .filter(|p| p.is_absolute());
         let link = absolute("XDG_DATA_HOME")
             .or_else(|| absolute("HOME").map(|h| h.join(".local/share")))
-            .map(|dir| dir.join("latent-space/sdk-v1"));
+            .map(|dir| dir.join("offworld/sdk-v1"));
         let exe = std::env::var_os("LATENT_CLIENT")
             .filter(|v| !v.is_empty())
             .or_else(|| link.filter(|p| p.is_symlink() && p.is_file()).map(|p| p.into_os_string()))
-            .unwrap_or_else(|| "LatentSpace".into());
-        let mut child = Command::new(exe)
-            .arg("--sdk")
+            .unwrap_or_else(|| "Offworld".into());
+        let mut cmd = ProcessCommand::new(exe);
+        cmd.arg("--sdk")
             .arg(target)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
+            .stdout(Stdio::piped());
+        if let Some(token) = token {
+            cmd.env("LATENT_TOKEN", token);
+        }
+        let mut child = cmd.spawn()?;
         let output = BufReader::new(child.stdout.take().unwrap());
         Ok(Self { child, output })
     }

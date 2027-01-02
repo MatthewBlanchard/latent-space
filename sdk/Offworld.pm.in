@@ -1,4 +1,4 @@
-package LatentSpace;
+package Offworld;
 use strict;
 use warnings;
 use JSON::PP;
@@ -7,8 +7,8 @@ sub new {
     my ($class, $target) = @_;
     my $dir = $ENV{XDG_DATA_HOME} // '';
     $dir = "$ENV{HOME}/.local/share" if $dir !~ m{^/} && defined $ENV{HOME};
-    my $link = "$dir/latent-space/sdk-v1";
-    my $exe = $ENV{LATENT_CLIENT} || ($dir =~ m{^/} && -l $link && -x $link ? $link : 'LatentSpace');
+    my $link = "$dir/offworld/sdk-v1";
+    my $exe = $ENV{LATENT_CLIENT} || ($dir =~ m{^/} && -l $link && -x $link ? $link : 'Offworld');
     my $pid = open2(my $out, my $in, $exe, '--sdk', $target);
     return bless {pid=>$pid, out=>$out, in=>$in}, $class;
 }

@@ -6,8 +6,8 @@ import { handleLine } from "./line.mjs";
 let session;
 try {
   session = await openSession(process.argv[2]);
-} catch {
-  console.error("Unable to open SDK session. Check the client and tool permission.");
+} catch (error) {
+  console.error(error?.message || "Unable to open SDK session. Check the client and tool permission.");
   process.exit(1);
 }
 try {

@@ -37,7 +37,7 @@ try {
   await host.ready;
   await host.stop();
   const db=new DatabaseSync(path);
-  db.exec("UPDATE pilots SET data=json_set(data,'$.org',id,'$.profile.system',100,'$.credits',10000,'$.docked',json('false'));UPDATE pilots SET data=json_set(data,'$.profile.freight.habitat',1) WHERE id=0; UPDATE pilots SET data=json_set(data,'$.profile.freight.circuit',3) WHERE id=1");
+  db.exec("UPDATE pilots SET data=json_set(data,'$.org',id,'$.profile.system',100,'$.credits',10000,'$.docked',json('false'));UPDATE pilots SET data=json_set(data,'$.ship','burrower','$.profile.freight.plate',8,'$.profile.freight.circuit',3) WHERE id=0; UPDATE pilots SET data=json_set(data,'$.profile.freight.circuit',3) WHERE id=1");
   db.close();
   await open();
   const destination=a.galaxy.systems.get(100).lanes[0];
@@ -50,6 +50,8 @@ try {
   await a.queueMany([{pilot:0,request_id:"settle",actions:[scoop("jettison"),action("EstablishStation"),"Dock"]}]);
   await until(()=>site.stations.length===1 && b.galaxy.systems.get(100).stations.length===1 && a.pilot(0).docked);
   assert.deepEqual(site.stations[0].market.orders, []);
+  assert.deepEqual(a.pilot(0).profile.freight, {});
+  assert.equal(a.pilot(0).credits, 8000);
   await b.queueMany([{pilot:1,request_id:"escape",actions:[action({Jump:destination})]}]);
   await a.queueMany([{pilot:0,request_id:"raid",actions:[
     action({Recruit:"kestrel"}),"Undock",action({Target:1}),
@@ -78,7 +80,7 @@ try {
     assert.equal(a.pilot(0).profile.skills.combat,0);
     assert.ok(a.pilot(0).profile.practice.gunnery.work_ms > 0);
     assert.equal(a.pilot(0).profile.freight.plate,1);
-    assert.equal(a.pilot(0).profile.freight.circuit,2);
+    assert.equal(a.pilot(0).profile.freight.circuit,1);
     assert.deepEqual(a.galaxy.systems.get(100).intelligence.containers,
       [{place:"Port",source:"jettison",items:{circuit:1}}]);
     assert.deepEqual(b.pilot(1).profile.freight,{});

@@ -1,6 +1,6 @@
 //! Ten pilots in each of 1,000 mining systems and a neighboring import station. Time advances only at
 //! admission and checkpoint boundaries. All trades and jobs are durable.
-use agentic_space::{
+use offworld::{
     Action, Place,
     frontier::Command,
     store::{Batch, Store, Submission},
@@ -36,7 +36,7 @@ fn main() -> Result<()> {
     let tx = db.transaction()?;
     let template: String = tx.query_row("SELECT data FROM pilots WHERE id=0", [], |r| r.get(0))?;
     // Expand the policed region for 1,000 independent adjacent trade routes.
-    let mut rules = agentic_space::catalog::Catalog::bundled().frontier.unwrap();
+    let mut rules = offworld::catalog::Catalog::bundled().frontier.unwrap();
     rules.systems = 8000;
     rules.core = 7999;
     tx.execute("UPDATE definitions SET catalog=json_set(catalog,'$.frontier.systems',?,'$.frontier.core',?)",params![rules.systems,rules.core])?;

@@ -3,7 +3,7 @@ mod sdk_host;
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 mod sdk_install;
 mod server;
-use agentic_space::{Pilot, STARTER_TRIP, World};
+use offworld::{Pilot, STARTER_TRIP, World};
 fn main() {
     let n = match std::env::args().nth(1).as_deref() {
         #[cfg(all(feature = "desktop", target_os = "linux"))]
@@ -45,7 +45,7 @@ fn main() {
             print!(
                 "{}",
                 concat!(
-                    "Latent Space, Copyright (c) 2026 Agentic Space contributors\n",
+                    "Offworld, Copyright (c) 2026 Agentic Space contributors\n",
                     "Game, server and viewer — AGPL-3.0-only, without warranty\n\n",
                     include_str!("../LICENSE"),
                     "\nSDK and protocol — MIT\n\n",
@@ -57,17 +57,17 @@ fn main() {
             return;
         }
         Some("--export-sdk") => {
-            if let Err(e) = std::fs::File::create_new("latent-space-sdk.zip")
+            if let Err(e) = std::fs::File::create_new("offworld-sdk.zip")
                 .and_then(|mut file| std::io::Write::write_all(&mut file, &server::viewer::SDK))
             {
-                eprintln!("Unable to export latent-space-sdk.zip ({e})");
+                eprintln!("Unable to export offworld-sdk.zip ({e})");
                 std::process::exit(1);
             }
             return;
         }
         Some("race") => 2,
         Some("validate") => {
-            let catalog = agentic_space::catalog::Catalog::configured().unwrap_or_else(|e| {
+            let catalog = offworld::catalog::Catalog::configured().unwrap_or_else(|e| {
                 eprintln!("{e:#}");
                 std::process::exit(1)
             });
@@ -98,7 +98,7 @@ fn main() {
                 println!(
                     "{:?} manager — {} credits, {} bids, {} asks",
                     manager.station,
-                    agentic_space::catalog::format_credits(manager.credits),
+                    offworld::catalog::format_credits(manager.credits),
                     manager.bids.len(),
                     manager.asks.len()
                 );
@@ -108,11 +108,11 @@ fn main() {
         }
         Some("backup") => {
             let Some(destination) = std::env::args_os().nth(2) else {
-                eprintln!("Usage: agentic-space backup NEW_FILE");
+                eprintln!("Usage: offworld backup NEW_FILE");
                 std::process::exit(2)
             };
             let source = std::env::var_os("AGENTIC_DB").unwrap_or_else(|| "agentic.sqlite".into());
-            let cursor = agentic_space::store::backup(source.as_ref(), destination.as_ref())
+            let cursor = offworld::store::backup(source.as_ref(), destination.as_ref())
                 .unwrap_or_else(|e| {
                     eprintln!("{e:#}");
                     std::process::exit(1)
@@ -128,9 +128,9 @@ fn main() {
                 let args: Vec<_> = std::env::args().skip(2).collect();
                 anyhow::ensure!(
                     args.len() == 2,
-                    "Usage: agentic-space create-steam APPID SLOTS"
+                    "Usage: offworld create-steam APPID SLOTS"
                 );
-                agentic_space::store::Store::create_steam(&path, args[0].parse()?, args[1].parse()?)
+                offworld::store::Store::create_steam(&path, args[0].parse()?, args[1].parse()?)
             };
             return create().unwrap_or_else(|e| {
                 eprintln!("{e:#}");
@@ -157,12 +157,12 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "Usage: agentic-space [race|serve|combat|validate|backup NEW_FILE|create-shared NAME...|rotate-key NAME]"
+                "Usage: offworld [race|serve|combat|validate|backup NEW_FILE|create-shared NAME...|rotate-key NAME]"
             );
             std::process::exit(2)
         }
     };
-    let catalog = agentic_space::catalog::Catalog::configured().unwrap_or_else(|e| {
+    let catalog = offworld::catalog::Catalog::configured().unwrap_or_else(|e| {
         eprintln!("{e:#}");
         std::process::exit(1)
     });
@@ -185,7 +185,7 @@ fn main() {
         println!(
             "Pilot {}: {} credits, {} ore, {} pending, {}",
             i + 1,
-            agentic_space::catalog::format_credits(p.credits()),
+            offworld::catalog::format_credits(p.credits()),
             p.ore(),
             p.pending(),
             if p.paused() { "paused" } else { "idle" }
@@ -194,7 +194,7 @@ fn main() {
 }
 
 fn accounts(command: &str) -> anyhow::Result<()> {
-    use agentic_space::store::Store;
+    use offworld::store::Store;
     use rand::{RngCore, rngs::OsRng};
     use sha2::{Digest, Sha256};
     use std::{fs::File, path::Path};
@@ -247,7 +247,7 @@ fn desktop() -> anyhow::Result<()> {
         path::PathBuf,
     };
     unsafe extern "C" {
-        fn latent_window(url: *const c_char) -> i32;
+        fn offworld_window(url: *const c_char) -> i32;
     }
     anyhow::ensure!(
         !cfg!(all(feature = "steam-client", not(steam_release))),
@@ -295,7 +295,7 @@ fn desktop() -> anyhow::Result<()> {
     let url = CString::new(url)?;
     // GTK runs on the main thread and borrows the URL until the window closes.
     anyhow::ensure!(
-        unsafe { latent_window(url.as_ptr()) } == 0,
+        unsafe { offworld_window(url.as_ptr()) } == 0,
         "No graphical display available"
     );
     Ok(())

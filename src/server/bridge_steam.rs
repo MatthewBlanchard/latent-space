@@ -1,10 +1,10 @@
 use super::*;
 
 unsafe extern "C" {
-    fn latent_init(image: *const u8, size: usize, appid: u32) -> bool;
-    fn latent_request() -> bool;
-    fn latent_poll(out: *mut u8, capacity: usize) -> i32;
-    fn latent_cancel();
+    fn offworld_init(image: *const u8, size: usize, appid: u32) -> bool;
+    fn offworld_request() -> bool;
+    fn offworld_poll(out: *mut u8, capacity: usize) -> i32;
+    fn offworld_cancel();
 }
 
 pub(super) const URL: &str = env!("LATENT_STEAM_URL");
@@ -21,8 +21,8 @@ pub(super) fn start() -> Result<u32> {
     let lib = include_bytes!(env!("LATENT_STEAM_LIB"));
     // The SDK image lives for the entire process. The native shim serializes calls.
     ensure!(
-        unsafe { latent_init(lib.as_ptr(), lib.len(), appid) },
-        "Launch Latent Space through Steam with the configured AppID"
+        unsafe { offworld_init(lib.as_ptr(), lib.len(), appid) },
+        "Launch Offworld through Steam with the configured AppID"
     );
     Ok(appid)
 }
@@ -30,14 +30,14 @@ pub(super) fn start() -> Result<u32> {
 pub(super) struct Ticket;
 impl Drop for Ticket {
     fn drop(&mut self) {
-        unsafe { latent_cancel() }
+        unsafe { offworld_cancel() }
     }
 }
 
 pub(super) fn poll() -> Result<Option<String>> {
     let mut bytes = [0u8; 2560];
     // Native code checks the callback handle, result, user and buffer bounds.
-    let n = unsafe { latent_poll(bytes.as_mut_ptr(), bytes.len()) };
+    let n = unsafe { offworld_poll(bytes.as_mut_ptr(), bytes.len()) };
     ensure!(n >= 0, "Steam session ended");
     Ok((n > 0).then(|| {
         bytes[..n as usize]
@@ -48,7 +48,7 @@ pub(super) fn poll() -> Result<Option<String>> {
 }
 
 pub(super) async fn issue() -> Result<(Ticket, String)> {
-    ensure!(unsafe { latent_request() }, "Steam ticket request failed");
+    ensure!(unsafe { offworld_request() }, "Steam ticket request failed");
     let ticket = Ticket;
     let bytes = tokio::time::timeout(Duration::from_secs(10), async {
         loop {

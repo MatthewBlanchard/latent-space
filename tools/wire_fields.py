@@ -17,6 +17,12 @@ delivered field_ore frontier rules pilots queue chart_v1 rows name position
 quantity_max location volume distance speed destination from to entry index
 mining_bonus_percent action_id continuing moved refuel fill gathered consumed stored_at_depot circulating freight training_until practice vein target weapon_ready_ms damage insured clones last_gather cancelled station bought_by_pilot facility cooldown_ms action_ms rank experience next_level next_decay_ms
 Undock Fly Gather Dock Sell Buy Deposit Withdraw Refuel Frontier Trade Mine
+treasury economy released taxes issued sales part_remainder procurement reserved spent
+savings projects project_progress mined review rent_remainder founder levy_bps levy_carry
+dividends investment opening residents housing employed household_cash wages purchases
+wage welfare reviews imports exports firms prices bids pipeline shortages turnover
+price_index base_basket cash payroll distributions revenue costs started idle failures
+parts plate ice copper titanium prism refine refinery assembly electronics rentals
 """.split()
 assert len(fields) == len(set(fields))
 table = " ".join(fields)

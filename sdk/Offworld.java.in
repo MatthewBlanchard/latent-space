@@ -3,23 +3,29 @@ import java.io.*;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
 
-public final class LatentSpace implements AutoCloseable {
+public final class Offworld implements AutoCloseable {
     private final Process child;
     private final BufferedReader output;
     private final BufferedWriter input;
     private final Gson gson = new GsonBuilder().serializeNulls().create();
 
-    public LatentSpace(String target) throws IOException {
+    public Offworld(String target) throws IOException {
+        this(target, null);
+    }
+
+    public Offworld(String target, String token) throws IOException {
         String exe = System.getenv("LATENT_CLIENT");
         if (exe == null || exe.isEmpty()) {
             Path dir = Path.of(System.getenv().getOrDefault("XDG_DATA_HOME", ""));
             if (!dir.isAbsolute()) dir = Path.of(System.getenv().getOrDefault("HOME", ""), ".local/share");
-            Path link = dir.resolve("latent-space/sdk-v1");
+            Path link = dir.resolve("offworld/sdk-v1");
             exe = link.isAbsolute() && Files.isSymbolicLink(link) && Files.isExecutable(link)
-                ? link.toString() : "LatentSpace";
+                ? link.toString() : "Offworld";
         }
-        child = new ProcessBuilder(exe, "--sdk", target)
-            .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        ProcessBuilder pb = new ProcessBuilder(exe, "--sdk", target)
+            .redirectError(ProcessBuilder.Redirect.INHERIT);
+        if (token != null) pb.environment().put("LATENT_TOKEN", token);
+        child = pb.start();
         output = child.inputReader(StandardCharsets.UTF_8);
         input = child.outputWriter(StandardCharsets.UTF_8);
     }
@@ -36,6 +42,12 @@ public final class LatentSpace implements AutoCloseable {
         JsonObject reply = JsonParser.parseString(line).getAsJsonObject();
         if (reply.has("error")) throw new IOException(reply.get("error").getAsString());
         return reply.get("result");
+    }
+
+    // Gson's JsonObject adapter rejects JsonNull before the caller can
+    // distinguish an absent account, contract or order from a bad reply.
+    private <T> T decode(JsonElement result, Class<T> type) {
+        return result.isJsonNull() ? null : gson.fromJson(result, type);
     }
 
     public void close() throws IOException {

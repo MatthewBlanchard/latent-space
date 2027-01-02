@@ -93,11 +93,11 @@ export async function connect(url, onEvent, onDisconnect = () => {}) {
         if(!v || !active.has(v.system)) continue;
         const contacts=active.get(v.system);
         const tracks={};
-        for(const [id] of contacts.slice(0,32)){
+        for(const [id] of contacts){
           const p=pilots.get(id).profile;
           if(p?.flight || p?.damage) tracks[id]=[p.flight?.body ?? arrivalBody(id),p.damage];
         }
-        map.observe("intel/"+v.system,{...v,tracks,contacts:contacts.slice(0,32),count:contacts.length});
+        map.observe("intel/"+v.system,{...v,tracks,contacts,count:contacts.length});
       }
     }
     if (message.data?.facility_definitions) definitions = message.data.facility_definitions;

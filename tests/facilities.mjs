@@ -6,7 +6,7 @@ import { connect, mergeStations } from "../examples/client.mjs";
 import { server } from "./world.mjs";
 
 const dir = mkdtempSync("target/industry-");
-const bin = "target/debug/agentic-space";
+const bin = "target/debug/offworld";
 const env = { AGENTIC_BIN: bin, AGENTIC_DATA: dir };
 const pack = (facilities) =>
   writeFileSync(dir + "/stations.json", JSON.stringify({ facilities }));

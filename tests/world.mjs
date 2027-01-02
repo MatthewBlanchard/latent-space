@@ -11,7 +11,7 @@ const ticks = Number(execFileSync("getconf", ["CLK_TCK"]));
 const clock = () => performance.now() / 1000;
 export function server(path, extra = {}) {
   const proc = spawn(
-    extra.AGENTIC_BIN ?? process.env.AGENTIC_BIN ?? "target/release/agentic-space",
+    extra.AGENTIC_BIN ?? process.env.AGENTIC_BIN ?? "target/release/offworld",
     ["serve"],
     {
       env: { ...process.env, AGENTIC_PORT: "0", ...extra, AGENTIC_DB: path },
@@ -20,11 +20,11 @@ export function server(path, extra = {}) {
   const done = once(proc, "exit");
   const lines = createInterface({ input: proc.stderr });
   lines.on("line", (line) => {
-    if (!line.startsWith("Latent Space")) console.error(line);
+    if (!line.startsWith("Offworld")) console.error(line);
   });
   const ready = Promise.race([once(lines, "line"), done]).then(([line]) => {
-    assert.match(line, /^Latent Space ws:/);
-    return line.split(" ")[2];
+    assert.match(line, /^Offworld ws:/);
+    return line.split(" ")[1];
   });
   return {
     ready,

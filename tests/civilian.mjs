@@ -12,15 +12,20 @@ const waves = Number(
   process.argv[3]?.startsWith("--") ? 1 : (process.argv[3] ?? 1),
 );
 assert.ok(Number.isSafeInteger(waves) && waves > 0);
-const platePrice = process.argv.includes("--premium") ? 1200 : 800;
+const platePrice = process.argv.includes("--premium") ? 1200 : 200;
 const baseline = process.argv.includes("--baseline");
+const liquidated = [0, 0];
+const reserve = [
+  { parts: 2, plate: 1 },
+  { parts: 1, plate: 2 },
+];
 const rate = Number(process.env.AGENTIC_BENCH_RATE ?? 1);
 const root = mkdtempSync("target/civilian-");
 const path = root + "/world.sqlite";
 const keys = Object.values(
   JSON.parse(
     execFileSync(
-      process.env.AGENTIC_BIN ?? "target/release/agentic-space",
+      process.env.AGENTIC_BIN ?? "target/release/offworld",
       ["create-shared", "north", "south"],
       { env: { ...process.env, AGENTIC_DB: path } },
     ),
@@ -45,6 +50,15 @@ function metrics() {
     writes: Number(io.match(/^write_bytes: (\d+)/m)[1]),
     size: statSync(path).size + statSync(path + "-wal").size,
   };
+}
+function verify(d) {
+  const e = d.economy;
+  const firms = Object.values(e.firms).reduce((sum, f) => sum + f.cash, 0);
+  assert.equal(
+    d.treasury + d.spent + d.reserved + e.household_cash + firms + e.exports,
+    e.opening + d.taxes + d.sales + d.issued + e.investment + e.imports,
+  );
+  assert.equal(d.procurement, d.reserved + d.spent + d.savings + d.released);
 }
 async function start() {
   host = server(path);
@@ -89,38 +103,40 @@ try {
     minCash = Infinity,
     completed = 0;
   for (let wave = 0; wave < waves; wave++) {
+    const prior = fills.length;
     await Promise.all(
       clients.map((c) =>
         operate(c, rounds, {
           wave,
           report: (event) => {
             if (event.mine) trips++;
+            if (event.liquidated) liquidated[event.pilot] += event.liquidated;
           },
         }),
       ),
     );
+    fills.splice(prior); // Count only surplus sales below, excluding partner trades.
     const review = port(first).district.consumed.parts ?? 0;
     initial ??= port(first).district;
     wallets = clients.map((c) => c.pilot(c.orgId).credits);
     stock = clients.map((c) => account(c).goods);
-    await Promise.all(clients.map((c) => offerSurplus(c, wave, platePrice)));
+    await Promise.all(
+      clients.map((c) => offerSurplus(c, wave, platePrice, reserve[c.orgId])),
+    );
     await Promise.all(
       clients.map((c) =>
         c.waitFor(
           () =>
             port(c).district.review == null &&
+            Object.keys(port(c).district.economy.pipeline).length === 0 &&
             port(c).district.consumed.parts > review,
           timeout,
         ),
       ),
     );
     const d = port(first).district;
-    assert.equal(
-      d.treasury + d.procurement,
-      25000 + d.taxes + d.sales + d.issued + d.savings,
-    );
-    if (!baseline)
-      assert.equal(d.procurement, d.reserved + d.spent + d.savings);
+
+    verify(d);
     minCash = Math.min(minCash, d.treasury);
     completed++;
     if (first.exchange(0, "Port").orders.some((o) => !o.npc)) break;
@@ -129,6 +145,7 @@ try {
     received = bytes;
   const elapsed = after.t - before.t;
   const d = port(first).district;
+
   const history = fills.slice();
   const offered = first.exchange(0, "Port").orders.filter((o) => !o.npc);
   const snapshot = clients.map((c) => ({
@@ -147,17 +164,19 @@ try {
     assert.equal(c.pilot(i).paused, false);
     assert.equal(c.pilot(i).credits, wallets[i]);
     const a = account(c);
-    assert.equal(a.goods.parts ?? 0, 0);
-    assert.equal(a.goods.plate ?? 0, 0);
+    assert.equal(a.goods.parts, reserve[i].parts);
+    assert.equal(a.goods.plate, reserve[i].plate);
     if (!baseline && !offered.length) {
       assert.deepEqual(a.orders, []);
-      assert.ok(a.credits >= stock[i].parts * 80 + stock[i].plate * platePrice);
+      assert.ok(
+        a.credits >=
+          (stock[i].parts - reserve[i].parts) * 80 +
+            (stock[i].plate - reserve[i].plate) * platePrice,
+      );
     }
     paid += a.credits;
   }
-  const sales = history.filter(
-    (t) => t.item === "plate" || (t.item === "parts" && t.price !== 100),
-  );
+  const sales = history.filter((t) => t.item === "plate" || t.item === "parts");
   if (waves === 1)
     assert.equal(
       sales.reduce((sum, t) => sum + t.price * t.units, 0),
@@ -170,15 +189,19 @@ try {
     const sold = sales
       .filter((t) => t.item === item)
       .reduce((n, t) => n + t.units, 0);
-    assert.equal(sold + remaining, completed * rounds * 3);
+    assert.equal(
+      sold +
+        remaining +
+        (item === "plate" ? liquidated[0] + liquidated[1] : 0) +
+        reserve[0][item] +
+        reserve[1][item],
+      completed * rounds * 3,
+    );
   }
-  assert.equal(
-    d.treasury + d.procurement,
-    25000 + d.taxes + d.sales + d.issued + d.savings,
-  );
+  verify(d);
   if (!baseline) {
     assert.ok(d.projects > initial.projects);
-    assert.ok(d.consumed.parts - initial.consumed.parts >= rounds * 3);
+    assert.ok(d.consumed.parts - initial.consumed.parts >= rounds * 3 - 3);
   }
   latency.sort((a, b) => a - b);
   console.log({
@@ -215,9 +238,11 @@ try {
     pending: 0,
   });
   if (!baseline) {
-    assert.equal(offered.length, 0);
-    assert.equal(completed, waves);
-    if (waves >= 20 && rounds === 4) assert.ok(d.projects > 40);
+    // Repricing may leave surplus in escrow. Every unit must still be
+    // accounted for, and a partial wave must explain why it stopped.
+    assert.ok(completed === waves || offered.length > 0);
+    assert.ok(sales.length > 0);
+    if (completed >= 20 && rounds === 4) assert.ok(d.projects > 40);
   }
 } finally {
   await stop();
