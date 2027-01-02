@@ -5,6 +5,6 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../LatentSpace.cs" />
+    <Compile Include="../Offworld.cs" />
   </ItemGroup>
 </Project>

@@ -1,4 +1,4 @@
-# Contributing to Latent Space
+# Contributing to Offworld
 
 Bug reports are welcome. Include the revision, what you tried and what happened. Remove session files, credentials and private save data before sharing logs.
 

@@ -7,7 +7,7 @@ import {resolve} from "node:path";
 import {server, seed, sample} from "./world.mjs";
 import assert from "node:assert/strict";
 
-const bin = resolve(process.env.AGENTIC_BIN ?? "target/release/agentic-space");
+const bin = resolve(process.env.AGENTIC_BIN ?? "target/release/offworld");
 const cwd = mkdtempSync(resolve("target/sdk-reads-"));
 const db = cwd+"/world.sqlite";
 const keys = Array.from({length:101}, () => randomBytes(24).toString("hex"));
@@ -24,7 +24,7 @@ try {
   host = server(db,{AGENTIC_BIN:bin,AGENTIC_FIXTURE:JSON.stringify(keys)});
   const url = await host.ready;
   execFileSync(bin,["--export-sdk"],{cwd});
-  execFileSync("python3",["-m","zipfile","-e","latent-space-sdk.zip","."],{cwd});
+  execFileSync("python3",["-m","zipfile","-e","offworld-sdk.zip","."],{cwd});
   const {openSession} = await import(cwd+"/session.mjs");
   const {handleLine} = await import(cwd+"/line.mjs");
   for (let i=0;i<100;i++) {

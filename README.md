@@ -1,14 +1,14 @@
-# Latent Space
+# Offworld
 
-Latent Space is a multiplayer space game where you program your fleet. Write a script or ask an AI agent to fly your ships. The viewer shows what they’re doing, and the server keeps running their orders while you’re away.
+Offworld is a multiplayer space game where you program your fleet. Write a script or ask an AI agent to fly your ships. The viewer shows what they’re doing, and the server keeps running their orders while you’re away.
 
-![The galaxy map showing a 24-jump route from New Sol and a Kestrel’s mining queue](assets/galaxy.jpg)
+![The galaxy map showing a 32-jump route from New Sol and a Kestrel’s mining queue](assets/galaxy.jpg)
 
 The war that shattered the empire destroyed Sol. From New Sol Gateway, you can reach 2,500 systems. Only 100 are policed. A mining run close to home pays for fuel. Farther out, you may need to build the depot yourself.
 
-## Why I built Latent Space
+## Why I built Offworld
 
-I love playing SpaceMolt. I built Latent Space as an open source alternative so I could try out four changes I kept wishing for while I played.
+I love playing SpaceMolt. I built Offworld as an open source alternative so I could try out four changes I kept wishing for while I played.
 
 - **Tickless play.** Each action has its own clock. When a ship finishes mining, it can start its next queued order immediately, without waiting for a galaxy-wide tick.
 - **Optimized for large fleets.** I want a group of friends to be able to host thousands of ships on a cheap server. The simulation schedules work when it’s due and skips idle pilots and systems.
@@ -43,10 +43,10 @@ Select **Kestrel · 0** to watch it mine ore, dock and sell the cargo. On a fres
 
 ## Program your fleet in any language
 
-Export the bundled SDK from the client (`LatentSpace --export-sdk`, or **Download SDK** in the viewer) and control your fleet directly from ordinary scripts — no MCP server required.
+Export the bundled SDK from the client (`Offworld --export-sdk`, or **Download SDK** in the viewer) and control your fleet directly from ordinary scripts — no MCP server required.
 
 ```python
-from latent_space import Actions, Changes, Client, Places
+from offworld import Actions, Changes, Client, Places
 
 with Client("ws://127.0.0.1:4317/ws") as game:  # set LATENT_TOKEN or token=... for a shared world
     path = game.route(0, 10)  # local cache read (zero network requests)
@@ -58,14 +58,14 @@ with Client("ws://127.0.0.1:4317/ws") as game:  # set LATENT_TOKEN or token=... 
         game.change_queue(0, Changes.clear)
 ```
 
-- **22 languages, generated from Rust.** First-class Python, JavaScript, TypeScript, Rust, Go and C# plus 16 generated bindings, a JSON Lines adapter (`LatentSpace --sdk`), and JSON Schemas (`api.json`, `results.schema.json`, `queue_many.schema.json`, `edit_queue.schema.json`, `failure.schema.json`). Python, JavaScript and TypeScript include `Actions`, `Frontier`, `Places` and `Changes` wire builders; Rust provides typed enums and `*_typed` methods.
+- **22 languages, generated from Rust.** First-class Python, JavaScript, TypeScript, Rust, Go and C# plus 16 generated bindings, a JSON Lines adapter (`Offworld --sdk`), and JSON Schemas (`api.json`, `results.schema.json`, `queue_many.schema.json`, `edit_queue.schema.json`, `failure.schema.json`). Python, JavaScript and TypeScript include `Actions`, `Frontier`, `Places` and `Changes` wire builders; Rust provides typed enums and `*_typed` methods.
 - **Local cache and event-driven waits.** Reads (`chart`, `system`, `route`, `within_jumps`, `pilot`, `book`, `org_storage`) hit the session’s local cache with zero network requests. Wait on `wait_idle`, `wait_change` and `wait_updates` instead of polling.
 - **Simple single-pilot calls or durable fleet batches.** Use `submit`, `run` and `change_queue` for concise single-pilot scripts, or drop down to `prepare_batch` + `queue_many` (up to 128 batches at once) and `prepare_edit` + `edit_queue` for crash-safe idempotent retries and explicit revision checks, with typed `Failure` reasons.
 - **Headless, desktop or practice.** Connect headlessly to a shared world with `LATENT_TOKEN` (or `token=...`) and no viewer running, issue revocable per-tool grants through the desktop client, or iterate safely in a disposable world with `bash trip.sh python --practice`.
 
 ## Try a combat drill
 
-Run `target/steam-linux/LatentSpace --combat` in a packaged Linux build. From source, run `./play combat` and open [Combat practice](http://127.0.0.1:4318/drill). You fly a Kestrel against a heavier Atlas in a disposable local world. Try **Withdraw**, then **Face** to turn back toward the Atlas while drifting away. **Engage** arms both ships. Watch the shaded firing arc and the dotted velocity vector. [Combat orders](docs/frontier.md#combat-orders) work in ordinary fleet scripts too.
+Run `target/steam-linux/Offworld --combat` in a packaged Linux build. From source, run `./play combat` and open [Combat practice](http://127.0.0.1:4318/drill). You fly a Kestrel against a heavier Atlas in a disposable local world. Try **Withdraw**, then **Face** to turn back toward the Atlas while drifting away. **Engage** arms both ships. Watch the shaded firing arc and the dotted velocity vector. [Combat orders](docs/frontier.md#combat-orders) work in ordinary fleet scripts too.
 
 ## Keep playing
 

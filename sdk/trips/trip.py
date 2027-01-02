@@ -1,5 +1,5 @@
 import sys
-from latent_space import Client
+from offworld import Client
 
 with Client(sys.argv[1]) as game:
     pilot = game.pilot(0)

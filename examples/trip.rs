@@ -1,5 +1,5 @@
-use agentic_space::STARTER_TRIP;
-use agentic_space::wire;
+use offworld::STARTER_TRIP;
+use offworld::wire;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tungstenite::{Message, connect};
@@ -34,7 +34,7 @@ fn main() -> Result<()> {
         if pilot["pending"] == 0 {
             println!(
                 "{} credits, {} ore aboard",
-                agentic_space::catalog::format_credits(pilot["credits"].as_u64().unwrap()),
+                offworld::catalog::format_credits(pilot["credits"].as_u64().unwrap()),
                 pilot["ore"]
             );
             break;

@@ -11,11 +11,11 @@ import { encode } from "../examples/wire.mjs";
 import { manager } from "./grants.mjs";
 import { server } from "./world.mjs";
 
-const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/LatentSpace");
+const bin = resolve(process.env.AGENTIC_BIN ?? "target/steam-linux/Offworld");
 const cwd = mkdtempSync(resolve("target/sdk-feed-"));
 const keys = Array.from({length:101}, () => randomBytes(32).toString("hex"));
 const host = server(cwd+"/db.sqlite", {
-  AGENTIC_BIN:process.env.FLEET_BIN ?? "target/debug/agentic-space",
+  AGENTIC_BIN:process.env.FLEET_BIN ?? "target/debug/offworld",
   AGENTIC_FIXTURE:JSON.stringify(keys)
 });
 const children = [];
@@ -29,7 +29,7 @@ function launch(args, env={}) {
 async function connect(org) {
   const app = launch(["--headless"],{LATENT_WS:await host.ready,LATENT_TOKEN:keys[org]});
   const [line] = await once(createInterface({input:app.stderr}),"line");
-  const {viewer} = JSON.parse(readFileSync(line.split(" ")[3]));
+  const {viewer} = JSON.parse(readFileSync(line.split(" ")[2]));
   const grant = await manager(viewer).create("Observer",{mode:"observe"});
   const tool = launch(["--sdk",grant.path]);
   const output = createInterface({input:tool.stdout})[Symbol.asyncIterator]();

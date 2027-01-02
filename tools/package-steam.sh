@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 export LATENT_STEAM_SDK="$(realpath "$LATENT_STEAM_SDK")"
 test -s "$LATENT_STEAM_SDK/redistributable_bin/linux64/libsteam_api.so"
 unset LATENT_STEAM_PUBLISHER_KEY
-cargo build --release --locked --features steam-client --bin agentic-space
+cargo build --release --locked --features steam-client --bin offworld
 out="${CARGO_TARGET_DIR:-target}"
-install -Dm755 "$out/release/agentic-space" "$out/steam-depot/LatentSpace"
-echo "$out/steam-depot/LatentSpace"
+install -Dm755 "$out/release/offworld" "$out/steam-depot/Offworld"
+echo "$out/steam-depot/Offworld"

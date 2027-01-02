@@ -11,7 +11,7 @@ import { connect } from "../examples/client.mjs";
 const dir = await mkdtemp(join(tmpdir(), "agentic-data-"));
 const db = join(dir, "world.sqlite");
 async function serve(run) {
-  const proc = spawn("target/debug/agentic-space", ["serve"], {
+  const proc = spawn("target/debug/offworld", ["serve"], {
     env: { ...process.env, AGENTIC_PORT: "0", AGENTIC_DB: db, AGENTIC_DATA: dir },
   });
   const stopped = once(proc, "exit");
@@ -19,8 +19,8 @@ async function serve(run) {
   const timer = setTimeout(() => proc.kill("SIGKILL"), 15000);
   try {
     const [line] = await Promise.race([once(lines, "line"), stopped]);
-    assert.match(line, /^Latent Space ws:/);
-    await run(line.split(" ")[2]);
+    assert.match(line, /^Offworld ws:/);
+    await run(line.split(" ")[1]);
   } finally {
     clearTimeout(timer);
     proc.kill("SIGKILL");

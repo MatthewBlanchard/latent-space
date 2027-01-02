@@ -15,7 +15,7 @@ pub fn directory() -> Option<PathBuf> {
     };
     let root =
         absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|h| h.join(".local/share")))?;
-    Some(root.join("latent-space"))
+    Some(root.join("offworld"))
 }
 
 pub fn register() -> io::Result<()> {
