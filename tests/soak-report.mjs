@@ -155,6 +155,9 @@ function finalReport() {
     peakPending: end.peak,
     peakEndOfWaveBatches: peakBacklog,
     cpuSeconds: end.cpu,
+    controllerCpuSeconds: end.controllerCpu,
+    admissionControllerCpuSeconds: lines.every(w => w.admissionCpu !== undefined)
+      ? lines.map(w => w.admissionCpu) : undefined,
     peakMiB: end.peakMiB,
     processWrites: end.written,
     writeSyscallBytes: end.writeChars,

@@ -101,7 +101,20 @@ export function reader(buffer) {
   }
   function number() {
     // Most field IDs, collection sizes and string lengths fit in one byte.
-    if (bytes[p] < 128) return bytes[p++];
+    const first = bytes[p];
+    if (first < 128) return bytes[p++];
+    const second = bytes[p + 1];
+    if (second < 128) {
+      if (!second) throw Error("Invalid integer");
+      p += 2;
+      return (first & 127) | (second << 7);
+    }
+    const third = bytes[p + 2];
+    if (third < 128) {
+      if (!third) throw Error("Invalid integer");
+      p += 3;
+      return (first & 127) | ((second & 127) << 7) | (third << 14);
+    }
     let n = 0;
     for (let i = 0; i < 10; i++) {
       const b = byte();

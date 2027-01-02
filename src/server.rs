@@ -49,15 +49,23 @@ struct Server {
 }
 type App = Arc<Server>;
 
-// Start with a short window for a lone fleet. Only extend the window when
-// requests arrive together. All limits run from the oldest queued request.
-fn admission_window(pilots: usize) -> Duration {
-    Duration::from_millis(match pilots {
-        0..=99 => 0,
-        100..=199 => 3,
-        200..=499 => 10,
-        _ => 21,
-    })
+// Keep small commands responsive and let adjacent fleets share a commit.
+// Once half full, close after a short lull. A fixed cutoff can leave a
+// trailing fleet blocked behind indexing thousands of accepted orders.
+// The oldest enqueue time caps every wait, including a carried request.
+fn admission_deadline(
+    pilots: usize,
+    first: tokio::time::Instant,
+    last: tokio::time::Instant,
+) -> tokio::time::Instant {
+    let ms = Duration::from_millis;
+    match pilots {
+        0..=99 => first,
+        100..=199 => first + ms(3),
+        200..=499 => first + ms(10),
+        n if n < COMMIT_LIMIT / 2 => first + ms(21),
+        _ => (last + ms(4)).clamp(first + ms(10), first + ms(28)),
+    }
 }
 
 impl Server {
@@ -88,9 +96,10 @@ impl Server {
         } {
             replies.push((first.len(), reply));
             batches.extend(first);
+            let mut last = arrived;
             // Time spent behind an earlier commit counts toward the batching window.
             loop {
-                let deadline = arrived + admission_window(batches.len());
+                let deadline = admission_deadline(batches.len(), arrived, last);
                 let (more, reply, received) = match rx.try_recv() {
                     Ok(pair) => pair,
                     Err(_)
@@ -112,6 +121,7 @@ impl Server {
                 }
                 replies.push((more.len(), reply));
                 batches.extend(more);
+                last = last.max(received);
             }
             let result = self.access(|s| {
                 s.submit_with_receipts(self.now(), &batches, |results| {
@@ -235,9 +245,14 @@ fn envelope(kind: &str, id: Option<&Value>) -> Vec<u8> {
     out
 }
 fn submissions(out: Vec<u8>, results: Vec<EncodedSubmission>) -> Vec<u8> {
-    encode_submissions(out, results, false)
+    encode_submissions(out, results, false, false)
 }
-fn encode_submissions(mut out: Vec<u8>, results: Vec<EncodedSubmission>, compact: bool) -> Vec<u8> {
+fn encode_submissions(
+    mut out: Vec<u8>,
+    results: Vec<EncodedSubmission>,
+    compact: bool,
+    plan_ids: bool,
+) -> Vec<u8> {
     let mut previous = None;
     out.push(8);
     wire::number(&mut out, results.len() as u64);
@@ -252,10 +267,18 @@ fn encode_submissions(mut out: Vec<u8>, results: Vec<EncodedSubmission>, compact
                 let prior = previous.take();
                 previous = next;
                 if let (Some(current), Some(last)) = (&previous, &prior)
-                    && current.follows(last)
+                    && current.follows_except_request(last)
                 {
-                    out.push(0);
-                    continue;
+                    if current.request == last.request {
+                        out.push(0);
+                        continue;
+                    }
+                    if plan_ids {
+                        wire::object(&mut out, 1);
+                        wire::key(&mut out, "accepted");
+                        out.extend_from_slice(current.request);
+                        continue;
+                    }
                 }
                 wire::object(&mut out, 1);
                 wire::key(&mut out, "accepted");
@@ -495,8 +518,26 @@ pub fn drill(ready: Option<std::sync::mpsc::Sender<String>>) -> Result<()> {
     serve(None, ready, None, true)
 }
 
-#[tokio::main]
-async fn serve(
+fn serve(
+    local_save: Option<String>,
+    ready: Option<std::sync::mpsc::Sender<String>>,
+    shutdown: Option<oneshot::Receiver<()>>,
+    drill: bool,
+) -> Result<()> {
+    // Socket tasks fan out together on commit. Limit wakeup contention
+    // with the writer and simulation pool, respecting an operator override.
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        let available = std::thread::available_parallelism().map_or(1, usize::from);
+        runtime.worker_threads(available.min(2));
+    }
+    runtime
+        .enable_all()
+        .build()?
+        .block_on(serve_world(local_save, ready, shutdown, drill))
+}
+
+async fn serve_world(
     local_save: Option<String>,
     ready: Option<std::sync::mpsc::Sender<String>>,
     shutdown: Option<oneshot::Receiver<()>>,
@@ -692,6 +733,22 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fleet_deadline_uses_a_bounded_quiet_period() {
+        let first = tokio::time::Instant::now();
+        let ms = Duration::from_millis;
+        let deadline =
+            |pilots, elapsed| admission_deadline(pilots, first, first + ms(elapsed)) - first;
+        for (pilots, wait) in [(1, 0), (100, 3), (200, 10), (500, 21), (4999, 21)] {
+            assert_eq!(deadline(pilots, 25), ms(wait));
+        }
+        assert_eq!(deadline(5000, 2), ms(10));
+        assert_eq!(deadline(6000, 11), ms(15));
+        assert_eq!(deadline(9000, 20), ms(24));
+        assert_eq!(deadline(9900, 26), ms(28));
+        assert_eq!(deadline(9900, 100), ms(28));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn waking_the_timer_does_not_lose_or_duplicate_a_deadline() -> Result<()> {

@@ -1829,6 +1829,188 @@ Paced receipt latency still missed the target in one of two waves for every buil
 
 Five additional 10,000-pilot synchronized SIGKILL trials on the updated build each left a pending admission log. All 50,000 retries returned their original receipts after restart. Their p95 values were 32.30, 27.19, 31.13, 44.66 and 43.42 ms. Process termination does not simulate a host power failure.
 
+### SDK admission and market updates
+
+The mixed benchmark runs 100 independent SDK connections and the TLS relay on the same Node event loop. Its end-to-end receipt timer includes decoding and dispatch on that thread. On the ongoing SSD run of `b5610fd`, sampling the controller's Linux wait channel during the first 1.2 seconds of waves 7–15 found intervals above 100 ms with no reported sleep in all three waves that missed 50 ms p95. The six faster waves showed shorter intervals. This includes time runnable but waiting for CPU. It does not attribute all delays to the SDK. In a different wave, the game writer spent about 212 ms waiting on the filesystem across that window, with a receipt p95 of 91.86 ms.
+
+A Node CPU profile during admission pointed to wire decoding and order-book updates. The updated SDK handles two- and three-byte integers directly and avoids constructing an order index for four or fewer changes. It still copies the order array before applying changes so previously returned views remain stable. An offline replay of 5,176 captured WebSocket payloads through both SDKs produced matching digests over 40,217 JSON-serialized frames.
+
+The following runs used the same release server from `b5610fd`, 10,000 pilots, 100 subscribed clients and two real-time waves apiece. Use the two-wave commands above with `AGENTIC_BIN` pointing to that release and the current benchmark script in both checkouts. Only the files in `examples/` differ. Run paced TLS traffic first, then synchronized WebSocket traffic, then repeat paced in reverse build order. The tests used tmpfs to keep the SSD dedicated to the separate 24-hour run. CPU was shared. No physical write projection can be inferred from these tests.
+
+Admission CPU is the controller's process CPU time from scheduling the first submission until all its replies have been checked, summed across waves. Controller total includes the SDKs, the load generator, verification in the measured interval and the TLS relay where used. Peak memory, write system call bytes and database plus WAL growth refer to the server. Traffic is application payload.
+
+| Run | Wall s | Admission CPU s | Controller CPU s | Server CPU s | Peak MiB | wchar MB | Growth MB | In MB | Out MB | Receipt p95 / p99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| Paced baseline | 163.06 | 1.762 | 35.2 | 14.69 | 112.8 | 168.446 | 20.458 | 0.203 | 35.823 | 49.14 / 63.85, 60.14 / 68.32 |
+| Paced updated | 163.09 | 1.659 | 35.5 | 15.76 | 110.6 | 169.293 | 20.55 | 0.203 | 35.865 | 34.27 / 36.66, 33.26 / 36.99 |
+| Burst baseline | 161.32 | 0.094 | 14.16 | 5.8 | 135.8 | 121.675 | 19.955 | 0.203 | 26.551 | 43.98 / 47.11, 29.72 / 31.67 |
+| Burst updated | 161.34 | 0.096 | 13.28 | 5.79 | 133.7 | 122.295 | 20.205 | 0.203 | 26.479 | 34.25 / 35.33, 38.44 / 40.72 |
+| Repeat updated | 163.11 | 1.64 | 33.16 | 15.45 | 111.1 | 165.055 | 17.203 | 0.203 | 35.723 | 46.51 / 51.35, 41.05 / 51.1 |
+| Repeat baseline | 163.12 | 1.735 | 33.7 | 15.28 | 110.4 | 166.89 | 20.484 | 0.203 | 36.101 | 42.67 / 53.05, 45.15 / 48.38 |
+
+Paced admission CPU fell from 3.50 to 3.30 seconds across four waves. Total paced controller CPU was nearly unchanged. Paced server CPU increased from 29.97 to 31.21 seconds despite using the same server executable. The repeat did not reproduce the first pair’s full latency gain. The updated SDK met the receipt target in all six short waves. This does not verify sustained latency on disk. All end backlogs were zero. Every run passed its restart audit with the same counts by activity.
+
+| Activity | Total | Paced baseline/s | Paced updated/s | Burst baseline/s | Burst updated/s | Repeat updated/s | Repeat baseline/s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Build | 8000 | 49.06 | 49.05 | 49.59 | 49.59 | 49.05 | 49.04 |
+| Deposit | 35664 | 218.71 | 218.68 | 221.07 | 221.05 | 218.65 | 218.64 |
+| Dock | 71832 | 440.51 | 440.45 | 445.26 | 445.23 | 440.38 | 440.37 |
+| Fly | 107832 | 661.28 | 661.19 | 668.42 | 668.37 | 661.09 | 661.06 |
+| Gather | 71328 | 437.42 | 437.36 | 442.14 | 442.11 | 437.29 | 437.28 |
+| Jump | 336 | 2.06 | 2.06 | 2.08 | 2.08 | 2.06 | 2.06 |
+| Limit | 8000 | 49.06 | 49.05 | 49.59 | 49.59 | 49.05 | 49.04 |
+| Refuel | 18000 | 110.39 | 110.37 | 111.58 | 111.57 | 110.35 | 110.35 |
+| RepairHull | 168 | 1.03 | 1.03 | 1.04 | 1.04 | 1.03 | 1.03 |
+| Target | 336 | 2.06 | 2.06 | 2.08 | 2.08 | 2.06 | 2.06 |
+| Undock | 71832 | 440.51 | 440.45 | 445.26 | 445.23 | 440.38 | 440.37 |
+| WaitForIndustry | 8000 | 49.06 | 49.05 | 49.59 | 49.59 | 49.05 | 49.04 |
+| weapon | 168 | 1.03 | 1.03 | 1.04 | 1.04 | 1.03 | 1.03 |
+
+### Distinct request IDs on direct fleet connections
+
+The direct JavaScript fleet client now negotiates `plans_v2`. A run can
+carry a list of IDs for pilots using the same action array. The server
+can return just the changed ID for otherwise consecutive acceptances.
+Every pilot retains a separate retry key, validation and ownership checks.
+Older direct connections and the desktop bridge keep their original formats.
+Separate arrays containing equal actions still use the regular request.
+
+With the same updated client, compare release servers built from f8b8d2b
+and this branch. The former advertises only v1. Run each command with
+`AGENTIC_BIN` pointing to the server under test.
+
+```sh
+export REQUEST_IDS=unique
+for i in 1 2 3; do WAVES=1 node tests/soak.mjs 10000 --crash; done
+SPREAD_MS=1000 WAVES=2 bash tests/soak-tls.sh 10000
+```
+
+Each real-time TLS run used 10,000 pilots, 100 Orgs and 100 subscribed
+connections. Both recovered 20,000 receipt rows and verified world state
+after restart with zero end-of-wave backlog.
+
+| Server | Wall / server CPU s | Server peak MiB | Controller / admission CPU s | Write calls / growth MB | In / out MB | Outbound TLS MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v1 | 163.11 / 15.66 | 124.50 | 33.27 / 1.735 | 168.25 / 20.60 | 5.350 / 36.717 | 41.211 | 38.73 / 46.59, 51.04 / 60.58 |
+| v2 | 163.16 / 15.20 | 112.18 | 32.78 / 1.710 | 170.56 / 20.61 | 0.879 / 36.688 | 41.192 | 41.13 / 48.58, 38.61 / 64.13 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| v1 | 49.05 | 440.38 | 661.09 | 2.06 | 437.29 | 1.03 | 218.65 | 110.35 |
+| v2 | 49.03 | 440.25 | 660.88 | 2.06 | 437.16 | 1.03 | 218.58 | 110.32 |
+
+Synchronized SIGKILL tests measured p95 of 85.58, 77.66 and 65.55 ms with
+v1 and 33.35, 34.04 and **69.58 ms** with v2. Each run recovered 10,000
+exact replies. The first two v2 kills caught indexing in progress. The
+third missed 50 ms. The paced v2 p99 also exceeded 50 ms in wave two.
+The reduced request size has little effect on outbound transfer.
+
+These are short tmpfs runs. Physical writes were zero. Write calls include
+non-file bytes and growth includes WAL. The machine shared CPU with the
+SSD soak and some compilation during v2. Allocation counts, WAN overhead,
+sustained SSD latency and real VPS costs remain unmeasured here.
+
+### Burst timing and socket worker count
+
+The original writer waited up to 21 ms once a group reached 500 pilots.
+When a trailing request missed that cutoff it could wait for thousands of
+orders to finish indexing. Once the group is half full the new writer waits
+for a 4 ms lull, bounded between 10 and 28 ms from the **oldest** enqueue.
+A full group proceeds immediately. Smaller groups retain the original
+limits. A request carried across a commit keeps its original arrival time.
+
+The direct server defaults to at most two Tokio socket workers. The main
+writer and the simulation pool keep their existing roles. Set
+`TOKIO_WORKER_THREADS` to override the socket worker count. The comparison
+host exposes 16 logical CPUs and shared CPU with an older SSD soak.
+
+Use the same harness with release fleet-bench servers on tmpfs. Compare
+155f4dd with the new deadline using 16 socket workers, alternating order
+per pair. Run 10 pairs with distinct IDs for each 10,000-pilot arrival
+pattern, six pairs for each smaller fleet and six with shared IDs at
+10,000 pilots. Each subscribed connection controls 100 pilots.
+
+```sh
+export WAVES=1 TOKIO_WORKER_THREADS=16
+for pilots in 5000 9000 10000; do
+  REQUEST_IDS=unique node tests/soak.mjs "$pilots" --crash
+done
+REQUEST_IDS=unique SPREAD_MS=26 node tests/soak.mjs 10000 --crash
+REQUEST_IDS=shared node tests/soak.mjs 10000 --crash
+```
+
+| Pilots and arrivals | Pairs | Median receipt p95 ms, old / new | Worst p95 ms, old / new | Runs at or above 50 ms, old / new |
+| --- | ---: | ---: | ---: | ---: |
+| 5,000 simultaneous | 6 | 35.92 / 22.78 | 41.34 / 28.69 | 0 / 0 |
+| 9,000 simultaneous | 6 | 47.36 / 38.69 | 70.90 / 63.48 | 2 / 1 |
+| 10,000 simultaneous | 10 | 37.48 / 35.04 | 63.32 / 63.97 | 3 / 2 |
+| 10,000 over 26 ms | 10 | 60.05 / 44.97 | 73.32 / 57.61 | 8 / 2 |
+| 10,000 simultaneous, shared IDs | 6 | 32.33 / 32.45 | 36.27 / 42.52 | 0 / 0 |
+
+Each build returned all 344,000 original receipts after forced restarts.
+Multiple writer timestamps occurred in nine baseline and two updated runs.
+Equal timestamps can hide separate commits. Total measured admission wall
+time fell from 2.163 to 1.761 s, server CPU from 2.87 to 2.80 s, and
+controller CPU from 3.53 to 3.16 s. Peak server RSS rose from 60.8 to
+61.8 MiB. Inbound payload was 13.11 MB on both, outbound 11.97 and
+11.27 MB. The kills caught 30 and 36 pending admission logs respectively.
+Write calls before kill totaled 33.26 and 18.19 MB. These stop at different
+stages of indexing and exclude recovery. Only complete waves can compare
+total writes.
+
+Repeat the 10,000-pilot distinct-ID crash tests on the revised deadline
+with 2, 4 and 16 socket workers, eight repetitions per spread and worker
+count. The CPU sample uses Linux process ticks and is coarse for short
+bursts.
+
+| Workers | Total wall / server CPU s | Peak MiB | Median p95 ms, simultaneous / 26 ms | Worst p95 ms, simultaneous / 26 ms | Misses in 16 runs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 16 | 0.847 / 1.46 | 59.6 | 40.34 / 42.60 | 60.51 / 51.68 | 4 |
+| 4 | 0.756 / 0.72 | 59.1 | 31.86 / 40.79 | 65.31 / 48.13 | 1 |
+| 2 | 0.781 / 0.66 | 60.0 | 29.04 / 38.31 | 43.65 / 51.88 | 1 |
+
+All 480,000 retries matched. Two workers had the lowest server CPU and
+median p95 in both arrival patterns. One staggered burst still missed.
+
+For complete waves, run the baseline with 16 workers and the new deadline
+with 2. The tests used the explicit runtime override before making two
+workers the default. Both versions used identical clients and seeds.
+
+```sh
+export REQUEST_IDS=unique WAVES=2
+SPREAD_MS=1000 bash tests/soak-tls.sh 10000
+SPREAD_MS=0 node tests/soak.mjs 10000
+```
+
+| Mode | Wall / server CPU s | Peak MiB | Controller / admission CPU s | Write calls / DB and WAL growth MB | In / out MB | Receipt p95 / p99 ms by wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TLS paced baseline | 163.16 / 15.12 | 113.0 | 33.52 / 1.591 | 169.86 / 20.69 | 0.879 / 36.69 | 44.61 / 67.18, 36.04 / 45.28 |
+| TLS paced updated | 163.15 / 12.60 | 108.8 | 31.62 / 1.407 | 170.55 / 20.69 | 0.879 / 36.56 | 34.13 / 42.14, 30.89 / 35.38 |
+| Burst baseline | 161.29 / 5.76 | 140.7 | 13.29 / 0.161 | 124.04 / 20.01 | 0.879 / 27.34 | 37.00 / 39.56, 32.73 / 36.43 |
+| Burst updated | 161.32 / 4.92 | 132.1 | 12.96 / 0.109 | 124.18 / 19.90 | 0.879 / 27.25 | 41.32 / 42.35, 33.10 / 33.27 |
+
+| Activities per second | Limit, Build, WaitForIndustry each | Undock, Dock each | Fly | Jump, Target each | Gather | Weapon, RepairHull each | Deposit | Refuel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TLS paced baseline | 49.03 | 440.26 | 660.91 | 2.06 | 437.17 | 1.03 | 218.59 | 110.32 |
+| TLS paced updated | 49.03 | 440.28 | 660.94 | 2.06 | 437.19 | 1.03 | 218.60 | 110.33 |
+| Burst baseline | 49.60 | 445.36 | 668.56 | 2.08 | 442.24 | 1.04 | 221.12 | 111.60 |
+| Burst updated | 49.59 | 445.27 | 668.42 | 2.08 | 442.14 | 1.04 | 221.07 | 111.58 |
+
+Every run completed 401,496 activities, ended each wave with zero backlog
+and verified 20,000 receipts and world state after restart. Paced outbound
+TLS bytes fell from 41.21 to 41.06 MB. Server CPU fell 17% paced and 15%
+synchronized. Worst synchronized p95 rose by 4.32 ms. Write calls include
+non-file bytes and rose 0.4% paced and 0.1% synchronized. Physical writes
+were zero on tmpfs. These short runs do not establish sustained SSD latency,
+physical write savings, WAN overhead or VPS cost.
+
+A final release check without a worker override ran ten simultaneous and
+ten 26 ms crash tests with unique IDs. All 200,000 retries matched, 19 kills
+caught a pending log, and 18 runs passed. Simultaneous median and worst p95
+were 30.20 and 60.88 ms. Two simultaneous runs missed, with one split
+across writer timestamps after client dispatch took 34.63 ms. The staggered
+runs measured 37.44 and 44.46 ms respectively.
+
 ## Typed SDK and local fleet reads
 
 Use Node 24 on Linux. Build each revision with `cargo build --release --locked --features desktop,fleet-bench` in a separate checkout on the same filesystem. Use each checkout's own JavaScript clients. The baseline is `cb2280e`. These local single samples use full SQLite durability, 100 Orgs, 100 subscribed connections and 100 pilots per Org. Other development work shared the host. Compare the workloads separately.

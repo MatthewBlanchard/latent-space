@@ -51,6 +51,22 @@ deliver({ready:true, orgId:0, generation:"one"});
 deliver(second[0]); deliver(second[0]);
 assert.equal(client.exchange(7,"Port").orders.length,0);
 assert.equal(client.exchange(7,"Port").history.length,2);
+// Exercise both lookup strategies and a later update to a swapped-in order.
+const put = (id, units = 1) => [id, "ore", false, 7, units, false];
+const change = (version, changes) => deliver({
+  feed: "public", version, key, value: { changes, trades: [] },
+});
+change(130, [put(1), put(2), put(3), put(4), put(5)]);
+const before = client.exchange(7, "Port");
+change(131, [[2], put(5, 4), [1], put(6)]);
+const after = client.exchange(7, "Port");
+assert.deepEqual(after.orders.map(o => [o.id, o.units]), [[4,1],[5,4],[3,1],[6,1]]);
+assert.deepEqual(before.orders.map(o => [o.id, o.units]), [[1,1],[2,1],[3,1],[4,1],[5,1]]);
+change(132, [[4], put(6, 9), [3], put(7), put(8)]);
+assert.deepEqual(client.exchange(7, "Port").orders.map(o => o.id), [6,5,7,8]);
+assert.equal(client.exchange(7, "Port").orders[0].units, 9);
+change(133, [[999]]);
+assert.equal(client.fresh, false);
 client.close();
 console.log("PASS market codec, truncation, atomic recovery and replay deduplication");
 

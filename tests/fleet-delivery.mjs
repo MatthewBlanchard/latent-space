@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once, on } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
-import { packetReader } from "../examples/fleet.mjs";
-import { encode } from "../examples/wire.mjs";
+import { fleet, packetReader } from "../examples/fleet.mjs";
+import { decode, encode } from "../examples/wire.mjs";
 import { server } from "./world.mjs";
 
 const keys = Array.from({ length: 101 }, () => randomBytes(24).toString("hex"));
@@ -79,9 +79,56 @@ try {
   plain.ws.send(encode({ batches: [0, 1].map(pilot =>
     ({ pilot, actions: ["Undock"], request_id: "plans" })) }));
   assert.deepEqual((await plain.read(rows => rows.at(-1)?.results)).rows.at(-1), result);
+  const distinct = await connect({ ...hello, plans_v1: true, plans_v2: true });
+  assert.equal((await distinct.read(ready)).rows.at(-1).plans_v2, true);
+  const many = ids => [[["Undock"], 0, 2, ids]];
+  const ids = ["a", "b"];
+  assert.equal((await request(plans, many(ids))).error, "invalid fleet batch");
+  for (const bad of [[], ids.slice(0, 1), [...ids, "c"], ["a", null]])
+    assert.equal((await request(distinct, many(bad))).error, "invalid fleet batch");
+  const each = await request(distinct, many(ids));
+  assert.deepEqual(each.results.map(r => r.accepted.request_id), ids);
+  assert.deepEqual(each.results.map(r => r.accepted.pilot), [0, 1]);
+  plain.ws.send(encode({ batches: ids.map((request_id, i) =>
+    ({ pilot: i, actions: ["Undock"], request_id })) }));
+  assert.deepEqual((await plain.read(rows => rows.at(-1)?.results)).rows.at(-1), each);
   console.log("PASS independent, compressed and replayed fleet records agree");
 } finally {
   for (const ws of sockets) ws.close();
   await host.stop();
   rmSync(root, { recursive: true, force: true });
+}
+
+// Capture the client request and check expansion independently of the server.
+for (const version of [1, 2]) {
+  let socket, sent;
+  const client = fleet("", "test", {
+    open() {
+      socket = { send(raw) { sent = decode(raw); }, close() {} };
+      queueMicrotask(() => socket.onopen());
+      return socket;
+    }
+  });
+  await Promise.resolve();
+  assert.equal(sent.plans_v2, true);
+  const deliver = frame => socket.onmessage({ data: encode(frame).buffer });
+  deliver({ ready: true, orgId: 0, plans_v1: true, plans_v2: version === 2 });
+  await client.ready;
+  const actions = ["Undock"];
+  const ids = ["same", "same", "new", "other"];
+  const reply = client.queueMany(ids.map((request_id, pilot) => ({ pilot, request_id, actions })));
+  if (version === 1) {
+    assert.deepEqual(sent.runs, [[actions, 0, 2, "same"], [actions, 2, 1, "new"], [actions, 3, 1, "other"]]);
+    deliver({ results: ids.map(() => "conflict") });
+    assert.deepEqual(await reply, ids.map(() => "conflict"));
+  } else {
+    assert.deepEqual(sent.runs, [[actions, 0, 4, ids]]);
+    const first = { pilot: 0, request_id: "same", actions, cursor: 8, at_ms: 1, first_id: 0, revision: 1, type: "accepted" };
+    deliver({ results: [{ accepted: first }, null, { accepted: "new" }, { accepted: "other" }] });
+    const results = await reply;
+    results[0].accepted.actions.push("Dock");
+    for (let i = 1; i < ids.length; i++)
+      assert.deepEqual(results[i].accepted, { ...first, cursor: 8 + i, pilot: i, request_id: ids[i] });
+  }
+  client.close();
 }
