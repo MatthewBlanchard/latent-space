@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Offworld — A programmable space MMO</title>
+  <meta
+    name="description"
+    content="Start with one pilot at New Sol. Write the code that commands a fleet across 2,500 star systems in Offworld, an open-source space MMO."
+  />
+  <link rel="icon" href="mark.svg" />
+  <link rel="stylesheet" href="style.css" />
+  <body>
+    <canvas aria-hidden="true"></canvas>
+    <header>
+      <img src="mark.svg" width="44" alt="Offworld" />
+      <nav>
+        <a
+          href="https://github.com/MatthewBlanchard/latent-space/blob/main/docs/guide.md"
+          >Player guide</a
+        ><a
+          href="https://github.com/MatthewBlanchard/latent-space/blob/main/viewer/sdk.md"
+          >SDK docs</a
+        ><a href="https://github.com/MatthewBlanchard/latent-space">GitHub ↗</a>
+      </nav>
+    </header>
+    <main>
+      <div class="status"><i></i>In development</div>
+      <h1>Offworld</h1>
+      <p>
+        A programmable space MMO. Start with one pilot, build an interstellar
+        economy, and write the code that commands your fleet.
+      </p>
+      <section>
+        <button class="primary" id="signup">
+          Sign up for updates <span>→</span>
+        </button>
+        <button id="discord">
+          <svg
+            width="21"
+            viewBox="0 0 24 19"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path
+              d="M5 2 9 .6l.8 1.6q2.2-.4 4.4 0L15 .6 19 2q4 5 4 13l-5.5 3-1.3-2 2.2-1.3-.5-.5q-6 2.7-12 0l-.5.5L8 16l-1.4 2L1 15Q1 7 5 2M10 10a2 2.4 0 1 0-4 0 2 2.4 0 1 0 4 0m8 0a2 2.4 0 1 0-4 0 2 2.4 0 1 0 4 0"
+              fill-rule="evenodd"
+            /></svg
+          >Discord
+        </button>
+      </section>
+    </main>
+    <footer>
+      <a
+        href="https://github.com/MatthewBlanchard/latent-space/blob/main/docs/guide.md#play-with-separate-orgs"
+        >Host your own ↗</a
+      ><button id="motion" hidden>Pause animation</button>
+    </footer>
+    <dialog aria-labelledby="heading">
+      <form method="dialog"><button aria-label="Close">×</button></form>
+      <h2 id="heading"></h2>
+      <p id="info"></p>
+      <a class="primary" id="action"></a>
+    </dialog>
+    <script type="module" src="site.js"></script>
+  </body>
+</html>
