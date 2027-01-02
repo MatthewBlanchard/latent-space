@@ -1,0 +1,205 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #05080c;
+  color: #f5f6f7;
+  font:
+    500 15px system-ui,
+    sans-serif;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  padding: 0 5vw;
+}
+canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+  background: center/cover url(fallback.webp);
+}
+header,
+nav,
+section,
+footer,
+.status,
+button,
+.primary {
+  display: flex;
+  align-items: center;
+}
+header,
+footer {
+  justify-content: space-between;
+  min-height: 100px;
+}
+nav {
+  gap: 3vw;
+}
+a,
+button {
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+a:hover,
+button:hover {
+  color: #ffb459;
+}
+:focus-visible {
+  outline: 2px solid #ffb459;
+  outline-offset: 5px;
+}
+main {
+  margin: auto 0 auto 3vw;
+  padding: 30px 0;
+}
+.status,
+footer {
+  font: 13px monospace;
+  color: #a8b3bc;
+}
+.status {
+  gap: 10px;
+  color: #81d8bd;
+}
+i {
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  box-shadow: 0 0 12px;
+  border-radius: 50%;
+}
+h1 {
+  font-size: clamp(72px, 10vw, 180px);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.067em;
+  margin: 0.13em 0 0.2em -0.045em;
+}
+p {
+  font: 400 clamp(17px, 1.45vw, 23px)/1.6 system-ui;
+  color: #bec8d0;
+  max-width: min(38vw, 25em);
+  margin: 0 0 2em;
+}
+section {
+  gap: 14px;
+}
+button,
+.primary {
+  border: 1px solid #ffffff40;
+  background: #0b1014aa;
+  gap: 10px;
+  border-radius: 3px;
+  padding: 0 26px;
+  height: 52px;
+  font-weight: 600;
+  justify-content: center;
+}
+.primary {
+  background: #ffb459;
+  color: #161006;
+  border: none;
+  gap: 28px;
+}
+.primary:hover {
+  background: #ffc989;
+  color: black;
+}
+span {
+  font-size: 23px;
+  font-weight: 400;
+}
+footer {
+  border-top: 1px solid #ffffff24;
+  min-height: 78px;
+}
+footer button,
+form button {
+  border: none;
+  padding: 0;
+  background: none;
+  font-weight: 400;
+}
+[hidden] {
+  display: none;
+}
+dialog {
+  background: #0b1014;
+  color: inherit;
+  padding: 32px;
+  border: 1px solid #30373d;
+  width: min(92%, 430px);
+}
+dialog::backdrop {
+  background: #000a;
+}
+form button {
+  float: right;
+  font-size: 24px;
+  height: 30px;
+}
+h2 {
+  margin: 0 0 16px;
+}
+dialog p {
+  max-width: none;
+  font-size: 16px;
+}
+@media (max-width: 760px) {
+  section .primary {
+    flex: 2;
+    gap: 6px;
+  }
+  section button {
+    padding: 0 8px;
+    font-size: 14px;
+  }
+  span {
+    display: none;
+  }
+  canvas {
+    position: absolute;
+    background-image: url(portrait.webp);
+  }
+  body {
+    padding: 0 6vw;
+  }
+  header,
+  footer {
+    min-height: 64px;
+    font-size: 12px;
+  }
+  header img {
+    width: 32px;
+  }
+  nav {
+    gap: 4vw;
+  }
+  main {
+    margin: auto 0 0;
+    padding: 40svh 0 6vh;
+  }
+  h1 {
+    font-size: 18vw;
+  }
+  p {
+    max-width: 27em;
+    font-size: 16px;
+    margin-bottom: 24px;
+  }
+  button,
+  .primary {
+    padding: 0 16px;
+    flex: 1;
+    height: 48px;
+  }
+  footer button {
+    flex: none;
+  }
+}
