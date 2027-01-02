@@ -27,7 +27,7 @@ I’ll run the official server by the **principle of least intervention**. Every
 
 My job is to keep the universe running. Its history is yours to write.
 
-**I don’t want your money.** I’ll pay for the official server myself. I’ll never ask for or accept money to run or host Offworld, even as a donation.
+**I’ll never profit from running the official server.** I’ll cover the bills myself unless I open up voluntary donations. If I do, I’ll publish the actual costs and the total received for each billing period, stop accepting donations when the bill is covered, and return any excess.
 
 **Don't like me or my server? [Host your own](docs/guide.md#play-with-separate-orgs).** Your universe, your rules.
 
