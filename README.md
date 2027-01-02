@@ -35,9 +35,11 @@ My job is to keep the universe running. Its history is yours to write.
 
 ## Hosting goals
 
-Our [performance goal](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) is **100 concurrent players running 10,000 active bots** (100 each) on a single VPS for **$30/month or less**.
+Our [goal](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) is **100 concurrent players running 10,000 active pilots** (100 each) on one VPS for **$30/month or less**.
 
-[Short local SSD tests](docs/benchmarks.md#ssd-comparison-with-compact-pilots-books-and-retry-keys) with 10,000 bots and 100 connected clients met our 50 ms receipt p95 target in six waves, including synchronized bursts. Paced runs project roughly 4.3–5.4 TB of cumulative writes and 0.82–0.91 TB of outbound traffic per 30 days. The longer run missed 50 ms in four of its first 14 waves. Sustained latency and the $30 VPS budget remain unverified.
+[Short local tests](docs/benchmarks.md#mixed-activity) at that scale finished with no backlog. When players staggered orders, the server acknowledged 95% within 18 ms. When everyone sent orders at once, that rose to 69–92 ms, above our 50 ms target.
+
+[Longer runs](docs/benchmarks.md#ssd-comparison-with-compact-pilots-books-and-retry-keys) also missed the target in some waves. We still need a full 24-hour mixed workload on a VPS to verify sustained performance and monthly costs, including storage and data transfer.
 
 ## Play by chat
 
