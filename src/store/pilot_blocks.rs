@@ -6,7 +6,40 @@ use super::*;
 use anyhow::Context;
 use std::collections::VecDeque;
 
-const WIDTH: usize = 16;
+// Fit four full blocks per fleet of 100. Divergent or oversized blocks
+// still fall back to single rows. Only packed rows use the tagged format.
+const WIDTH: usize = 25;
+const COMPRESSED: u8 = 1;
+const MAX_RAW: usize = 16 * 1024;
+
+fn pack(bytes: Vec<u8>) -> Vec<u8> {
+    if !(512..=MAX_RAW).contains(&bytes.len()) {
+        return bytes;
+    }
+    let mut data = vec![COMPRESSED];
+    data.extend_from_slice(&lz4_flex::compress_prepend_size(&bytes));
+    if data.len() < bytes.len() {
+        data
+    } else {
+        bytes
+    }
+}
+
+fn unpack(bytes: &[u8]) -> Result<Value> {
+    if bytes.first() != Some(&COMPRESSED) {
+        return wire::decode(bytes);
+    }
+    let size = u32::from_le_bytes(
+        bytes
+            .get(1..5)
+            .context("truncated pilot block")?
+            .try_into()?,
+    ) as usize;
+    ensure!((1..=MAX_RAW).contains(&size), "invalid pilot block size");
+    let raw = lz4_flex::decompress_size_prepended(&bytes[1..])?;
+    ensure!(raw.len() == size, "short pilot block");
+    wire::decode(&raw)
+}
 
 pub(super) fn save(db: &Connection, w: &World, ids: &[usize]) -> Result<()> {
     debug_assert!(ids.windows(2).all(|p| p[0] < p[1]));
@@ -23,18 +56,31 @@ pub(super) fn save(db: &Connection, w: &World, ids: &[usize]) -> Result<()> {
         // A fleet can split up again. Use different entry and exit thresholds
         // so minor changes in membership don't repeatedly rebuild the rows.
         let bytes = if let Some(pilots) = block.filter(|_| packed || dirty.len() >= WIDTH / 2) {
-            let entries: [_; WIDTH] = std::array::from_fn(|i| {
-                let p = &pilots[i];
-                let distinct = i == 0 || p.record != pilots[i - 1].record;
-                (distinct.then_some(&p.record), p.deadline)
-            });
-            let distinct = entries
-                .iter()
-                .filter(|(record, _)| record.is_some())
-                .count();
+            let mut entries = [(0usize, None, None); WIDTH];
+            let mut used = 0;
+            let mut distinct = 0;
+            let mut previous = None;
+            // A fleet often schedules its next step in pilot order. Only
+            // elide deadlines when the exact ordinal can be reconstructed.
+            for run in pilots.chunk_by(|a, b| {
+                a.record == b.record
+                    && match (a.deadline, b.deadline) {
+                        (None, None) => true,
+                        (Some((t, i)), Some((u, j))) => t == u && i.checked_add(1) == Some(j),
+                        _ => false,
+                    }
+            }) {
+                let p = &run[0];
+                let changed = previous != Some(&p.record);
+                distinct += usize::from(changed);
+                entries[used] = (run.len(), changed.then_some(&p.record), p.deadline);
+                used += 1;
+                previous = Some(&p.record);
+            }
             let limit = if packed { 3 * WIDTH / 4 } else { WIDTH / 2 };
+            let runs = &entries[..used];
             (distinct <= limit)
-                .then(|| wire::encode_typed(&entries))
+                .then(|| wire::encode_typed(&runs).map(pack))
                 .transpose()?
         } else {
             None
@@ -90,11 +136,15 @@ pub(super) fn read(row: &rusqlite::Row<'_>, id: usize) -> Result<VecDeque<Pilot>
         id % WIDTH == 0 && span == WIDTH && at.is_none() && seq.is_none(),
         "invalid pilot block"
     );
-    let data = wire::decode(row.get_ref(1)?.as_blob()?)?;
-    type Entry = (Option<crate::PilotRecord>, Option<(u64, u64)>);
-    let entries: [Entry; WIDTH] = serde_json::from_value(data)?;
+    let data = unpack(row.get_ref(1)?.as_blob()?)?;
+    type Entry = (usize, Option<crate::PilotRecord>, Option<(u64, u64)>);
+    let entries: Vec<Entry> = serde_json::from_value(data)?;
     let mut pilots = VecDeque::<Pilot>::with_capacity(WIDTH);
-    for (record, deadline) in entries {
+    for (count, record, deadline) in entries {
+        ensure!(
+            (1..=WIDTH - pilots.len()).contains(&count),
+            "invalid pilot run length"
+        );
         let record = match record {
             Some(r) => r,
             None => pilots
@@ -103,18 +153,109 @@ pub(super) fn read(row: &rusqlite::Row<'_>, id: usize) -> Result<VecDeque<Pilot>
                 .record
                 .clone(),
         };
-        pilots.push_back(Pilot {
-            record,
-            deadline,
-            queue: VecDeque::new(),
-        });
+        for i in 0..count {
+            let deadline = match deadline {
+                Some((at, ordinal)) => Some((
+                    at,
+                    ordinal
+                        .checked_add(i as u64)
+                        .context("pilot ordinal overflow")?,
+                )),
+                None => None,
+            };
+            pilots.push_back(Pilot {
+                record: record.clone(),
+                deadline,
+                queue: VecDeque::new(),
+            });
+        }
     }
+    ensure!(pilots.len() == WIDTH, "incomplete pilot block");
     Ok(pilots)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compressed_blocks_round_trip_and_reject_bad_lengths() -> Result<()> {
+        let value = json!({"items": vec!["repeated"; 200]});
+        let raw = wire::encode(&value);
+        let mut packed = pack(raw.clone());
+        assert_eq!(packed[0], COMPRESSED);
+        assert!(packed.len() < raw.len());
+        assert_eq!(unpack(&packed)?, value);
+        assert!(unpack(&packed[..3]).is_err());
+        assert!(unpack(&packed[..packed.len() - 1]).is_err());
+        for len in [0, raw.len() + 1, MAX_RAW + 1] {
+            packed[1..5].copy_from_slice(&(len as u32).to_le_bytes());
+            assert!(unpack(&packed).is_err());
+        }
+        let small = wire::encode(&json!([1, 2, 3]));
+        assert_eq!(pack(small.clone()), small);
+        Ok(())
+    }
+
+    #[test]
+    fn deadline_runs_preserve_gaps_order_and_idle_pilots() -> Result<()> {
+        let mut s = Store::open(":memory:")?;
+        let seed = s.world.pilots[0].clone();
+        s.world.pilots.resize(WIDTH, seed);
+        for id in 2..WIDTH {
+            s.db.execute(
+                "INSERT INTO pilots(id,data) SELECT ?,data FROM pilots WHERE id=0",
+                [id as i64],
+            )?;
+        }
+        for (p, deadline) in s.world.pilots.iter_mut().zip([
+            Some((10, 3)),
+            Some((10, 4)),
+            Some((10, 7)),
+            Some((10, 6)),
+            Some((11, 7)),
+            Some((11, 8)),
+            None,
+            None,
+            Some((12, 9)),
+        ]) {
+            p.deadline = deadline;
+        }
+        // Consecutive ordinals across a record change must remain distinct.
+        s.world.pilots[1].record.credits += 1;
+        let tx = s.db.transaction()?;
+        save(&tx, &s.world, &(0..WIDTH).collect::<Vec<_>>())?;
+        let load = || -> Result<_> {
+            let mut stmt =
+                tx.prepare("SELECT id,data,due_ms,ordinal,span FROM pilots WHERE id=0")?;
+            let mut rows = stmt.query([])?;
+            read(rows.next()?.unwrap(), 0)
+        };
+        let actual = load()?;
+        assert_eq!(actual.len(), WIDTH);
+        for (actual, expected) in actual.iter().zip(&s.world.pilots) {
+            assert_eq!(actual.deadline, expected.deadline);
+            assert_eq!(actual.record, expected.record);
+        }
+        let bytes: Vec<u8> =
+            tx.query_row("SELECT data FROM pilots WHERE id=0", [], |r| r.get(0))?;
+        let original = unpack(&bytes)?;
+        assert_eq!(original[4][0], 2);
+        for bad in [json!(0), json!(WIDTH + 1), json!(2)] {
+            let mut data = original.clone();
+            data[0][0] = bad;
+            tx.execute("UPDATE pilots SET data=? WHERE id=0", [wire::encode(&data)])?;
+            assert!(load().is_err());
+        }
+        let mut overflow = original;
+        overflow[4][2][1] = json!(u64::MAX);
+        tx.execute(
+            "UPDATE pilots SET data=? WHERE id=0",
+            [wire::encode(&overflow)],
+        )?;
+        assert!(load().is_err());
+        Ok(())
+    }
 
     #[test]
     fn coalescing_is_atomic_and_preserves_individual_queues() -> Result<()> {

@@ -37,9 +37,7 @@ My job is to keep the universe running. Its history is yours to write.
 
 Our [performance goal](docs/design.md#speed-and-reliability-at-10000-concurrent-pilots) is **100 concurrent players running 10,000 active bots** (100 each) on a single VPS for **$30/month or less**.
 
-**The fleet size looks achievable. The $30 budget is still an open question.** In [local tests of the proposed storage changes](https://github.com/MatthewBlanchard/latent-space/pull/15), 100 subscribed clients ran 10,000 pilots. When all 100 clients submitted orders together, the server acknowledged 95% of orders within 38 ms in both test waves. With orders spread out over time, some waves still missed our 50 ms target, even with no other benchmarks running.
-
-The changes cut disk writes by 56% in a short comparison. At the rate measured in three isolated waves, the server would write about 11 TB over 30 days. That measures cumulative writes. The database grows much more slowly. We still need a full day of mixed gameplay on a VPS to verify latency, disk performance, storage growth and bandwidth costs.
+[Short local SSD tests](docs/benchmarks.md#ssd-comparison-with-compact-pilots-books-and-retry-keys) with 10,000 bots and 100 connected clients met our 50 ms receipt p95 target in six waves, including synchronized bursts. Paced runs project roughly 4.3–5.4 TB of cumulative writes and 0.82–0.91 TB of outbound traffic per 30 days. The longer run missed 50 ms in four of its first 14 waves. Sustained latency and the $30 VPS budget remain unverified.
 
 ## Play locally
 

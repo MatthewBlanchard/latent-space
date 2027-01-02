@@ -273,14 +273,14 @@ impl World {
         json!({"homeDepot":fuel::Depot::npc(0,self.catalog.fuel_price).public(),"openingDepot":fuel::Depot::npc(1,self.catalog.fuel_price).public(),"positions":positions,"homeSupplies":Exchange::home_supplies(),"openingSupplies":Exchange::initial_supplies(),"quotes":quotes,"rows":rows,"core":r.core,"layouts":g.layouts,"stationName":g.station_name,"belt":g.belt_name,"fees":fees,"slots":r.slots,"home":home})
     }
     pub(crate) fn observation(&self, s: u32, org: usize) -> Value {
-        self.sensor_view(s, self.surveyed(org, s))
+        self.sensor_view(s, self.surveyed(org, s), self.now)
     }
-    fn sensor_view(&self, s: u32, surveyed: bool) -> Value {
+    fn sensor_view(&self, s: u32, surveyed: bool, at: u64) -> Value {
         let Some(r) = self.catalog.frontier.as_ref() else {
             return Value::Null;
         };
         let g = self.galaxy();
-        let mut data = json!({"system":s,"at":self.now,"remaining":if s==0 {json!(self.field)}else if r.has_belt(s){json!(self.deposit_remaining(s))}else{Value::Null},
+        let mut data = json!({"system":s,"at":at,"remaining":if s==0 {json!(self.field)}else if r.has_belt(s){json!(self.deposit_remaining(s))}else{Value::Null},
             "wrecks":g.and_then(|v|v.wrecks.get(&s)).copied().unwrap_or(0)});
         self.threats(s, surveyed, &mut data);
         if let Some(bins) = g.and_then(|v| v.containers.get(&s)) {
@@ -323,9 +323,9 @@ impl World {
             .values()
             .any(|v| v.contains(&at))
     }
-    pub(crate) fn public_industry(&self, key: &str) -> Value {
+    pub(crate) fn public_industry(&self, key: &str, at: u64) -> Value {
         let x = &self.galaxy().unwrap().exchanges[key];
-        json!({"slots":x.slots,"supplies":x.supplies,"rentals":x.listings(),"district":x.district,"at":self.now})
+        json!({"slots":x.slots,"supplies":x.supplies,"rentals":x.listings(),"district":x.district,"at":at})
     }
     pub(crate) fn discoveries(&self) -> BTreeMap<u32, Value> {
         self.galaxy()
@@ -353,7 +353,12 @@ impl World {
                     || !x.supplies.is_empty()
                     || !x.lines.is_empty()
                 {
-                    out.push((None, format!("industry/{k}"), self.public_industry(k), None));
+                    out.push((
+                        None,
+                        format!("industry/{k}"),
+                        self.public_industry(k, self.now),
+                        None,
+                    ));
                 }
             }
         }
@@ -380,6 +385,7 @@ impl Sensors {
     pub fn refresh(
         &mut self,
         w: &World,
+        at: u64,
         moved: impl IntoIterator<Item = usize>,
         mut dirty: BTreeSet<u32>,
     ) -> Vec<crate::store::SensorUpdate> {
@@ -437,7 +443,7 @@ impl Sensors {
                     let p = &w.pilots[id].record;
                     let profile = p.profile.as_ref()?;
                     (profile.flight.is_some() || profile.damage > 0)
-                        .then(|| (id, (p.body(id, w.now), profile.damage)))
+                        .then(|| (id, (p.body(id, at), profile.damage)))
                 })
                 .collect();
             let contacts = cell.contacts.get_or_insert_with(|| {
@@ -479,7 +485,7 @@ impl Sensors {
             for &org in cell.orgs.keys() {
                 let surveyed = w.surveyed(org, s);
                 let body = views[usize::from(surveyed)].get_or_insert_with(|| {
-                    let v = w.sensor_view(s, surveyed);
+                    let v = w.sensor_view(s, surveyed, at);
                     let mut record = crate::wire::Record::new();
                     for (k, v) in v.as_object().unwrap() {
                         record.field(k, v);
@@ -521,7 +527,7 @@ mod tests {
             .or_default()
             .insert(0);
         let mut sensors = Sensors::default();
-        let first = sensors.refresh(&w, 0..4, BTreeSet::new());
+        let first = sensors.refresh(&w, w.now, 0..4, BTreeSet::new());
         let unpack = |v: &axum::body::Bytes| {
             crate::wire::decode(&[&[crate::wire::PACKET], v.as_ref()].concat()).unwrap()
         };
@@ -531,7 +537,7 @@ mod tests {
         assert!(unpack(&first[2].2).get("discovery").is_some());
         let before = sensors.here[&0].contacts.as_ref().unwrap().1.as_ptr();
         *w.field.get_mut("ore").unwrap() -= 1;
-        let next = sensors.refresh(&w, [], BTreeSet::from([0]));
+        let next = sensors.refresh(&w, w.now, [], BTreeSet::from([0]));
         assert_eq!(
             before,
             sensors.here[&0].contacts.as_ref().unwrap().1.as_ptr()
@@ -540,10 +546,10 @@ mod tests {
             unpack(&first[0].2)["remaining"],
             unpack(&next[0].2)["remaining"]
         );
-        assert!(sensors.refresh(&w, [], BTreeSet::new()).is_empty());
+        assert!(sensors.refresh(&w, w.now, [], BTreeSet::new()).is_empty());
         w.pilots[0].record.docked = true;
         w.pilots[1].record.place = Place::Field;
-        let next = sensors.refresh(&w, [0, 1], BTreeSet::new());
+        let next = sensors.refresh(&w, w.now, [0, 1], BTreeSet::new());
         assert_eq!(
             unpack(&next.iter().find(|u| u.0 == 0).unwrap().2),
             json!({"lost":true})
@@ -554,7 +560,7 @@ mod tests {
         for p in &mut w.pilots {
             p.record.docked = true;
         }
-        assert_eq!(sensors.refresh(&w, 1..4, BTreeSet::new()).len(), 3);
+        assert_eq!(sensors.refresh(&w, w.now, 1..4, BTreeSet::new()).len(), 3);
         assert!(sensors.here.is_empty());
     }
 
@@ -569,19 +575,19 @@ mod tests {
         visitor.place = Place::Field;
         visitor.profile_mut().damage = 7;
         let mut sensors = Sensors::default();
-        sensors.refresh(&w, 0..100, BTreeSet::new());
+        sensors.refresh(&w, w.now, 0..100, BTreeSet::new());
         let read = |rows: &[crate::store::SensorUpdate]| {
             let body = &rows.iter().find(|u| u.0 == 0).unwrap().2;
             crate::wire::decode(&[&[crate::wire::PACKET], body.as_ref()].concat()).unwrap()
         };
-        let view = read(&sensors.refresh(&w, [100], BTreeSet::new()));
+        let view = read(&sensors.refresh(&w, w.now, [100], BTreeSet::new()));
         assert_eq!(view["count"], 101);
         assert_eq!(view["contactRuns"][0][1], 99);
         assert_eq!(view["contactRuns"][1][0], 100);
         assert_eq!(view["contactRuns"][1][2], "Field");
         assert_eq!(view["tracks"]["100"][1], 7);
         w.pilots[100].record.docked = true;
-        let view = read(&sensors.refresh(&w, [100], BTreeSet::new()));
+        let view = read(&sensors.refresh(&w, w.now, [100], BTreeSet::new()));
         assert_eq!(view["contactRuns"].as_array().unwrap().len(), 1);
         assert_eq!(view["count"], 100);
         assert!(view["tracks"].get("100").is_none());
@@ -598,11 +604,11 @@ mod tests {
         }
         for count in [0, 1, 5, 10, 100] {
             let mut sensors = Sensors::default();
-            sensors.refresh(&w, 0..count * 100, BTreeSet::new());
+            sensors.refresh(&w, w.now, 0..count * 100, BTreeSet::new());
             let start = Instant::now();
             for tick in 0..1000 {
                 w.now = tick;
-                let rows = sensors.refresh(&w, [], BTreeSet::from([0]));
+                let rows = sensors.refresh(&w, w.now, [], BTreeSet::from([0]));
                 assert_eq!(rows.len(), count);
                 black_box(rows);
             }

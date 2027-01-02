@@ -42,24 +42,32 @@ pub enum Submission<T = Value> {
 }
 
 pub type EncodedSubmission = Submission<Vec<u8>>;
+type OrderWrite<'a> = dyn FnMut(&Connection, &mut World, &mut i64) -> Result<()> + 'a;
 
-// Cluster shared fleet keys together. SDK-generated keys are random, so
-// keep those local to a pilot instead. SQLite compares BLOBs separately
-// from TEXT, including text with embedded NULs. The full pilot column is
-// always part of the primary key. The prefix only affects locality.
+// Keep random 32-digit keys local to a pilot. Time-prefixed SDK keys
+// already sort by generation time. Distinct blob lengths and SQLite's
+// separate TEXT type preserve exact equality, even for embedded NULs.
+// The full pilot column is always part of the primary key.
 enum ReceiptKey<'a> {
     Text(&'a str),
     Packed([u8; 20]),
+    Ordered([u8; 22]),
 }
 
 fn receipt_key(pilot: usize, id: &str) -> ReceiptKey<'_> {
-    if id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if !matches!(id.len(), 32 | 44) || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return ReceiptKey::Text(id);
+    }
+    if id.len() == 32 {
         let mut key = [0; 20];
         key[..4].copy_from_slice(&(pilot as u32).to_be_bytes());
         key[4..].copy_from_slice(&u128::from_str_radix(id, 16).unwrap().to_be_bytes());
         ReceiptKey::Packed(key)
     } else {
-        ReceiptKey::Text(id)
+        let mut key = [0; 22];
+        key[..6].copy_from_slice(&u64::from_str_radix(&id[..12], 16).unwrap().to_be_bytes()[2..]);
+        key[6..].copy_from_slice(&u128::from_str_radix(&id[12..], 16).unwrap().to_be_bytes());
+        ReceiptKey::Ordered(key)
     }
 }
 
@@ -68,6 +76,7 @@ impl rusqlite::ToSql for ReceiptKey<'_> {
         match self {
             Self::Text(text) => text.to_sql(),
             Self::Packed(bytes) => bytes.as_slice().to_sql(),
+            Self::Ordered(bytes) => bytes.as_slice().to_sql(),
         }
     }
 }
@@ -340,11 +349,13 @@ impl Store {
         self.world.now
     }
     pub fn due(&self) -> Option<u64> {
-        self.world
-            .next_due_ms()
+        Self::next_due(&self.world)
+    }
+    fn next_due(w: &World) -> Option<u64> {
+        w.next_due_ms()
             .into_iter()
-            .chain(self.world.facility_due())
-            .chain(self.world.frontier_due())
+            .chain(w.facility_due())
+            .chain(w.frontier_due())
             .min()
     }
     pub fn cursor(&self) -> i64 {
@@ -438,9 +449,12 @@ impl Store {
             initial.restore(g);
             let mut updates = initial.updates(&self.world);
             updates.extend(self.world.initial_updates());
-            let intel =
-                self.sensors
-                    .refresh(&self.world, 0..self.world.pilots.len(), Default::default());
+            let intel = self.sensors.refresh(
+                &self.world,
+                self.world.now,
+                0..self.world.pilots.len(),
+                Default::default(),
+            );
             publish(updates, intel);
         }
         self.exchange_listener = Some(Box::new(publish));
@@ -560,9 +574,22 @@ impl Store {
         self.advance_ordered(now, true)
     }
     fn advance_ordered(&mut self, now: u64, waves: bool) -> Result<()> {
+        self.advance_with(now, waves, None)
+    }
+
+    // Keep catch-up bounded. Only the final group can share its FULL commit
+    // with incoming orders, after all already-due actions have settled.
+    fn advance_with(
+        &mut self,
+        now: u64,
+        waves: bool,
+        mut orders: Option<&mut OrderWrite<'_>>,
+    ) -> Result<()> {
         let streaming = self.listener.is_some();
         let mut committed = Vec::new();
+        let admitting = orders.is_some();
         while self.due().is_some_and(|at| at <= now) {
+            let mut settled_at = 0;
             let mut station_dirty = false;
             let mut last_sale = None;
             let mut frontier_dirty = false;
@@ -890,11 +917,20 @@ impl Store {
                     )?;
                     ensure!(changed == 1, "missing material {id}");
                 }
+                // Admission only changes queues and the clock. Public views
+                // below must still describe the last settlement time.
+                settled_at = w.now;
+                if let Some(write) = orders.as_mut() && Self::next_due(w).is_none_or(|at| at > now) {
+                    write(db, w, cursor)?;
+                    orders = None;
+                }
                 Ok(())
             })?;
             if let (Some(feed), Some(publish)) = (feed_changes, &mut self.exchange_listener) {
                 let mut updates = feed.updates(&self.world);
-                let intel = self.sensors.refresh(&self.world, moved, changed_sites);
+                let intel = self
+                    .sensors
+                    .refresh(&self.world, settled_at, moved, changed_sites);
                 for (org, s) in surveys {
                     updates.push((
                         Some(org),
@@ -907,7 +943,7 @@ impl Store {
                     updates.push((
                         None,
                         format!("industry/{key}"),
-                        self.world.public_industry(&key),
+                        self.world.public_industry(&key, settled_at),
                         None,
                     ));
                 }
@@ -920,6 +956,13 @@ impl Store {
                 publish(&mut committed);
                 committed.clear();
             }
+            if admitting && orders.is_none() {
+                // Newly submitted work belongs to the next scheduler turn.
+                return Ok(());
+            }
+        }
+        if let Some(write) = orders {
+            self.persist(write)?;
         }
         Ok(())
     }
@@ -952,7 +995,6 @@ impl Store {
             "invalid commit group size"
         );
         ensure!(now >= self.now(), "clock moved backwards");
-        self.advance(now)?;
         self.apply_orders(now, batches, None)
     }
     fn apply_orders(
@@ -968,7 +1010,7 @@ impl Store {
         // Restore the cache only after commit. A failed write can roll
         // back new IDs and allow a different plan to take the same cursor.
         let mut plans = std::mem::take(&mut self.plans);
-        self.persist(|db, w, cursor| {
+        self.advance_with(now, true, Some(&mut |db, w, cursor| {
             let mut statements = Admission {
                 plans: &mut plans,
                 plan: db.prepare_cached("INSERT INTO receipt_plans(id,actions) VALUES(?,?)")?,
@@ -1030,7 +1072,7 @@ impl Store {
                 ensure!(cleared == 1, "missing admission log");
             }
             Ok(())
-        })?;
+        }))?;
         plans.drop_large_front();
         self.plans = plans;
         if !updates.is_empty()
@@ -2192,6 +2234,63 @@ mod tests {
     }
 
     #[test]
+    fn admission_and_last_due_group_commit_and_recover_together() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("combined.sqlite");
+        let mut store = Store::open(&path)?;
+        store.submit(0, trip())?;
+        let before = store.state();
+        let now = store.due().unwrap() + 7;
+        let next = || Batch { pilot: 1, ..trip() };
+        let (tx, events) = std::sync::mpsc::channel();
+        store.on_results(move |rows| tx.send(std::mem::take(rows)).unwrap());
+        let (tx, feed) = std::sync::mpsc::channel();
+        store.on_exchanges(move |updates, intel| tx.send((updates, intel)).unwrap());
+        let _ = feed.try_iter().count();
+        store.db.execute_batch("
+            CREATE TEMP TABLE commits(cursor INTEGER);
+            CREATE TEMP TRIGGER count_commits AFTER UPDATE ON clock BEGIN INSERT INTO commits VALUES(new.cursor); END;
+            CREATE TEMP TRIGGER fail BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT,'receipt failure'); END;
+        ")?;
+        assert!(store.submit(now, next()).is_err());
+        assert_eq!(store.state(), before);
+        assert!(events.try_recv().is_err() && feed.try_recv().is_err());
+        assert!(store.event(2)?.is_none());
+        store.db.execute_batch("DROP TRIGGER fail")?;
+        let reply = store.submit(now, next())?;
+        assert_eq!(
+            store
+                .db
+                .query_row("SELECT count(*) FROM commits", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        let mut separate = Store::open(":memory:")?;
+        separate.submit(0, trip())?;
+        let (tx, expected) = std::sync::mpsc::channel();
+        separate.on_results(move |rows| tx.send(std::mem::take(rows)).unwrap());
+        let (tx, updates) = std::sync::mpsc::channel();
+        separate.on_exchanges(move |rows, intel| tx.send((rows, intel)).unwrap());
+        let _ = updates.try_iter().count();
+        separate.advance(now)?;
+        assert_eq!(separate.submit(now, next())?, reply);
+        let published: Vec<_> = events.try_iter().collect();
+        assert_eq!(published.len(), 2);
+        assert_eq!(published, expected.try_iter().collect::<Vec<_>>());
+        let observed: Vec<_> = feed.try_iter().collect();
+        assert!(!observed.is_empty());
+        assert_eq!(observed, updates.try_iter().collect::<Vec<_>>());
+        assert_eq!(store.state(), separate.state());
+        drop(store);
+        let mut reopened = Store::open(&path)?;
+        assert_eq!(reopened.submit(now, next())?, reply);
+        assert_eq!(reopened.state(), separate.state());
+        for id in 1..=separate.cursor() {
+            assert_eq!(reopened.event(id)?, separate.event(id)?);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn shared_admission_publishes_only_new_committed_orders() -> Result<()> {
         let mut s = Store::open(":memory:")?;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2305,6 +2404,41 @@ mod tests {
         let s = Store::open(path)?;
         assert_eq!(s.state()["pilots"][0]["ore"], 0);
         assert_eq!(s.state()["storage"]["Port/org/0"]["ore"], 10);
+        Ok(())
+    }
+
+    #[test]
+    fn retry_keys_keep_exact_spelling_across_clock_changes_and_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("keys.sqlite");
+        let mut store = Store::open(&path)?;
+        let suffix = "a".repeat(32);
+        let ids = [
+            format!("ffffffffffff{suffix}"),
+            format!("000000000000{suffix}"),
+            format!("000000000000{}", suffix.to_uppercase()),
+            format!("000000000000{}b", &suffix[1..]),
+            suffix,
+        ];
+        let batches = ids.map(|request_id| Batch {
+            request_id,
+            ..trip()
+        });
+        let replies = store.submit_encoded(0, &batches)?;
+        assert!(replies.iter().all(|r| matches!(r, Submission::Accepted(_))));
+        assert_eq!(store.cursor(), 5);
+        drop(store);
+        let mut store = Store::open(&path)?;
+        assert_eq!(store.submit_encoded(1, &batches)?, replies);
+        let changed = Batch {
+            request_id: batches[0].request_id.clone(),
+            actions: vec![Action::Dock],
+            ..trip()
+        };
+        assert_eq!(
+            store.submit_encoded(1, &[changed])?,
+            vec![Submission::Conflict]
+        );
         Ok(())
     }
 

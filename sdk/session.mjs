@@ -5,8 +5,13 @@ import { local } from "./local.mjs";
 
 // Allocate once before submission. The caller can persist the entire intent
 // before any network write and reuse it across process and viewer restarts.
-const requestId = globalThis.newRequestId ?? (() =>
+const randomId = globalThis.newRequestId ?? (() =>
   crypto.randomUUID().replaceAll("-", ""));
+// The prefix keeps new receipts together in SQLite. Ordering and uniqueness
+// never depend on the clock. Preserve the entire random ID on every intent.
+function requestId() {
+  return Math.max(0, Date.now()).toString(16).padStart(12, "0") + randomId();
+}
 function prepare(pilot, fields) {
   return {pilot, request_id:requestId(), ...parseJson(stringifyJson(fields))};
 }
