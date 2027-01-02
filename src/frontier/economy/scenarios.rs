@@ -61,11 +61,13 @@ fn founder_levy_is_funded_split_safe_and_permissioned() {
         p.record.credits = 10000;
     }
     w.pilots[0].record.docked = false;
-    w.pilots[0]
-        .record
+    let founder = &mut w.pilots[0].record;
+    founder.ship = "burrower".into();
+    founder.credits += 2000;
+    founder
         .profile_mut()
         .freight
-        .insert("habitat".into(), 1);
+        .extend([("plate".into(), 8), ("circuit".into(), 4)]);
     act(&mut w, 0, EstablishStation);
     w.pilots[0].record.docked = true;
     for c in [CollectLevy, InvestStation(20), SetMarketLevy(500)] {

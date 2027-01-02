@@ -715,11 +715,8 @@ mod tests {
         for pilot in &mut w.pilots {
             pilot.record.docked = false;
             pilot.record.profile_mut().system = s;
-            pilot
-                .record
-                .profile_mut()
-                .freight
-                .insert("habitat".into(), 1);
+            pilot.record.ship = "burrower".into();
+            pilot.record.profile_mut().freight.insert("plate".into(), 8);
         }
         for place in [
             Place::Field,
@@ -730,12 +727,27 @@ mod tests {
             assert!(w.apply(0, &Action::Fly(place)).is_err());
         }
         assert!(w.apply(0, &Action::Dock).is_err());
+        assert!(w.frontier_action(0, &Command::EstablishStation).is_err());
+        assert_eq!(w.pilots[0].record.profile_mut().freight["plate"], 8);
+        for pilot in &mut w.pilots {
+            pilot
+                .record
+                .profile_mut()
+                .freight
+                .insert("circuit".into(), 4);
+        }
+        let shipment = w.pilots[0].record.profile_mut().freight.clone();
+        assert!(w.frontier_action(0, &Command::EstablishStation).is_err());
+        assert_eq!(w.pilots[0].record.profile_mut().freight, shipment);
+        for pilot in &mut w.pilots {
+            pilot.record.credits = 2000;
+        }
         w.frontier_action(0, &Command::EstablishStation).unwrap();
+        assert!(w.pilots[0].record.profile_mut().freight.is_empty());
+        assert_eq!(w.pilots[0].credits(), 0);
         assert!(w.frontier_action(1, &Command::EstablishStation).is_err());
-        assert_eq!(
-            w.pilots[1].record.profile.as_ref().unwrap().freight["habitat"],
-            1
-        );
+        assert_eq!(w.pilots[1].record.profile_mut().freight, shipment);
+        assert_eq!(w.pilots[1].credits(), 2000);
         assert_eq!(w.star(s).unwrap()["markets"], json!({"Port":[]}));
         w.apply(1, &Action::Dock).unwrap();
         w.frontier_action(1, &Command::Collect).unwrap();
